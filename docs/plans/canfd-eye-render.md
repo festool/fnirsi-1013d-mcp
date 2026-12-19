@@ -46,9 +46,11 @@ carries the display style, so firmware from before this branch ignores it and an
 | 2 | linear intensity |
 | 3 | no vertical spread |
 | 4 | Classic render (switching it clears the map only, effect MAP_CLEARED) |
+| 5 | no decision guides (Graded) |
 
-Touch: setup page row "Display" cycles Graded heat, green, teal, Classic through `pc_eye_cfg_apply`. MCP:
-`scope_canfd_eye_config(render, palette, intensity)`, echoed in the config; `scope_canfd_eye_image` paints in the
+Render, palette, intensity and guides are separate bits (orthogonal). Touch: setup row "Display" cycles Graded heat,
+green, teal, Classic and row "Guides" toggles on / off (the page has one free slot, so render and palette share a
+row), both through `pc_eye_cfg_apply`. MCP: `scope_canfd_eye_config(render, palette, intensity, guides)`, echoed in the config; `scope_canfd_eye_image` paints in the
 configured mode, pixel for pixel as the C renderer (test).
 
 ## 4. Persistence
@@ -88,9 +90,14 @@ of 30-60 ms. `eye_core.o` text 19,696 B (GCC10 -O3).
   spread), gamma 0.6 and segment-length normalisation (against the vectors model), half-life decay, a blue-grey
   background, narrowing the right button column, 128 steps on the scope (compile-time `EYE_LEVELS`; 128 shown in the
   PNG comparison only).
-- Labels: no label is dropped. At the default levels (200 mV apart, 20 px) the `Dom` / `Th` / `Rec` labels fit; levels
-  set closer than about 140 mV, or a sample point within about 0.15 UI of a bit boundary, make labels overlap (no
-  collision handling).
+- Labels: no label is dropped. `Dom` / `Th` / `Rec` labels closer than a text line (levels under about 140 mV apart)
+  are pushed down in screen order; the SP label can still meet `0 UI` / `1 UI` with a sample point within about
+  0.15 UI of a bit boundary. The SP line is broken over the mask's vertical extent so mask hits stay readable.
+- LUT and dither: `lut_dither_fixed_norm.png` (one fixed log top of 1000 hits for every image, 2 / 5 / 8 Mb/s,
+  32 / 64 / 128 steps with and without a 4x4 Bayer dither): at the panel's 2 x 2 px cells the step counts are hard
+  to tell apart and the dither adds grain on the rails; 32 steps kept (owner), dither not shipped.
+- Not done: freeze / hold of the auto top (Pause already freezes the map and so the top), a mode tag on the screen
+  (the legend shows only in Graded), black halos behind labels, short stubs instead of full-width level lines.
 
 - Guide layout proposals (muse, not applied; to decide after a look at the panel): voltage guides as short stubs
   either side of the mask instead of full width, value-only labels (0.9 / 0.7 / 0.5 V) in the left margin, the SP label

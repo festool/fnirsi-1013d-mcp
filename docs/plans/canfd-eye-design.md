@@ -321,7 +321,7 @@ minor (`docs/protocol.md` section 14 row 79, `firmware/AGENTS.md` section 112).
 | 54 | u16 | fail_limit | 10 CRITERION |
 | 56 | u32 | test_waveforms 0 continuous | 10 CRITERION |
 | 60 | u16 | sp_tol_ppm 0 .. 50,000 | 11 SP_TOL |
-| 62 | u8 | display (canfd-render, `docs/plans/canfd-eye-render.md`): bits 0-1 palette heat / green / teal, 2 linear, 3 no vertical spread, 4 Classic; switching 4 clears the map | 9 PERSIST |
+| 62 | u8 | display (canfd-render, `docs/plans/canfd-eye-render.md`): bits 0-1 palette heat / green / teal, 2 linear, 3 no vertical spread, 4 Classic, 5 no guides; switching 4 clears the map | 9 PERSIST |
 | 63 | u8 | reserved 0 | - |
 
 Mask bit 12 DEFAULTS is an action: all fields to the defaults of the probe mode in the request (or the current one),
