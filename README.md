@@ -168,6 +168,7 @@ should know before it measures: [`docs/agent-setup.md`](docs/agent-setup.md).
 | User guide: install, first run, calibration, every screen, the generator | [`docs/guide/install.md`](docs/guide/install.md) |
 | Agent guide: setup, the MCP tools and their safety tiers, the measurement guide | [`docs/agent-setup.md`](docs/agent-setup.md) |
 | Engineering: building, the protocol, articles on how each feature was built, what was measured on the unit | [`docs/development.md`](docs/development.md) |
+| 한국어 안내서 (Korean, for beginners): the screen-control, display, CAN FD eye and reboot tools of this branch with example prompts, updating the card over USB, recovery, known limits | [`docs/custom-features-ko.md`](docs/custom-features-ko.md) |
 
 ## Contributing and reports from other units
 
