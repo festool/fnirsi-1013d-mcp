@@ -6192,7 +6192,7 @@ static void test_eye_auto_preset(void)
   T_EQ(mock.tb.timeperdiv, EYE_PRESET_TIMEBASE); T_EQ(mock.fpga_divider, 0);
   T_EQ(mock.ui_run, 1);
   r = req(PC_CMD_EYE_GET_CFG, 0, 0);
-  T_EQ(r.p[63], EYE_AUTO_PRESET); T_EQ(r.p[53], 0);
+  T_EQ(r.p[63], EYE_AUTO_PRESET | EYE_AUTO_MEASURING); T_EQ(r.p[53], 0);
   memcpy(b, r.p, EYE_CFG_LEN);
 
   //A resume keeps what the user set meanwhile
@@ -6209,7 +6209,7 @@ static void test_eye_auto_preset(void)
   pc_put_u32(b, EYE_M_PERSIST); pc_put_u32(b + 4, 0); b[53] = EYE_FLAG_AUTO_OFF; b[63] = 0x7F;
   r = req(PC_CMD_EYE_SET_CFG, b, EYE_CFG_LEN);
   T_EQ(r.h.status, 0); T_EQ(pc_get_u32(r.p + 4), 0); T_EQ(r.p[53], EYE_FLAG_AUTO_OFF);
-  T_EQ(r.p[63], EYE_AUTO_PRESET);                //a request's byte 63 is ignored
+  T_EQ(r.p[63], EYE_AUTO_PRESET | EYE_AUTO_MEASURING);                //a request's byte 63 is ignored
   b[53] = 4;
   r = req(PC_CMD_EYE_SET_CFG, b, EYE_CFG_LEN);
   T_EQ(r.h.status, PC_E_BAD_ARG); T_EQ(pc_get_u16(r.p), 53);
@@ -6231,7 +6231,7 @@ static void test_eye_auto_preset(void)
   r = req(PC_CMD_EYE_CTRL, q, 4);
   T_EQ(mock.trg.source, 1); T_EQ(mock.trg.edge, 1); T_EQ(mock.trg.total, EYE_PRESET_TOTAL);
   r = req(PC_CMD_EYE_GET_CFG, 0, 0);
-  T_EQ(r.p[63], EYE_AUTO_PRESET);
+  T_EQ(r.p[63], EYE_AUTO_PRESET | EYE_AUTO_MEASURING);
 
   //Back to the differential defaults for the tests that follow
   q[0] = EYE_A_EXIT;

@@ -166,6 +166,17 @@ static void ev_fold(void)
   pc_channel_eye_lut(1, ev_lut[1]);
   eye_add_capture(&ev, scopesettings.channel1.tracebuffer, scopesettings.channel2.tracebuffer, n, ev_sample_ps(),
                   ev_lut[0], ev_lut[1]);
+
+  //canfd-render auto setup: the trigger level between the trigger channel's two levels (eye_core.c auto_measure)
+  if(ev.auto_trig_new)
+  {
+    pc_hw_trigger t;
+
+    ev.auto_trig_new = 0;
+    pc_hal_trigger_read(&t);
+    t.level = ev.auto_trig_code;
+    pc_hal_trigger_write(&t, PC_TRG_LEVEL);
+  }
 }
 
 //Persistence 1 / 5 / 20 s: k = tau / (tau + dt) per pass (first order), dithered

@@ -2340,7 +2340,7 @@ void pc_eye_ctrl(pc_session *s, uint8_t action)
   else
   {
     pc_eye_auto_preset(s);
-    c.auto_status = EYE_AUTO_PRESET;
+    c.auto_status = EYE_AUTO_PRESET | EYE_AUTO_MEASURING;
   }
 
   effects = 0;

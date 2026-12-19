@@ -72,6 +72,13 @@
 #define EYE_AUTO_MASK_WARN 0x10       //the mask does not fit the measured levels (centre off the threshold, or too tall)
 #define EYE_AUTO_TRIGGER   0x20       //the trigger level was set between the two levels of the trigger channel
 #define EYE_AUTO_CANCELLED 0x40       //levels, range, probe or defaults set by hand while measuring: measuring ended
+#define EYE_AUTO_NOSIG_CAPS 8
+#define EYE_AUTO_GIVEUP    64         //captures after which measuring ends without levels
+#define EYE_AUTO_BINS      512        //level histogram: 16 mV bins from EYE_AUTO_LO_MV (-2048 .. 6144 mV)
+#define EYE_AUTO_LO_MV     (-2048)
+#define EYE_AUTO_MIN_SEP_MV 300       //the two levels at least 300 mV apart (19 bins), the trigger's 8 codes
+#define EYE_AUTO_MIN_SEP_CODES 8
+#define EYE_AUTO_MIN_SAMPLES 64
 //Acquisition preset (pc_cmds.c pc_eye_ctrl): 200 MS/s (time/div index 28, 500 ns/div), filter off, the longest
 //record, a short pretrigger, Auto trigger mode (records keep coming without traffic or with a wrong level: the eye
 //aligns on its own clock, not on the trigger), the trigger channel's dominant edge, RUN
@@ -197,6 +204,12 @@ typedef struct
 
   //canfd-render: captures in a row with fewer than 2 edges (the NO_EDGES warning)
   uint32_t noedge_run;
+
+  //canfd-render auto setup: captures measured since the counters were cleared; the trigger level found (raw code of
+  //the trigger channel, CH2 with probe CH2, else CH1) and 1 until the caller wrote it
+  uint32_t auto_caps;
+  uint8_t  auto_trig_code;
+  uint8_t  auto_trig_new;
 } eye_state;
 
 typedef struct
@@ -288,6 +301,17 @@ uint32_t eye_edges(const int16_t *v, uint32_t n, int16_t thr, uint16_t hyst, eye
 int      eye_compatible(int32_t d, int32_t t, int32_t kmax);
 uint8_t  eye_classify(int32_t d, uint32_t tn, uint32_t td);
 int      eye_mask_inside(int32_t dx_q16, int32_t dy_mv, int32_t w_q16, int32_t c_q16, int32_t h_mv);
+
+//canfd-render auto setup: two levels of a histogram h[nb] (nb <= EYE_AUTO_BINS). Window sums over 5 bins; the larger
+//peak p1; the other p2 maximises window x distance^2 at least min_sep bins away; p2's window must hold >= 1/32 of the
+//samples and the lowest window between them at most half of p2's. Each level is the centroid of the 9 bins around its
+//peak in Q4 bins (bin i's centre = 16 i + 8). Returns 1 with lo < hi, 0 when the histogram has no such two levels.
+int      eye_two_levels(const uint16_t *h, uint32_t nb, uint32_t min_sep, int32_t *lo_q4, int32_t *hi_q4);
+//The configuration the measured levels give (mV): threshold midway, hysteresis and the band's half width a tenth of
+//the swing (hysteresis 20 .. 2000), range half a swing beyond each level in 100 mV steps; the mask is not changed,
+//EYE_AUTO_MASK_WARN when its centre is more than a quarter swing off the threshold or it is taller than the swing.
+//Returns the status bits (EYE_AUTO_LEVELS | maybe MASK_WARN), 0 when the result would not pass eye_cfg_check.
+uint8_t  eye_auto_levels(const eye_cfg *cur, int32_t lo_mv, int32_t hi_mv, eye_cfg *out);
 
 //Results computed from the counters and the column statistics
 void     eye_result_get(const eye_state *s, eye_result *r);

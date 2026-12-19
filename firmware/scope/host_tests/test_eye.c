@@ -1096,12 +1096,109 @@ static void test_cfg_merge(void)
   T_EQ(eye_cfg_merge(&cur, EYE_M_PERSIST, 0, &req, &out, &eff), 62);
 }
 
-//canfd-render auto setup: the flags split, the status kept apart from the settings
+//canfd-render auto setup: the two-level search, the levels it gives, the engine measuring on captures
 static void test_auto_setup(void)
 {
-  eye_cfg    cur, req, out;
+  static uint16_t h[EYE_AUTO_BINS];
+  int32_t    lo = 0, hi = 0;
+  eye_cfg    c, cur, req, out;
+  eye_result r;
   uint8_t    p[EYE_CFG_LEN];
-  uint32_t   eff;
+  uint32_t   eff, i;
+
+  //eye_two_levels: two peaks (the centroids in Q4 bins), one peak, too few samples, too close, second too small,
+  //one broad level (no valley)
+  memset(h, 0, sizeof(h)); h[100] = 100; h[200] = 50;
+  T_EQ(eye_two_levels(h, EYE_AUTO_BINS, 19, &lo, &hi), 1); T_EQ(lo, 1608); T_EQ(hi, 3208);
+  h[99] = 50; h[101] = 50;                                                    //centroid of 99..101: still bin 100
+  T_EQ(eye_two_levels(h, EYE_AUTO_BINS, 19, &lo, &hi), 1); T_EQ(lo, 1608);
+  h[101] = 0; h[102] = 100;                                                   //(99*50 + 100*100 + 102*100) / 250
+  T_EQ(eye_two_levels(h, EYE_AUTO_BINS, 19, &lo, &hi), 1); T_EQ(lo, 1618);   //16 * 100.6 + 8
+  memset(h, 0, sizeof(h)); h[100] = 100;
+  T_EQ(eye_two_levels(h, EYE_AUTO_BINS, 19, &lo, &hi), 0);
+  memset(h, 0, sizeof(h)); h[100] = 30; h[200] = 30;
+  T_EQ(eye_two_levels(h, EYE_AUTO_BINS, 19, &lo, &hi), 0);
+  memset(h, 0, sizeof(h)); h[100] = 100; h[110] = 100;
+  T_EQ(eye_two_levels(h, EYE_AUTO_BINS, 19, &lo, &hi), 0);
+  memset(h, 0, sizeof(h)); h[100] = 1000; h[200] = 20;
+  T_EQ(eye_two_levels(h, EYE_AUTO_BINS, 19, &lo, &hi), 0);
+  memset(h, 0, sizeof(h));
+  for(i = 100; i <= 200; i++) h[i] = 10;
+  T_EQ(eye_two_levels(h, EYE_AUTO_BINS, 19, &lo, &hi), 0);
+
+  //eye_auto_levels: 0 / 2000 mV -> threshold 1000, hysteresis and band +-200, range -1000 .. 3000, the default mask fits
+  eye_cfg_defaults(&c, EYE_PROBE_DIFF);
+  T_EQ(eye_auto_levels(&c, 0, 2000, &out), EYE_AUTO_LEVELS);
+  T_EQ(out.threshold_mv, 1000); T_EQ(out.hysteresis_mv, 200); T_EQ(out.band_lo_mv, 800); T_EQ(out.band_hi_mv, 1200);
+  T_EQ(out.v_min_mv, -1000); T_EQ(out.v_max_mv, 3000);
+  T_EQ(out.mask_vc_mv, 700);                                                  //the mask is not changed
+  T_EQ(eye_auto_levels(&c, 0, 800, &out), EYE_AUTO_LEVELS | EYE_AUTO_MASK_WARN);   //centre 300 mV off a 800 mV swing
+  T_EQ(out.threshold_mv, 400); T_EQ(out.hysteresis_mv, 80); T_EQ(out.v_min_mv, -400); T_EQ(out.v_max_mv, 1200);
+  T_EQ(eye_auto_levels(&c, 2500, 3500, &out), EYE_AUTO_LEVELS | EYE_AUTO_MASK_WARN);
+  T_EQ(eye_auto_levels(&c, 100, 100, &out), 0);
+  T_EQ(eye_auto_levels(&c, 37, 1290, &out) & EYE_AUTO_LEVELS, EYE_AUTO_LEVELS);   //odd values: floor / ceil to 100 mV
+  T_EQ(out.threshold_mv, 664); T_EQ(out.hysteresis_mv, 125); T_EQ(out.v_min_mv, -600); T_EQ(out.v_max_mv, 2000);
+  T_EQ(eye_auto_levels(&c, 0, 100, &out) & EYE_AUTO_LEVELS, EYE_AUTO_LEVELS);
+  T_EQ(out.hysteresis_mv, 20);                                                //at least 20 mV
+
+  //The engine: a wrong threshold (1900 mV on a 0 / 2000 mV bus) and measuring; the first capture finds the levels,
+  //the map starts again, the capture is folded with them and the trigger level comes out between codes 128 and 228
+  lut_init();
+  eye_cfg_defaults(&c, EYE_PROBE_DIFF);
+  c.nominal_bps = 1000000; c.data_bps = 4000000;
+  c.threshold_mv = 1900; c.band_lo_mv = 1800; c.band_hi_mv = 2000;
+  c.auto_status = EYE_AUTO_PRESET | EYE_AUTO_MEASURING;
+  T_EQ(eye_cfg_check(&c), -1);
+  start(&c);
+  make_frames(200.0, 50.0, 11);
+  render(&bl, 0, 16000, 6.0, 20.0, 3);
+  eye_add_capture(&st, ch1, ch2, 16000, 5000, lut, lut);
+  eye_result_get(&st, &r);
+  T_EQ(st.cfg.auto_status, EYE_AUTO_PRESET | EYE_AUTO_LEVELS | EYE_AUTO_TRIGGER);
+  T_TRUE(st.cfg.threshold_mv > 980 && st.cfg.threshold_mv < 1030);
+  T_TRUE(st.cfg.hysteresis_mv > 190 && st.cfg.hysteresis_mv < 210);
+  T_EQ(st.cfg.v_min_mv, -1000); T_EQ(st.cfg.v_max_mv, 3100);
+  T_EQ(st.auto_trig_new, 1);
+  T_EQ(st.auto_trig_code, 178);
+  T_EQ(r.captures, 1);
+  T_EQ(r.wfm_tested, 1);
+  T_EQ(r.mask_hits, 0);
+  T_TRUE(r.eye_height_mv > 1800);
+  printf("  auto setup: Th %d mV, hyst %u, band %d..%d, range %d..%d, trigger code %u, H %d mV\n", st.cfg.threshold_mv,
+         st.cfg.hysteresis_mv, st.cfg.band_lo_mv, st.cfg.band_hi_mv, st.cfg.v_min_mv, st.cfg.v_max_mv,
+         st.auto_trig_code, r.eye_height_mv);
+  //Measured once: the next capture changes nothing
+  c = st.cfg;
+  st.auto_trig_new = 0;
+  eye_add_capture(&st, ch1, ch2, 16000, 5000, lut, lut);
+  T_MEM(&c, &st.cfg, sizeof(c));
+  T_EQ(st.auto_trig_new, 0);
+
+  //No signal (an idle bus): NO_SIGNAL after 8 captures, still measuring; measuring ends after 64, levels unchanged
+  eye_cfg_defaults(&c, EYE_PROBE_DIFF);
+  c.auto_status = EYE_AUTO_PRESET | EYE_AUTO_MEASURING;
+  start(&c);
+  memset(ch1, 128, sizeof(ch1));
+  memset(ch2, 128, sizeof(ch2));
+  for(i = 0; i < 7; i++)
+    eye_add_capture(&st, ch1, ch2, 16000, 5000, lut, lut);
+  T_EQ(st.cfg.auto_status, EYE_AUTO_PRESET | EYE_AUTO_MEASURING);
+  eye_add_capture(&st, ch1, ch2, 16000, 5000, lut, lut);
+  T_EQ(st.cfg.auto_status, EYE_AUTO_PRESET | EYE_AUTO_MEASURING | EYE_AUTO_NO_SIGNAL);
+  for(i = 8; i < 64; i++)
+    eye_add_capture(&st, ch1, ch2, 16000, 5000, lut, lut);
+  T_EQ(st.cfg.auto_status, EYE_AUTO_PRESET | EYE_AUTO_NO_SIGNAL);
+  T_EQ(st.cfg.threshold_mv, 700);
+  T_EQ(st.auto_trig_new, 0);
+  //Status 0 (auto setup off): nothing measured
+  c.auto_status = 0;
+  start(&c);
+  make_frames(200.0, 50.0, 11);
+  render(&bl, 0, 16000, 6.0, 20.0, 3);
+  eye_add_capture(&st, ch1, ch2, 16000, 5000, lut, lut);
+  T_EQ(st.cfg.auto_status, 0);
+  T_EQ(st.cfg.threshold_mv, 700);
+  T_EQ(st.auto_caps, 0);
 
   //Merge: levels, range, probe or defaults by hand end measuring (CANCELLED); the others keep the status; DEFAULTS
   //keeps PRESET; PERSIST carries flags bit 1, CRITERION bit 0; other bits 53; the status is not taken from a request

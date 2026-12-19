@@ -6,6 +6,9 @@
 //         {i16 min_hi, i16 max_lo, u32 band, u32 total}), u32 edges of the last capture
 // canfd-render: with the argument "render" also the 728 x 400 RGB565 picture eye_render paints (the cfg's display byte;
 //         pixels it leaves alone stay 0x0001), and the palette (256 u16)
+// canfd-render auto setup: CFG byte 63 of the input is the starting status (EYE_AUTO_*; a request's byte 63 is ignored
+//         on the scope, here it starts the measuring); last of all the final 64-byte CFG body (byte 63 = the status),
+//         u8 auto_trig_code, u8 auto_trig_new, u32 auto_caps
 
 #include <stdio.h>
 #include <stdint.h>
@@ -60,6 +63,7 @@ int main(int argc, char **argv)
 
   eye_init(&s, map, work, edges, cols);
   eye_cfg_unpack(&c, cfg);
+  c.auto_status = cfg[63];
 
   if(eye_cfg_check(&c) >= 0)
   {
@@ -111,5 +115,11 @@ int main(int argc, char **argv)
     for(i = 0; i < 256; i++)
       wr16(pal[i]);
   }
+
+  eye_cfg_pack(&s.cfg, cfg);
+  fwrite(cfg, 1, sizeof(cfg), stdout);
+  fwrite(&s.auto_trig_code, 1, 1, stdout);
+  fwrite(&s.auto_trig_new, 1, 1, stdout);
+  wr32(s.auto_caps);
   return 0;
 }

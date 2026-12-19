@@ -437,6 +437,7 @@ void eye_clear_counts(eye_state *s)
   s->tie_n      = 0;
   s->ppm_sum    = 0;
   s->ppm_n      = 0;
+  s->auto_caps  = 0;
   s->seq++;
 
   if(s->state == EYE_ST_DONE)
@@ -956,6 +957,166 @@ static void segment(cap_ctx *x, int32_t j0, int32_t j1, int started, int ended)
     region(x, j0, j1, x->tn, EYE_KMAX_N, EYE_PHASE_NOMINAL);
 }
 
+//----------------------------------------------------------------------------------------------------------------------------------
+// canfd-render auto setup: the bus levels from a capture (eye_core.h)
+
+int eye_two_levels(const uint16_t *h, uint32_t nb, uint32_t min_sep, int32_t *lo_q4, int32_t *hi_q4)
+{
+  uint32_t sm[EYE_AUTO_BINS], total = 0, i, p1 = 0, vmin;
+  int32_t  p2 = -1, c[2], k;
+  uint64_t best = 0;
+
+  if(nb > EYE_AUTO_BINS)
+    nb = EYE_AUTO_BINS;
+
+  for(i = 0; i < nb; i++)
+    total += h[i];
+
+  if(total < EYE_AUTO_MIN_SAMPLES)
+    return 0;
+
+  for(i = 0; i < nb; i++)
+  {
+    int32_t j;
+
+    sm[i] = 0;
+
+    for(j = (int32_t)i - 2; j <= (int32_t)i + 2; j++)
+      if((j >= 0) && (j < (int32_t)nb))
+        sm[i] += h[j];
+
+    if(sm[i] > sm[p1])
+      p1 = i;
+  }
+
+  for(i = 0; i < nb; i++)
+  {
+    uint32_t d = (i > p1) ? i - p1 : p1 - i;
+    uint64_t score = (uint64_t)sm[i] * d * d;
+
+    if((d >= min_sep) && (score > best))
+    {
+      best = score;
+      p2   = (int32_t)i;
+    }
+  }
+
+  if((p2 < 0) || ((uint64_t)sm[p2] * 32 < total))
+    return 0;
+
+  //A valley between them: not one broad level
+  vmin = 0xFFFFFFFFu;
+
+  for(k = (((int32_t)p1 < p2) ? (int32_t)p1 : p2) + 1; k < (((int32_t)p1 < p2) ? p2 : (int32_t)p1); k++)
+    if(sm[k] < vmin)
+      vmin = sm[k];
+
+  if((uint64_t)vmin * 2 > sm[p2])
+    return 0;
+
+  for(i = 0; i < 2; i++)
+  {
+    int32_t  p = i ? p2 : (int32_t)p1, j;
+    int64_t  sx = 0;
+    uint32_t sw = 0;
+
+    for(j = p - 4; j <= p + 4; j++)
+      if((j >= 0) && (j < (int32_t)nb))
+      {
+        sw += h[j];
+        sx += (int64_t)h[j] * (16 * j + 8);
+      }
+
+    c[i] = (int32_t)eye_div_round(sx, sw);
+  }
+
+  *lo_q4 = (c[0] < c[1]) ? c[0] : c[1];
+  *hi_q4 = (c[0] < c[1]) ? c[1] : c[0];
+  return 1;
+}
+
+uint8_t eye_auto_levels(const eye_cfg *cur, int32_t lo_mv, int32_t hi_mv, eye_cfg *out)
+{
+  eye_cfg n = *cur;
+  int32_t a = hi_mv - lo_mv, d = (int32_t)eye_div_round(a, 10), thr = (int32_t)eye_div_round(lo_mv + hi_mv, 2);
+  int32_t vmin = (int32_t)eye_floor_div(lo_mv - eye_floor_div(a, 2), 100) * 100;
+  int32_t vmax = -(int32_t)eye_floor_div(-(hi_mv + eye_floor_div(a + 1, 2)), 100) * 100;
+  uint8_t st = EYE_AUTO_LEVELS;
+
+  if((a <= 0) || (thr < -32768) || (thr > 32767))
+    return 0;
+
+  n.threshold_mv  = (int16_t)thr;
+  n.hysteresis_mv = (uint16_t)((d < 20) ? 20 : (d > 2000) ? 2000 : d);
+  n.band_lo_mv    = (int16_t)((thr - d < -32768) ? -32768 : thr - d);
+  n.band_hi_mv    = (int16_t)((thr + d > 32767) ? 32767 : thr + d);
+  n.v_min_mv      = (int16_t)((vmin < -32700) ? -32700 : vmin);
+  n.v_max_mv      = (int16_t)((vmax > 32700) ? 32700 : vmax);
+
+  if(eye_cfg_check(&n) >= 0)
+    return 0;
+
+  if((n.mask_shape != EYE_MASK_OFF) && ((4 * ((n.mask_vc_mv > thr) ? n.mask_vc_mv - thr : thr - n.mask_vc_mv) > a) ||
+                                        (2 * (int32_t)n.mask_hh_mv > a)))
+    st |= EYE_AUTO_MASK_WARN;
+
+  *out = n;
+  return st;
+}
+
+//One capture's measurement (the mV of the probe in s->work, the trigger channel's codes tc): on two levels the
+//configuration takes them and the map and counters start again (the capture is then folded with the new levels)
+static void auto_measure(eye_state *s, const uint8_t *tc, uint32_t n)
+{
+  uint16_t hv[EYE_AUTO_BINS], hc[256];
+  int32_t  lo, hi;
+  uint32_t i;
+  eye_cfg  nc;
+  uint8_t  st;
+
+  memset(hv, 0, sizeof(hv));
+  memset(hc, 0, sizeof(hc));
+
+  for(i = 0; i < n; i++)
+  {
+    int32_t b = s->work[i] - EYE_AUTO_LO_MV;
+
+    if((b >= 0) && (b < EYE_AUTO_BINS * 16))
+      hv[b >> 4]++;
+
+    hc[tc[i]]++;
+  }
+
+  s->auto_caps++;
+  st = 0;
+
+  if(eye_two_levels(hv, EYE_AUTO_BINS, (EYE_AUTO_MIN_SEP_MV + 15) / 16, &lo, &hi))
+    st = eye_auto_levels(&s->cfg, lo + EYE_AUTO_LO_MV, hi + EYE_AUTO_LO_MV, &nc);
+
+  if(st)
+  {
+    nc.auto_status = (uint8_t)((s->cfg.auto_status & ~(EYE_AUTO_MEASURING | EYE_AUTO_NO_SIGNAL)) | st);
+
+    if(eye_two_levels(hc, 256, EYE_AUTO_MIN_SEP_CODES, &lo, &hi))
+    {
+      s->auto_trig_code = (uint8_t)eye_div_round(lo + hi - 16, 32);
+      s->auto_trig_new  = 1;
+      nc.auto_status   |= EYE_AUTO_TRIGGER;
+    }
+
+    s->cfg = nc;
+    eye_clear_map(s);
+    eye_clear_counts(s);
+    return;
+  }
+
+  if(s->auto_caps >= EYE_AUTO_NOSIG_CAPS)
+    s->cfg.auto_status |= EYE_AUTO_NO_SIGNAL;
+
+  if(s->auto_caps >= EYE_AUTO_GIVEUP)
+    s->cfg.auto_status &= (uint8_t)~EYE_AUTO_MEASURING;
+}
+
 uint32_t eye_add_capture(eye_state *s, const uint8_t *ch1, const uint8_t *ch2, uint32_t n, uint32_t sample_ps,
                          const int16_t *lut1, const int16_t *lut2)
 {
@@ -984,13 +1145,6 @@ uint32_t eye_add_capture(eye_state *s, const uint8_t *ch1, const uint8_t *ch2, u
   x.shown = c->phase;
   x.tshow = ((c->phase == EYE_PHASE_DATA) && x.td) ? x.td : x.tn;
   mask_geo_get(c, &x.g);
-
-  s->captures++;
-  s->seq++;
-  s->sample_ps   = sample_ps;
-  s->t_shown_q16 = x.tshow;
-  s->cap_uis     = 0;
-  s->cap_hits    = 0;
 
   if(x.tshow < ((uint32_t)EYE_FEW_SPU << 16))
     x.warn |= EYE_W_FEW_SPU;
@@ -1021,6 +1175,17 @@ uint32_t eye_add_capture(eye_state *s, const uint8_t *ch1, const uint8_t *ch2, u
 
   if(clip)
     x.warn |= EYE_W_CLIPPED;
+
+  //canfd-render auto setup: measure first, so a capture that finds the levels is folded with them
+  if(c->auto_status & EYE_AUTO_MEASURING)
+    auto_measure(s, (c->probe == EYE_PROBE_CH2) ? ch2 : ch1, n);
+
+  s->captures++;
+  s->seq++;
+  s->sample_ps   = sample_ps;
+  s->t_shown_q16 = x.tshow;
+  s->cap_uis     = 0;
+  s->cap_hits    = 0;
 
   m = eye_edges(s->work, n, c->threshold_mv, c->hysteresis_mv, e, EYE_MAX_EDGES, &overflow);
   s->nedges = m;

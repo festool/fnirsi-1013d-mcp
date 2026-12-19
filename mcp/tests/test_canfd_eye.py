@@ -179,7 +179,7 @@ def test_config_wire_and_check():
         assert d.check() is None and d.band_lo_mv < d.threshold_mv < d.band_hi_mv
     bad = {"nominal_bps": (5000, 8), "data_bps": (400_000, 12), "probe": (3, 17), "sync_edge": (3, 19),
            "band_hi_mv": (500, 26), "v_max_mv": (-900, 30), "sp_data_pm": (990, 34), "mask_corner_pm": (151, 40),
-           "mask_margin_pct": (101, 46), "criterion": (2, 52), "flags": (2, 53), "sp_tol_ppm": (50001, 60)}
+           "mask_margin_pct": (101, 46), "criterion": (2, 52), "flags": (4, 53), "sp_tol_ppm": (50001, 60)}
     for f, (v, off) in bad.items():
         assert dataclasses.replace(c, **{f: v}).check() == off, f
     assert dataclasses.replace(c, sp_nominal_pm=900).check() == 38
@@ -458,3 +458,139 @@ def test_glow_lights_only_around_measured_samples():
     assert np.array_equal(painted, near)
     assert E.interp_name(0) == "glow" and E.interp_name(E.DISP_SHARP) == "dots"
     assert E.interp_name(E.INTERP_BITS["lines"]) == "lines"
+
+
+# --- canfd-render auto setup: the bus levels -----------------------------------------------------------------------------
+
+def run_cli_auto(cli: Path, cfg: E.EyeConfig, caps, ps: int, l1, l2):
+    """eye_cli with CFG byte 63 as the starting status; also the final CFG and the auto fields (the output's tail)."""
+    n = len(caps[0][0])
+    blob = bytearray(b"EYE1" + struct.pack("<III", n, ps, len(caps)))
+    blob += cfg.pack()
+    blob += np.asarray(l1, "<i2").tobytes() + np.asarray(l2, "<i2").tobytes()
+    for a, b in caps:
+        blob += np.asarray(a, np.uint8).tobytes() + np.asarray(b, np.uint8).tobytes()
+    out = subprocess.run([str(cli)], input=bytes(blob), capture_output=True, check=True).stdout
+    tail = out[-(E.CFG_LEN + 6):]
+    m = np.frombuffer(out, "<u2", E.MAP_W * E.MAP_H, E.RESULT_LEN).reshape(E.MAP_H, E.MAP_W)
+    return out[:E.RESULT_LEN], m, tail[:E.CFG_LEN], tail[E.CFG_LEN], tail[E.CFG_LEN + 1], \
+        struct.unpack_from("<I", tail, E.CFG_LEN + 2)[0]
+
+
+AUTO_CASES = {
+    # name: (signal fields, config fields, probe, sample_ps, captures)
+    "diff_strong_bus": ({"dominant_v": 2.4, "noise_mv": 12}, {}, E.PROBE_DIFF, 20000, 3),
+    "diff_weak_bus_wrong_thr": ({"dominant_v": 1.0, "noise_mv": 6}, {"threshold_mv": 1200, "band_lo_mv": 1100,
+                                                                    "band_hi_mv": 1300}, E.PROBE_DIFF, 20000, 3),
+    "diff_ringing": ({"ring_amp": 0.3, "noise_mv": 15}, {"phase": 1}, E.PROBE_DIFF, 5000, 2),
+    "ch1_canh": ({"noise_mv": 10}, {}, E.PROBE_CH1, 20000, 2),
+    "ch2_canl": ({"noise_mv": 10}, {}, E.PROBE_CH2, 20000, 2),
+}
+
+
+@pytest.mark.parametrize("name", list(AUTO_CASES))
+def test_auto_setup_matches_c(eye_cli, name):
+    """Measuring from CFG byte 63 = PRESET | MEASURING: levels, trigger code, status, result and map, Python = C."""
+    sd, cd, probe, ps, k = AUTO_CASES[name]
+    cfg = E.EyeConfig.defaults(probe)
+    if probe != E.PROBE_DIFF:
+        cfg.v_min_mv, cfg.v_max_mv = 0, 4000
+    for key, v in cd.items():
+        setattr(cfg, key, v)
+    cfg.auto_status = E.AUTO_PRESET | E.AUTO_MEASURING
+    assert cfg.check() is None
+    caps, l1, l2 = make_caps(E.CanFdSignal.from_dict(sd), k, seed=zlib.crc32(name.encode()) & 0xFFFF, ps=ps)
+    res_c, map_c, cfg_c, code_c, new_c, caps_c = run_cli_auto(eye_cli, cfg, caps, ps, l1, l2)
+    eng = run_py(cfg, caps, ps, l1, l2)
+    assert cfg_c[8:] == eng.cfg.pack()[8:], (name, E.EyeConfig.unpack(cfg_c), eng.cfg)
+    assert (code_c, new_c, caps_c) == (eng.auto_trig_code, eng.auto_trig_new, eng.auto_caps)
+    assert res_c == eng.result().pack()
+    assert np.array_equal(map_c.astype(np.int64), eng.map)
+    st = eng.cfg.auto_status
+    assert st & E.AUTO_LEVELS and st & E.AUTO_TRIGGER and not st & E.AUTO_MEASURING, (name, st)
+    assert eng.result().wfm_tested >= 1
+    sig = E.CanFdSignal.from_dict(sd)
+    if probe == E.PROBE_DIFF:
+        # the threshold near the middle of recessive and dominant (the front end and noise move the peaks a little)
+        assert abs(eng.cfg.threshold_mv - 500 * (sig.dominant_v + sig.recessive_v)) < 80, eng.cfg.threshold_mv
+        assert abs(eng.cfg.hysteresis_mv - 100 * (sig.dominant_v - sig.recessive_v)) < 25
+    if name == "diff_weak_bus_wrong_thr":
+        # without it the threshold above the dominant level finds no edges: nothing folds
+        off = run_py(dataclasses.replace(cfg, auto_status=0), caps, ps, l1, l2).result()
+        assert off.wfm_tested == 0 and off.warn & E.W_NO_EDGES
+
+
+def test_auto_setup_no_signal_matches_c(eye_cli):
+    """An idle bus: NO_SIGNAL after 8 captures, measuring ends after 64, the levels stay; Python = C."""
+    cfg = E.EyeConfig.defaults()
+    cfg.auto_status = E.AUTO_PRESET | E.AUTO_MEASURING
+    lut = E.code_mv_lut(5120, 128 << 8)
+    idle = (np.full(4000, 128, np.uint8), np.full(4000, 128, np.uint8))
+    for k, want in ((7, E.AUTO_PRESET | E.AUTO_MEASURING), (8, E.AUTO_PRESET | E.AUTO_MEASURING | E.AUTO_NO_SIGNAL),
+                    (64, E.AUTO_PRESET | E.AUTO_NO_SIGNAL)):
+        _, _, cfg_c, _, new_c, caps_c = run_cli_auto(eye_cli, cfg, [idle] * k, 5000, lut, lut)
+        eng = run_py(cfg, [idle] * k, 5000, lut, lut)
+        assert cfg_c[63] == eng.cfg.auto_status == want
+        assert caps_c == eng.auto_caps == k and new_c == eng.auto_trig_new == 0
+        assert eng.cfg.threshold_mv == 700
+
+
+def test_two_levels_and_auto_levels():
+    """The pure functions on the values test_eye.c checks in C."""
+    h = np.zeros(E.AUTO_BINS, np.int64)
+    h[100], h[200] = 100, 50
+    assert E.two_levels(h, E.AUTO_BINS, 19) == (1608, 3208)
+    h[99], h[101] = 50, 0
+    h[102] = 100
+    assert E.two_levels(h, E.AUTO_BINS, 19)[0] == 1618
+    for peaks in ({100: 100}, {100: 30, 200: 30}, {100: 100, 110: 100}, {100: 1000, 200: 20}):
+        h = np.zeros(E.AUTO_BINS, np.int64)
+        for i, v in peaks.items():
+            h[i] = v
+        assert E.two_levels(h, E.AUTO_BINS, 19) is None, peaks
+    h = np.zeros(E.AUTO_BINS, np.int64)
+    h[100:201] = 10
+    assert E.two_levels(h, E.AUTO_BINS, 19) is None          # one broad level: no valley
+    c = E.EyeConfig.defaults()
+    st, n = E.auto_levels(c, 0, 2000)
+    assert st == E.AUTO_LEVELS
+    assert (n.threshold_mv, n.hysteresis_mv, n.band_lo_mv, n.band_hi_mv, n.v_min_mv, n.v_max_mv) == \
+        (1000, 200, 800, 1200, -1000, 3000)
+    st, n = E.auto_levels(c, 0, 800)
+    assert st == E.AUTO_LEVELS | E.AUTO_MASK_WARN and (n.threshold_mv, n.hysteresis_mv, n.v_min_mv, n.v_max_mv) == \
+        (400, 80, -400, 1200)
+    assert E.auto_levels(c, 100, 100) == (0, None)
+    st, n = E.auto_levels(c, 37, 1290)
+    assert (n.threshold_mv, n.hysteresis_mv, n.v_min_mv, n.v_max_mv) == (664, 125, -600, 2000)
+    assert E.auto_levels(c, 0, 100)[1].hysteresis_mv == 20
+
+
+def test_auto_setup_cfg_merge_and_wire():
+    """flags split (bit 0 CRITERION, bit 1 PERSIST), the status kept apart from requests, cancel by hand."""
+    cur = E.EyeConfig.defaults()
+    cur.auto_status = E.AUTO_PRESET | E.AUTO_MEASURING | E.AUTO_NO_SIGNAL
+    req = dataclasses.replace(cur, auto_status=0x7F, mask=E.M_PERSIST)
+    n, eff, bad = E.merge_cfg(cur, req)
+    assert bad is None and eff == 0 and n.auto_status == cur.auto_status
+    n, _, _ = E.merge_cfg(cur, dataclasses.replace(req, mask=E.M_LEVELS))
+    assert n.auto_status == E.AUTO_PRESET | E.AUTO_CANCELLED
+    n, _, _ = E.merge_cfg(cur, dataclasses.replace(req, mask=E.M_DEFAULTS))
+    assert n.auto_status == E.AUTO_PRESET | E.AUTO_CANCELLED
+    cur.auto_status = E.AUTO_PRESET | E.AUTO_LEVELS | E.AUTO_MASK_WARN | E.AUTO_TRIGGER
+    n, _, _ = E.merge_cfg(cur, dataclasses.replace(req, mask=E.M_RANGE))
+    assert n.auto_status == E.AUTO_PRESET | E.AUTO_TRIGGER
+    cur.flags = E.FLAG_STOP_ON_FAIL
+    n, eff, _ = E.merge_cfg(cur, dataclasses.replace(req, mask=E.M_PERSIST, flags=E.FLAG_AUTO_OFF))
+    assert n.flags == E.FLAG_STOP_ON_FAIL | E.FLAG_AUTO_OFF and eff == 0
+    n, _, _ = E.merge_cfg(cur, dataclasses.replace(req, mask=E.M_CRITERION, flags=E.FLAG_AUTO_OFF))
+    assert n.flags == 0
+    assert E.merge_cfg(cur, dataclasses.replace(req, mask=E.M_PERSIST, flags=4)) == (None, 0, 53)
+    assert E.merge_cfg(cur, dataclasses.replace(req, mask=E.M_MASK, flags=4))[2] is None
+    c = E.EyeConfig.defaults()
+    c.flags, c.auto_status = E.FLAG_AUTO_OFF, E.AUTO_PRESET | E.AUTO_LEVELS
+    b = c.pack()
+    assert b[53] == 2 and b[63] == 5 and E.EyeConfig.unpack(b) == c
+    d = c.describe()
+    assert d["auto_setup"] == "off" and d["auto_status"]["bits"] == ["preset", "levels"]
+    c.flags = 4
+    assert c.check() == 53

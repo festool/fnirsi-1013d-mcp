@@ -58,6 +58,21 @@ SYNC_BOTH, SYNC_RISING, SYNC_FALLING = 0, 1, 2
 MASK_OFF, MASK_RECT, MASK_HEX = 0, 1, 2
 CRIT_HITS, CRIT_WAVEFORMS = 0, 1
 FLAG_STOP_ON_FAIL = 0x01
+#: canfd-render auto setup (docs/plans/canfd-eye-render.md "Auto setup"): flags bit 1 = Auto setup off (0 = on, the
+#: default), set under M_PERSIST (no clearing); M_CRITERION sets bit 0 only
+FLAG_AUTO_OFF = 0x02
+FLAGS_ALL = FLAG_STOP_ON_FAIL | FLAG_AUTO_OFF
+#: CFG byte 63 (was reserved 0): the auto setup's status, read only (EYE_AUTO_*)
+AUTO_PRESET, AUTO_MEASURING, AUTO_LEVELS, AUTO_NO_SIGNAL = 0x01, 0x02, 0x04, 0x08
+AUTO_MASK_WARN, AUTO_TRIGGER, AUTO_CANCELLED = 0x10, 0x20, 0x40
+AUTO_STATUS_NAMES = ((AUTO_PRESET, "preset"), (AUTO_MEASURING, "measuring"), (AUTO_LEVELS, "levels"),
+                     (AUTO_NO_SIGNAL, "no_signal"), (AUTO_MASK_WARN, "mask_warn"), (AUTO_TRIGGER, "trigger"),
+                     (AUTO_CANCELLED, "cancelled"))
+AUTO_NOSIG_CAPS, AUTO_GIVEUP = 8, 64
+AUTO_BINS, AUTO_LO_MV, AUTO_MIN_SEP_MV, AUTO_MIN_SEP_CODES, AUTO_MIN_SAMPLES = 512, -2048, 300, 8, 64
+#: the acquisition preset a start from off applies (pc_eye_auto_preset): time/div index 28 (500 ns/div, 200 MS/s),
+#: 16382 samples, pretrigger 1500, Auto trigger mode, filter off, RUN
+PRESET_TIMEBASE, PRESET_TOTAL, PRESET_PRE = 28, 16382, 1500
 LIMIT_HI_OFF, LIMIT_LO_OFF = 32767, -32768
 #: canfd-render: CFG byte 62, the display style (drawing only; under M_PERSIST). Palette in bits 0-1.
 #: 0 = Graded heat, log, measured samples only painted with glow (a 3 x 3 splat), guides on.
@@ -185,6 +200,7 @@ class EyeConfig:
     test_waveforms: int = 0
     sp_tol_ppm: int = 1000
     display: int = 0   # canfd-render: CFG byte 62 (DISP_*); a firmware before canfd-render ignores it and reads 0
+    auto_status: int = 0   # canfd-render: CFG byte 63 (AUTO_*), read only: the scope ignores it in a request
 
     @classmethod
     def defaults(cls, probe: int = PROBE_DIFF) -> EyeConfig:
@@ -249,7 +265,7 @@ class EyeConfig:
             return 48
         if self.criterion > CRIT_WAVEFORMS:
             return 52
-        if self.flags & ~FLAG_STOP_ON_FAIL:
+        if self.flags & ~FLAGS_ALL:
             return 53
         if self.sp_tol_ppm > 50_000:
             return 60
@@ -264,7 +280,7 @@ class EyeConfig:
                                 self.mask_shape, self.persist, self.mask_hw_pm, self.mask_corner_pm, self.mask_vc_mv,
                                 self.mask_hh_mv, self.mask_margin_pct, self.limit_hi_mv, self.limit_lo_mv,
                                 self.criterion, self.flags, self.fail_limit, self.test_waveforms, self.sp_tol_ppm,
-                                self.display, 0)
+                                self.display, self.auto_status)
 
     @classmethod
     def unpack(cls, data: bytes) -> EyeConfig:
@@ -294,17 +310,20 @@ class EyeConfig:
             "fail_limit": self.fail_limit, "stop_on_fail": bool(self.flags & FLAG_STOP_ON_FAIL),
             "test_waveforms": self.test_waveforms or "continuous", "sp_tolerance_ppm": self.sp_tol_ppm,
             "display": display_describe(self.display),
+            "auto_setup": "off" if self.flags & FLAG_AUTO_OFF else "on",
+            "auto_status": auto_status_describe(self.auto_status),
         }
 
 
-#: EYE_SET_CFG: the fields each mask bit carries (eye_cfg_merge)
+#: EYE_SET_CFG: the fields each mask bit carries (eye_cfg_merge); flags is split: bit 0 under M_CRITERION, bit 1 under
+#: M_PERSIST (merge_cfg)
 MASK_FIELDS: dict[int, tuple[str, ...]] = {
     M_RATES: ("nominal_bps", "data_bps"), M_PHASE: ("phase",), M_PROBE: ("probe",), M_CLOCK: ("clock", "sync_edge"),
     M_LEVELS: ("threshold_mv", "hysteresis_mv", "band_lo_mv", "band_hi_mv"), M_RANGE: ("v_min_mv", "v_max_mv"),
     M_SAMPLE_POINT: ("sp_nominal_pm", "sp_data_pm"),
     M_MASK: ("mask_shape", "mask_hw_pm", "mask_corner_pm", "mask_vc_mv", "mask_hh_mv", "mask_margin_pct"),
     M_LIMITS: ("limit_hi_mv", "limit_lo_mv"), M_PERSIST: ("persist", "display"),
-    M_CRITERION: ("criterion", "flags", "fail_limit", "test_waveforms"), M_SP_TOL: ("sp_tol_ppm",),
+    M_CRITERION: ("criterion", "fail_limit", "test_waveforms"), M_SP_TOL: ("sp_tol_ppm",),
 }
 
 
@@ -321,7 +340,7 @@ CFG_ERRORS: dict[int, str] = {
     38: "mask half width must be 1 .. 45 % of the UI and, with the margin, stay inside the UI around the sample point",
     40: "the hexagon's corner must not exceed the half width", 44: "mask half height must be 10 .. 5000 mV",
     46: "mask margin must be -50 .. 100 %", 48: "the upper limit must be above the lower limit",
-    52: "criterion must be hits or waveforms", 53: "flags: only stop_on_fail (bit 0)",
+    52: "criterion must be hits or waveforms", 53: "flags: only stop_on_fail (bit 0) and auto_setup off (bit 1)",
     60: "the sample-point tolerance must be 0 .. 50,000 ppm",
     62: "display: palette heat / green / teal, intensity log / linear, render graded / classic",
 }
@@ -336,6 +355,28 @@ def display_describe(d: int) -> dict[str, Any]:
             "glow": not d & DISP_SHARP, "guides": not d & DISP_NOGUIDES}
 
 
+def auto_status_describe(st: int) -> dict[str, Any]:
+    """CFG byte 63 for people: the bits set and the eye screen's line (ui_eye_auto_text)."""
+    return {"bits": [k for b, k in AUTO_STATUS_NAMES if st & b], "text": auto_status_text(st)}
+
+
+def auto_status_text(st: int, cfg: EyeConfig | None = None) -> str:
+    """ui_eye_auto_text without the volts (the levels are in the configuration); '' when there is nothing to say."""
+    if st & AUTO_LEVELS:
+        t = "levels set from the bus" + (cfg and f" (Th {cfg.threshold_mv} mV, hyst {cfg.hysteresis_mv} mV)" or "")
+        t += ", trigger level set" if st & AUTO_TRIGGER else ""
+        return t + ("; the mask does not fit the levels" if st & AUTO_MASK_WARN else "")
+    if st & AUTO_NO_SIGNAL:
+        return "no signal yet: two bus levels not found" if st & AUTO_MEASURING else "no signal found; levels left as set"
+    if st & AUTO_MEASURING:
+        return "200 MS/s, 16k record, Auto trigger; measuring bus levels"
+    if st & AUTO_CANCELLED:
+        return "levels set by hand"
+    if st & AUTO_PRESET:
+        return "200 MS/s, 16k record, Auto trigger"
+    return ""
+
+
 def cfg_error_text(detail: int) -> str:
     return CFG_ERRORS.get(int(detail), f"bad field at offset {detail}")
 
@@ -348,13 +389,25 @@ def merge_cfg(cur: EyeConfig, req: EyeConfig) -> tuple[EyeConfig | None, int, in
         return None, 0, 0
     if req.effects:
         return None, 0, 4
+    if mask & (M_CRITERION | M_PERSIST) and req.flags & ~FLAGS_ALL:
+        return None, 0, 53
     n = dataclasses.replace(cur, mask=0, effects=0)
     if mask & M_DEFAULTS:
         n = EyeConfig.defaults(req.probe if mask & M_PROBE else cur.probe)
+        n.auto_status = cur.auto_status   # the status is the engine's, not a setting
     for bit, names in MASK_FIELDS.items():
         if mask & bit:
             for k in names:
                 setattr(n, k, getattr(req, k))
+    if mask & M_PERSIST:
+        n.flags = (n.flags & ~FLAG_AUTO_OFF) | (req.flags & FLAG_AUTO_OFF)
+    if mask & M_CRITERION:
+        n.flags = (n.flags & ~FLAG_STOP_ON_FAIL) | (req.flags & FLAG_STOP_ON_FAIL)
+    # canfd-render auto setup: levels, range, probe or defaults by hand end measuring
+    if mask & (M_LEVELS | M_RANGE | M_PROBE | M_DEFAULTS):
+        if n.auto_status & AUTO_MEASURING:
+            n.auto_status |= AUTO_CANCELLED
+        n.auto_status &= ~(AUTO_MEASURING | AUTO_NO_SIGNAL | AUTO_LEVELS | AUTO_MASK_WARN)
     bad = n.check()
     if bad is not None:
         return None, 0, bad
@@ -362,6 +415,58 @@ def merge_cfg(cur: EyeConfig, req: EyeConfig) -> tuple[EyeConfig | None, int, in
     if fold_lines(n.display) != fold_lines(cur.display):
         eff |= E_MAP_CLEARED   # canfd-render: dots and lines do not mix in one map
     return n, eff, None
+
+
+# --- auto setup: the bus levels (eye_two_levels / eye_auto_levels) ------------------------------------------------------
+
+def two_levels(h, nb: int, min_sep: int) -> tuple[int, int] | None:
+    """eye_two_levels: the two levels of histogram h[nb] in Q4 bins (bin i's centre 16 i + 8), lo < hi; None when
+    there are no such two levels (too few samples, one level, the second too small, no valley between)."""
+    nb = min(nb, AUTO_BINS)
+    h = np.asarray(h, np.int64)[:nb]
+    total = int(h.sum())
+    if total < AUTO_MIN_SAMPLES:
+        return None
+    sm = np.convolve(h, np.ones(5, np.int64), "same")       # window sums over i-2 .. i+2
+    p1 = int(np.argmax(sm))                                  # the first maximum
+    d = np.abs(np.arange(nb) - p1)
+    score = np.where(d >= min_sep, sm * d * d, 0)
+    if score.max() <= 0:
+        return None
+    p2 = int(np.argmax(score))
+    if int(sm[p2]) * 32 < total:
+        return None
+    a, b = min(p1, p2), max(p1, p2)
+    vmin = int(sm[a + 1:b].min()) if b > a + 1 else 0xFFFFFFFF
+    if vmin * 2 > int(sm[p2]):
+        return None
+    c = []
+    for p in (p1, p2):
+        j = np.arange(max(p - 4, 0), min(p + 5, nb))
+        c.append(div_round(int((h[j] * (16 * j + 8)).sum()), int(h[j].sum())))
+    return min(c), max(c)
+
+
+def auto_levels(cur: EyeConfig, lo_mv: int, hi_mv: int) -> tuple[int, EyeConfig | None]:
+    """eye_auto_levels: (status bits AUTO_LEVELS | maybe AUTO_MASK_WARN, the configuration) or (0, None). Threshold
+    midway, hysteresis and the band's half width a tenth of the swing (hysteresis 20 .. 2000 mV), range half a swing
+    beyond each level in 100 mV steps; the mask is kept (MASK_WARN when it does not fit)."""
+    a = hi_mv - lo_mv
+    d = div_round(a, 10)
+    thr = div_round(lo_mv + hi_mv, 2)
+    vmin = floor_div(lo_mv - floor_div(a, 2), 100) * 100
+    vmax = -floor_div(-(hi_mv + floor_div(a + 1, 2)), 100) * 100
+    if a <= 0 or not -32768 <= thr <= 32767:
+        return 0, None
+    n = dataclasses.replace(cur, threshold_mv=thr, hysteresis_mv=min(max(d, 20), 2000),
+                            band_lo_mv=max(thr - d, -32768), band_hi_mv=min(thr + d, 32767),
+                            v_min_mv=max(vmin, -32700), v_max_mv=min(vmax, 32700))
+    if n.check() is not None:
+        return 0, None
+    st = AUTO_LEVELS
+    if n.mask_shape != MASK_OFF and (4 * abs(n.mask_vc_mv - thr) > a or 2 * n.mask_hh_mv > a):
+        st |= AUTO_MASK_WARN
+    return st, n
 
 
 # --- result -------------------------------------------------------------------------------------------------------------
@@ -531,6 +636,8 @@ class EyeEngine:
         self.sample_ps = 0
         self.t_shown = 0
         self.nedges = 0
+        self.auto_trig_code = 0   # canfd-render auto setup: the trigger level found (raw code), 1 until written
+        self.auto_trig_new = 0
         self.clear_counts()
 
     def clear_map(self) -> None:
@@ -556,6 +663,7 @@ class EyeEngine:
         self.tie_n = 0
         self.ppm_sum = 0
         self.ppm_n = 0
+        self.auto_caps = 0
         self.seq += 1
         if self.state == ST_DONE:
             self.state = ST_RUNNING
@@ -576,13 +684,6 @@ class EyeEngine:
         td = bit_q16(c.data_bps, sample_ps) if c.data_bps > c.nominal_bps else 0
         tshow = td if (c.phase == PHASE_DATA and td) else tn
         self._g = mask_geo(c)
-        self.captures += 1
-        self.seq += 1
-        self.sample_ps = sample_ps
-        self.t_shown = tshow
-        self._cap_uis = 0
-        self._cap_hits = 0
-        self._folded = 0
         self._warn = 0
         if tshow < (FEW_SPU << 16):
             self._warn |= W_FEW_SPU
@@ -596,6 +697,18 @@ class EyeEngine:
         self.work = np.clip(v, -32768, 32767)
         if clip:
             self._warn |= W_CLIPPED
+
+        # canfd-render auto setup: measure first, so a capture that finds the levels is folded with them
+        if c.auto_status & AUTO_MEASURING:
+            self._auto_measure(ch2 if c.probe == PROBE_CH2 else ch1)
+            c = self.cfg
+        self.captures += 1
+        self.seq += 1
+        self.sample_ps = sample_ps
+        self.t_shown = tshow
+        self._cap_uis = 0
+        self._cap_hits = 0
+        self._folded = 0
 
         et, ep, overflow = edges(self.work, c.threshold_mv, c.hysteresis_mv)
         m = len(et)
@@ -641,6 +754,34 @@ class EyeEngine:
                 self.state = ST_DONE
         self.warn = self._warn
         return self._folded
+
+    def _auto_measure(self, tc: np.ndarray) -> None:
+        """auto_measure: the probe's mV (16 mV bins from AUTO_LO_MV) and the trigger channel's codes; on two levels the
+        configuration takes them and the map and counters start again."""
+        b = self.work - AUTO_LO_MV
+        b = b[(b >= 0) & (b < AUTO_BINS * 16)] >> 4
+        hv = np.bincount(b, minlength=AUTO_BINS)
+        hc = np.bincount(np.asarray(tc, np.int64), minlength=256)
+        self.auto_caps += 1
+        st, nc = 0, None
+        lv = two_levels(hv, AUTO_BINS, (AUTO_MIN_SEP_MV + 15) // 16)
+        if lv:
+            st, nc = auto_levels(self.cfg, lv[0] + AUTO_LO_MV, lv[1] + AUTO_LO_MV)
+        if st and nc is not None:
+            nc.auto_status = (self.cfg.auto_status & ~(AUTO_MEASURING | AUTO_NO_SIGNAL)) | st
+            tl = two_levels(hc, 256, AUTO_MIN_SEP_CODES)
+            if tl:
+                self.auto_trig_code = div_round(tl[0] + tl[1] - 16, 32)
+                self.auto_trig_new = 1
+                nc.auto_status |= AUTO_TRIGGER
+            self.cfg = nc
+            self.clear_map()
+            self.clear_counts()
+            return
+        if self.auto_caps >= AUTO_NOSIG_CAPS:
+            self.cfg.auto_status |= AUTO_NO_SIGNAL
+        if self.auto_caps >= AUTO_GIVEUP:
+            self.cfg.auto_status &= ~AUTO_MEASURING
 
     def _segment(self, j0: int, j1: int, started: bool, ended: bool) -> None:
         a = b = -1
