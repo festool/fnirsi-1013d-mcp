@@ -483,7 +483,7 @@ void     pc_cal_body(int ch, uint8_t *resp);
 int      pc_sd_info_body(pc_session *s, int verify, int ident, uint8_t *resp, uint8_t *scratch, uint32_t scratch_bytes);
 
 //Exposed for tests
-void     pc_channel_eye_lut(int ch, int16_t *lut);           //1.35: code -> mV of a channel at the probe tip (eye_view.c)
+void     pc_channel_eye_lut(int ch, int16_t *lut);           //canfd-p4: code -> mV of a channel at the probe tip (eye_view.c)
 void     pc_variant_init(uint16_t version, pc_variant *v);    //the word read, the fixed caps, the mismatch flag
 void     pc_variant_core_order(pc_variant *v);               //clears INTERLEAVE_UNVERIFIED when 0x33 confirmed the order at boot
 int      pc_decim_has(void);                                 //PC_DECIM_HAS_FIR | PC_DECIM_HAS_CAPSTAGES: what pc_decim_config gets

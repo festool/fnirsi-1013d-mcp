@@ -133,11 +133,11 @@
 #define PC_CMD_SET_DISPLAY        0x010B     //1.34: the same, masked fields, as the touch UI's paths (cap UI_DISPLAY)
 #define PC_CMD_GET_CARDS          0x010C     //1.34: the Spectrum / Frequency response cards, the Scope's sources
 #define PC_CMD_SET_CARDS          0x010D     //1.34: choose and order them (cap UI_DISPLAY)
-#define PC_CMD_EYE_GET_CFG        0x0600     //1.35: the CAN FD eye's configuration (cap CANFD_EYE; eye_core.h body)
-#define PC_CMD_EYE_SET_CFG        0x0601     //1.35: masked fields (eye_cfg_merge), effects map / counters cleared
-#define PC_CMD_EYE_CTRL           0x0602     //1.35: status / start / pause / reset / exit; answers the result body
-#define PC_CMD_EYE_GET_RESULT     0x0603     //1.35: counters, verdict, eye height / width, TIE, sample-point window
-#define PC_CMD_EYE_READ_MAP       0x0604     //1.35: density map rows (u16) or the column statistics
+#define PC_CMD_EYE_GET_CFG        0x0600     //canfd-p4: the CAN FD eye's configuration (cap CANFD_EYE; eye_core.h body)
+#define PC_CMD_EYE_SET_CFG        0x0601     //canfd-p4: masked fields (eye_cfg_merge), effects map / counters cleared
+#define PC_CMD_EYE_CTRL           0x0602     //canfd-p4: status / start / pause / reset / exit; answers the result body
+#define PC_CMD_EYE_GET_RESULT     0x0603     //canfd-p4: counters, verdict, eye height / width, TIE, sample-point window
+#define PC_CMD_EYE_READ_MAP       0x0604     //canfd-p4: density map rows (u16) or the column statistics
 #define PC_CMD_ARM                0x0200
 #define PC_CMD_FORCE              0x0201
 #define PC_CMD_STOP               0x0202

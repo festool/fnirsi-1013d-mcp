@@ -40,7 +40,7 @@
 #define EYE_MEM_EDGES      (EYE_MAX_EDGES * 8)
 #define EYE_MEM_COLS       (EYE_UI_COLS * 12)
 
-//Configuration values (protocol 1.35 CFG body, docs/plans/canfd-eye-design.md section 7.1)
+//Configuration values (EYE_* CFG body, caps bit 30 CANFD_EYE, docs/plans/canfd-eye-design.md section 7.1)
 #define EYE_PHASE_NOMINAL  0
 #define EYE_PHASE_DATA     1
 #define EYE_PROBE_DIFF     0
@@ -175,7 +175,7 @@ typedef struct
 #define EYE_CFG_LEN        64
 #define EYE_RESULT_LEN     96
 
-//EYE_SET_CFG mask bits (protocol 1.35, design section 7.1) and effects
+//EYE_SET_CFG mask bits (caps bit 30 CANFD_EYE, design section 7.1) and effects
 #define EYE_M_RATES        0x0001
 #define EYE_M_PHASE        0x0002
 #define EYE_M_PROBE        0x0004

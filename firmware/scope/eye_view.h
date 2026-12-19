@@ -1,6 +1,6 @@
 //----------------------------------------------------------------------------------------------------------------------------------
-// eye_view.h - CAN / CAN FD eye diagram and mask test view (protocol builds only; phase P4, protocol 1.35, caps bit 30
-// CANFD_EYE; docs/plans/canfd-eye-design.md).
+// eye_view.h - CAN / CAN FD eye diagram and mask test view (protocol builds only; phase P4, caps bit 30 CANFD_EYE,
+// no protocol minor of its own; docs/plans/canfd-eye-design.md).
 //
 // A display mode of its own (GET_STATUS display_mode 6): the trace area shows the cumulative eye of the captures the
 // scope's RUN acquisition delivers, folded by eye_core.c, with the mask, the threshold and the live counters. Entered and

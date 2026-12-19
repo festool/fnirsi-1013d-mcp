@@ -678,7 +678,7 @@ int32_t pc_hal_trace_build(uint32_t start_word, uint32_t total_samples, uint32_t
   {
     phosphor_capture_info(1);
     phosphor_new_data();
-    eye_view_new_data();                //1.35: as the phosphor view, once per host capture
+    eye_view_new_data();                //canfd-p4: as the phosphor view, once per host capture
   }
 
   //scope_process_trigger looks at samples pre - 20 .. pre + 60
@@ -2064,7 +2064,7 @@ uint8_t pc_hal_display_mode(void)
   if(bode_view_active())
     return BODE_DISPLAY_MODE;
 
-  //1.35 (canfd-p4): the CAN FD eye view
+  //canfd-p4 (caps bit 30): the CAN FD eye view
   if(eye_view_active())
     return EYE_DISPLAY_MODE;
 
@@ -2150,7 +2150,7 @@ void pc_glue_main_menu_mode(int row)
   if(!ui_mm_choose(row, sp, scopesettings.long_mode != 0, phosphor_switch(), &a))
     return;
 
-  //1.35: every mode row leaves the CAN FD eye view (its data stays readable)
+  //canfd-p4: every mode row leaves the CAN FD eye view (its data stays readable)
   eye_view_exit();
 
   //fw 0.2.68: the Bode plot is the main menu's third mode row; any other mode row ends it (it gives its settings back)
@@ -2229,7 +2229,7 @@ void pc_hal_view_get(pc_hw_view *v)
 //(scope_set_timebase's long branch: the rate of the time base, the trace area preset)
 static void pc_view_roll_on(uint8 tpd)
 {
-  eye_view_exit();                      //1.35: roll leaves the CAN FD eye view
+  eye_view_exit();                      //canfd-p4: roll leaves the CAN FD eye view
   scopesettings.timeperdiv = tpd;
   scopesettings.long_mode  = 1;
   scopesettings.samplerate = time_per_div_sample_rate[tpd];
@@ -2375,7 +2375,7 @@ uint32_t pc_hal_view_set(const pc_hw_view *w, uint32_t mask)
 }
 
 //----------------------------------------------------------------------------------------------------------------------------------
-// 1.35 (canfd-p4, cap CANFD_EYE): the CAN FD eye view's state for EYE_* (pc_cmds.c checked the request)
+// canfd-p4 (caps bit 30 CANFD_EYE; no minor of its own, the minor stays 36): the CAN FD eye view's state for EYE_* (pc_cmds.c checked the request)
 
 void pc_hal_eye_cfg_get(eye_cfg *c)
 {
@@ -3606,7 +3606,7 @@ void pc_glue_ui_capture(void)
   pc_seq_ui_read_done();
   spectrum_new_data();
   phosphor_new_data();
-  eye_view_new_data();                  //1.35: the CAN FD eye folds it in its next pass
+  eye_view_new_data();                  //canfd-p4: the CAN FD eye folds it in its next pass
 
   if(pc_ready)
     pc_ui_capture_done(&pc_sess);

@@ -436,7 +436,7 @@ void     pc_hal_cards_get(pc_hw_cards *c);        //memory only: any context
 //[UI] MAIN only: the masked lists (renumbered 1..k) and the sources; redraws the Frequency response cards when shown
 void     pc_hal_cards_set(const pc_hw_cards *c, uint8_t mask);
 
-//1.35 (canfd-p4, cap CANFD_EYE; docs/plans/canfd-eye-design.md): the CAN / CAN FD eye view (eye_view.c, engine eye_core.c).
+//canfd-p4 (caps bit 30 CANFD_EYE, no minor of its own; docs/plans/canfd-eye-design.md): the CAN / CAN FD eye view (eye_view.c, engine eye_core.c).
 //The state lives in eye_view.c; the getters are memory only (any context), the setters [UI] MAIN only, after pc_cmds.c
 //checked the request (eye_cfg_merge, the action, the state rule)
 void     pc_hal_eye_cfg_get(eye_cfg *c);

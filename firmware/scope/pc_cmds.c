@@ -2226,7 +2226,7 @@ static int h_set_cards(pc_session *s, const uint8_t *req, uint32_t len, uint8_t 
   return PC_OK;
 }
 //----------------------------------------------------------------------------------------------------------------------------------
-// 1.35 (canfd-p4, cap CANFD_EYE; docs/plans/canfd-eye-design.md section 7): the CAN / CAN FD eye view. Bodies in
+// canfd-p4 (caps bit 30 CANFD_EYE, no minor of its own; docs/plans/canfd-eye-design.md section 7): the CAN / CAN FD eye view. Bodies in
 // eye_core.c (eye_cfg_pack / eye_result_pack); the state is eye_view.c's (pc_hal_eye_*). GET_CFG, GET_RESULT and READ_MAP
 // read memory only (F_MODAL); SET_CFG and CTRL run in MAIN (no flags: a modal yields as for SET_VIEW).
 
@@ -2393,7 +2393,7 @@ static int h_eye_read_map(pc_session *s, const uint8_t *req, uint32_t len, uint8
 
   return PC_OK;
 }
-//1.35 end
+//canfd-p4 end
 
 //1.30: GET_CAPTURE_INFO byte 25 for capture c (PC_KEPT_F_*): 0 unless c is the host's kept capture
 static uint8_t pc_kept_flags(const pc_session *s, const pc_capture *c)
@@ -4407,11 +4407,11 @@ static const pc_cmd_entry pc_cmds[] =
   { PC_CMD_SET_DISPLAY,  0,                            PC_CAP_UI_DISPLAY, h_set_display },    //1.34: not F_SCOPE (row 77)
   { PC_CMD_GET_CARDS,    F_MODAL,                      PC_CAP_UI_DISPLAY, h_get_cards },      //1.34 (memory only)
   { PC_CMD_SET_CARDS,    0,                            PC_CAP_UI_DISPLAY, h_set_cards },      //1.34: the lists only
-  { PC_CMD_EYE_GET_CFG,  F_MODAL,                      PC_CAP_CANFD_EYE, h_eye_get_cfg },     //1.35 (memory only)
-  { PC_CMD_EYE_SET_CFG,  0,                            PC_CAP_CANFD_EYE, h_eye_set_cfg },     //1.35: MAIN
-  { PC_CMD_EYE_CTRL,     0,                            PC_CAP_CANFD_EYE, h_eye_ctrl },        //1.35: MAIN (views)
-  { PC_CMD_EYE_GET_RESULT, F_MODAL,                    PC_CAP_CANFD_EYE, h_eye_get_result },  //1.35 (memory only)
-  { PC_CMD_EYE_READ_MAP, F_MODAL,                      PC_CAP_CANFD_EYE, h_eye_read_map },    //1.35 (memory only)
+  { PC_CMD_EYE_GET_CFG,  F_MODAL,                      PC_CAP_CANFD_EYE, h_eye_get_cfg },     //canfd-p4 (memory only)
+  { PC_CMD_EYE_SET_CFG,  0,                            PC_CAP_CANFD_EYE, h_eye_set_cfg },     //canfd-p4: MAIN
+  { PC_CMD_EYE_CTRL,     0,                            PC_CAP_CANFD_EYE, h_eye_ctrl },        //canfd-p4: MAIN (views)
+  { PC_CMD_EYE_GET_RESULT, F_MODAL,                    PC_CAP_CANFD_EYE, h_eye_get_result },  //canfd-p4 (memory only)
+  { PC_CMD_EYE_READ_MAP, F_MODAL,                      PC_CAP_CANFD_EYE, h_eye_read_map },    //canfd-p4 (memory only)
   { PC_CMD_GET_COUNTER,  F_MODAL,                      PC_CAP_COUNTER, h_get_counter },       //C7 counter (memory only)
   { PC_CMD_LOG_START,    F_SCOPE,                      PC_CAP_LOGGER, h_log_start },          //D4 logger
   { PC_CMD_LOG_READ,     0,                            PC_CAP_LOGGER, h_log_read },           //D4 logger (MAIN: the drain's ring)
