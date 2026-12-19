@@ -2272,24 +2272,39 @@ static int h_eye_get_cfg(pc_session *s, const uint8_t *req, uint32_t len, uint8_
 //Every masked field is checked on the merged configuration before anything changes (eye_cfg_merge: E_BAD_ARG detail 0 an
 //unknown mask bit, 4 effects not 0, else the offset of the first bad field); the response is the configuration afterwards
 //with what was cleared
+//canfd-ui: the one way a configuration change is applied, the host's EYE_SET_CFG and the eye's touch setup page
+//(eye_view.c, ui_eye.c ui_eye_step) alike, so both are checked the same way and GET_CFG reports either; last writer wins
+int pc_eye_cfg_apply(uint32_t mask, uint32_t req_effects, const eye_cfg *req, uint32_t *effects)
+{
+  eye_cfg cur, n;
+  int     bad;
+
+  *effects = 0;
+  pc_hal_eye_cfg_get(&cur);
+  bad = eye_cfg_merge(&cur, mask, req_effects, req, &n, effects);
+
+  if(bad < 0)
+    pc_hal_eye_cfg_set(&n, *effects);
+
+  return bad;
+}
+
 static int h_eye_set_cfg(pc_session *s, const uint8_t *req, uint32_t len, uint8_t *resp, uint32_t *rl)
 {
-  eye_cfg  cur, r, n;
+  eye_cfg  r;
   uint32_t effects = 0;
   int      bad;
 
   if(len != EYE_CFG_LEN)
     return pc_error(s, PC_E_BAD_LEN, 0, "64 bytes");
 
-  pc_hal_eye_cfg_get(&cur);
   eye_cfg_unpack(&r, req);
-  bad = eye_cfg_merge(&cur, pc_get_u32(req), pc_get_u32(req + 4), &r, &n, &effects);
+  bad = pc_eye_cfg_apply(pc_get_u32(req), pc_get_u32(req + 4), &r, &effects);
 
   if(bad >= 0)
     return pc_error(s, PC_E_BAD_ARG, (uint16_t)bad, (bad == 0) ? "mask bits 0..12" : (bad == 4) ? "effects must be 0" :
                     "eye configuration field");
 
-  pc_hal_eye_cfg_set(&n, effects);
   *rl = pc_eye_cfg_body(resp, effects);
   return PC_OK;
 }

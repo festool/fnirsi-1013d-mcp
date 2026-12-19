@@ -145,7 +145,7 @@ int ui_run_view(int runstate, int single_wait, int host_busy)
 }
 
 const char *const ui_trace_names[UI_TRACE_COUNT]         = { "Linear", "Dots", "Bars" };   //ui-sample: was "Peak"
-const char *const ui_view_names[2]                       = { "Normal", "X-Y" };
+const char *const ui_view_names[UI_VIEW_COUNT]           = { "Normal", "X-Y", "CAN FD eye" };
 const char *const ui_spec_view_names[UI_SPEC_VIEW_COUNT] = { "Spectrum", "Waterfall", "Density" };
 const char *const ui_spec_chan_names[3]                  = { "CH1", "CH2", "CH1 + CH2" };
 const char *const ui_spec_window_names[3]                = { "Rect", "Hann", "Flat top" };
@@ -283,6 +283,9 @@ const char *ui_display_value(int spectrum, int view, int phosphor)
 
   if(spectrum)
     return ((view >= 0) && (view < UI_SPEC_VIEW_COUNT)) ? spec[view] : "";
+
+  if(view == UI_VIEW_EYE)
+    return "Eye";
 
   if(view == UI_VIEW_XY)
     return phosphor ? "XY Ph" : "X-Y";

@@ -11,6 +11,7 @@
 #include "cap_stage.h"
 #include "gen_pat.h"
 #include "disp_rate.h"
+#include "ui_eye.h"
 
 mock_state mock;
 static int mock_eye_ready;                    //1.35 (see pc_hal_eye_*)
@@ -1262,39 +1263,33 @@ void pc_hal_eye_cfg_set(const eye_cfg *c, uint32_t effects)
 
 void pc_hal_eye_ctrl(uint8_t action)
 {
-  eye_state *e = mock_eye();
+  eye_state  *e = mock_eye();
+  ui_eye_plan p;
+  uint8_t     state = ui_eye_ctrl_plan(action, e->state, (mock_display_mode >= 1) && (mock_display_mode <= 3),
+                                       mock.bode_view, mock.long_mode, &p);
 
   mock_eye_actions++;
 
-  if(action == EYE_A_START)
+  if(p.close_bode)
   {
-    if(e->state == EYE_ST_OFF)
-    {
-      if(mock.bode_view)
-      {
-        mock.bode_view = 0;
-        mock.bode_leaves++;
-        mock.ui_run = mock.bode_saved_run;
-      }
-
-      if((mock_display_mode >= 1) && (mock_display_mode <= 3))
-        mock_display_mode = 0;
-
-      mock.long_mode = 0;
-      e->state = EYE_ST_RUNNING;
-    }
-    else if(e->state == EYE_ST_PAUSED)
-      e->state = EYE_ST_RUNNING;
+    mock.bode_view = 0;
+    mock.bode_leaves++;
+    mock.ui_run = mock.bode_saved_run;
   }
-  else if((action == EYE_A_PAUSE) && (e->state == EYE_ST_RUNNING))
-    e->state = EYE_ST_PAUSED;
-  else if(action == EYE_A_RESET)
+
+  if(p.spectrum_off)
+    mock_display_mode = 0;
+
+  if(p.roll_off)
+    mock.long_mode = 0;
+
+  if(p.clear)
   {
     eye_clear_map(e);
     eye_clear_counts(e);
   }
-  else if(action == EYE_A_EXIT)
-    e->state = EYE_ST_OFF;
+
+  e->state = state;
 }
 
 void pc_hal_eye_result(eye_result *r) { eye_result_get(mock_eye(), r); }

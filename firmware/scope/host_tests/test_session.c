@@ -14,6 +14,7 @@
 #include "mock_hal.h"
 #include "disp_rate.h"
 #include "ui_fmt.h"
+#include "ui_eye.h"
 #include "test_util.h"
 
 static pc_session S;
@@ -6061,6 +6062,108 @@ static void test_eye_cmds(void)
   T_EQ(r.h.status, 0); T_EQ(r.p[0], EYE_ST_RUNNING); T_EQ(mock.long_mode, 0);
 }
 
+
+//canfd-ui: the touch controls and the host meet in one configuration and one state. A touch step is ui_eye_step's
+//request through pc_eye_cfg_apply (what EYE_SET_CFG runs): GET_CFG shows it at once; the host's change is what the next
+//touch step starts from (no copy on the touch side); a refused touch step writes nothing. Touch start / pause / exit
+//are pc_hal_eye_ctrl (what EYE_CTRL runs): GET_RESULT and GET_STATUS / GET_VIEW follow them, and the host resumes a
+//touch pause.
+static void test_eye_touch_path(void)
+{
+  extern uint8_t mock_display_mode;
+  uint8_t  b[EYE_CFG_LEN], q[4];
+  resp_t   r;
+  eye_cfg  cur, req_c;
+  uint32_t mask, effects, sets;
+
+  setup(PC_FW_FPGA_VERSION);
+  mock_display_mode = 0;
+
+  //Touch: Nominal rate + (500k -> 1M); the host reads it
+  pc_hal_eye_cfg_get(&cur);
+  T_EQ(ui_eye_step(&cur, UI_EYE_R_NOMINAL, 1, &req_c, &mask), 1);
+  T_EQ(pc_eye_cfg_apply(mask, 0, &req_c, &effects), -1);
+  T_EQ(effects, EYE_E_MAP_CLEARED | EYE_E_COUNTS_CLEARED);
+  r = req(PC_CMD_EYE_GET_CFG, 0, 0);
+  T_EQ(r.h.status, 0); T_EQ(pc_get_u32(r.p + 8), 1000000); T_EQ(pc_get_u32(r.p + 12), 2000000);
+
+  //Host: nominal 250k; the touch's next - starts from it (250k -> 125k)
+  memcpy(b, r.p, EYE_CFG_LEN);
+  pc_put_u32(b, EYE_M_RATES); pc_put_u32(b + 4, 0); pc_put_u32(b + 8, 250000);
+  r = req(PC_CMD_EYE_SET_CFG, b, EYE_CFG_LEN);
+  T_EQ(r.h.status, 0);
+  pc_hal_eye_cfg_get(&cur);
+  T_EQ(ui_eye_step(&cur, UI_EYE_R_NOMINAL, -1, &req_c, &mask), 1);
+  T_EQ(pc_eye_cfg_apply(mask, 0, &req_c, &effects), -1);
+  r = req(PC_CMD_EYE_GET_CFG, 0, 0);
+  T_EQ(pc_get_u32(r.p + 8), 125000);
+
+  //Touch: Sample point + up to the refusal (the hexagon at 87.5 % would leave the bit): nothing written, GET_CFG unchanged
+  pc_hal_eye_cfg_get(&cur);
+  T_EQ(ui_eye_step(&cur, UI_EYE_R_SP, 1, &req_c, &mask), 1);
+  T_EQ(pc_eye_cfg_apply(mask, 0, &req_c, &effects), -1);                     //82.5 %, counters cleared only
+  T_EQ(effects, EYE_E_COUNTS_CLEARED);
+  pc_hal_eye_cfg_get(&cur);
+  T_EQ(ui_eye_step(&cur, UI_EYE_R_SP, 1, &req_c, &mask), 1);
+  T_EQ(pc_eye_cfg_apply(mask, 0, &req_c, &effects), -1);                     //85.0 %
+  pc_hal_eye_cfg_get(&cur);
+  sets = mock_eye_sets;
+  T_EQ(ui_eye_step(&cur, UI_EYE_R_SP, 1, &req_c, &mask), 1);
+  T_EQ(pc_eye_cfg_apply(mask, 0, &req_c, &effects), 38);
+  T_EQ(effects, 0); T_EQ(mock_eye_sets, sets);
+  r = req(PC_CMD_EYE_GET_CFG, 0, 0);
+  T_EQ(pc_get_u16(r.p + 32), 850);
+  //The host's request with the same field is refused with the same detail
+  memcpy(b, r.p, EYE_CFG_LEN);
+  pc_put_u32(b, EYE_M_SAMPLE_POINT); pc_put_u32(b + 4, 0); pc_put_u16(b + 32, 875);
+  r = req(PC_CMD_EYE_SET_CFG, b, EYE_CFG_LEN);
+  T_EQ(r.h.status, PC_E_BAD_ARG); T_EQ(pc_get_u16(r.p), 38);
+
+  //Touch Defaults: the host sees the defaults of the probe in use
+  pc_hal_eye_cfg_get(&cur);
+  ui_eye_defaults_req(&cur, &req_c, &mask);
+  T_EQ(pc_eye_cfg_apply(mask, 0, &req_c, &effects), -1);
+  r = req(PC_CMD_EYE_GET_CFG, 0, 0);
+  T_EQ(pc_get_u32(r.p + 8), 500000); T_EQ(pc_get_u16(r.p + 32), 800);
+
+  //Touch start from the spectrum in roll: the view shows, the spectrum and roll are left as the host's start leaves them
+  mock_display_mode = 2;
+  mock.long_mode = 1;
+  pc_hal_eye_ctrl(EYE_A_START);
+  T_EQ(mock_display_mode, 0); T_EQ(mock.long_mode, 0);
+  r = req(PC_CMD_EYE_GET_RESULT, 0, 0);
+  T_EQ(r.p[0], EYE_ST_RUNNING);
+  r = req(PC_CMD_GET_VIEW, 0, 0);
+  T_EQ(r.h.status, 0); T_EQ(r.p[8], 6);
+
+  //Touch pause, host resume, touch Reset keeps the state, touch Exit leaves the view
+  pc_hal_eye_ctrl(ui_eye_btn_action(UI_EYE_B_RUN, mock_eye()->state));
+  r = req(PC_CMD_EYE_GET_RESULT, 0, 0);
+  T_EQ(r.p[0], EYE_ST_PAUSED);
+  memset(q, 0, sizeof(q));
+  q[0] = EYE_A_START;
+  r = req(PC_CMD_EYE_CTRL, q, 4);
+  T_EQ(r.p[0], EYE_ST_RUNNING);
+  T_STR(ui_eye_btn_label(UI_EYE_B_RUN, mock_eye()->state), "Pause");
+  pc_hal_eye_ctrl(ui_eye_btn_action(UI_EYE_B_RESET, mock_eye()->state));
+  r = req(PC_CMD_EYE_GET_RESULT, 0, 0);
+  T_EQ(r.p[0], EYE_ST_RUNNING); T_EQ(pc_get_u32(r.p + 8), 0);
+  pc_hal_eye_ctrl(ui_eye_btn_action(UI_EYE_B_EXIT, mock_eye()->state));
+  r = req(PC_CMD_EYE_GET_RESULT, 0, 0);
+  T_EQ(r.p[0], EYE_ST_OFF);
+  r = req(PC_CMD_GET_VIEW, 0, 0);
+  T_EQ(r.p[8], 0);
+
+  //Host start, touch Exit through the button's action; a second Exit or a Pause with the view off does nothing
+  q[0] = EYE_A_START;
+  r = req(PC_CMD_EYE_CTRL, q, 4);
+  T_EQ(r.p[0], EYE_ST_RUNNING);
+  pc_hal_eye_ctrl(ui_eye_btn_action(UI_EYE_B_EXIT, mock_eye()->state));
+  T_EQ(mock_eye()->state, EYE_ST_OFF);
+  T_EQ(ui_eye_btn_action(UI_EYE_B_RUN, mock_eye()->state), EYE_A_STATUS);
+  T_EQ(ui_eye_btn_action(UI_EYE_B_EXIT, mock_eye()->state), EYE_A_STATUS);
+}
+
 int main(int argc, char **argv)
 {
   test_diag_wire();
@@ -6087,6 +6190,7 @@ int main(int argc, char **argv)
     printf("test_session: no vector file given, 1.34 / 1.36 host vectors not checked\n");
 
   test_eye_cmds();
+  test_eye_touch_path();
   test_trigger();
   test_trigger2();
   test_capture_and_raw();

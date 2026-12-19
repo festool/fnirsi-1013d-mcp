@@ -247,11 +247,13 @@ extern const char *const ui_acq_pass_label;                      //"Pass time"
 #define UI_TRACE_COUNT        3     //fw 0.2.63: 1.00o5's "Pro" (min / max outlines, no fill) removed, see README
 #define UI_VIEW_NORMAL        0
 #define UI_VIEW_XY            1
+#define UI_VIEW_EYE           2     //canfd-ui: the CAN FD eye (eye_view.c), the Display fold-out's third choice
+#define UI_VIEW_COUNT         3
 #define UI_SPEC_VIEW_COUNT    3
 #define UI_PERSIST_COUNT      4
 
 extern const char *const ui_trace_names[UI_TRACE_COUNT];         //Linear, Dots, Bars (scopesettings.ACQ_trace)
-extern const char *const ui_view_names[2];                        //Normal, X-Y
+extern const char *const ui_view_names[UI_VIEW_COUNT];            //Normal, X-Y, CAN FD eye
 extern const char *const ui_spec_view_names[UI_SPEC_VIEW_COUNT];  //Spectrum, Waterfall, Density
 extern const char *const ui_spec_chan_names[3];                   //CH1, CH2, CH1 + CH2
 extern const char *const ui_spec_window_names[3];                 //Rect, Hann, Flat top (FX_WIN_*)
@@ -260,7 +262,8 @@ extern const char *const ui_persist_names[UI_PERSIST_COUNT];      //0.2 s, 1 s, 
 extern const char *const ui_palette_names[2];                     //Mono, Heat
 extern const char *const ui_phos_note_roll;                       //why the Phosphor switch is grey in roll mode
 
-//The Display button's value line: the view, and Phosphor when its switch is on (Scope); the variant (Spectrum)
+//The Display button's value line: the view, and Phosphor when its switch is on (Scope); the variant (Spectrum). The CAN
+//FD eye reads "Eye" whatever X-Y and the phosphor switch are (both kept for the way back)
 const char *ui_display_value(int spectrum, int view, int phosphor);
 
 //The warning line at the top middle of the plot (Scope view, all variants): consequence and action, the most urgent

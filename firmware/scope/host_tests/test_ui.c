@@ -2,7 +2,8 @@
 // (ui_fmt.c, font_2.c), the main menu row table, hit areas and mode rule (ui_menu.c), the Settings fold-out and screen
 // (ui_settings.c, fw 0.2.55): rows, hit areas against the drawn rectangles, values, text fit, start-up choice, dialog;
 // the CTRL page, fold-outs and warnings (ui_ctrl.c, fw 0.2.56); Measurements v2 (ui_meas.c, fw 0.2.65): the MEASURES
-// lists, display order, card fit, spectrum cards, THD / noise maths, card sources, the MEASURES menu geometry.
+// lists, display order, card fit, spectrum cards, THD / noise maths, card sources, the MEASURES menu geometry; the CAN FD
+// eye's touch controls (ui_eye.c, canfd-ui): EYE_CTRL transitions, the button row, the setup page's rows, texts and steps.
 // Run natively.
 
 #include <stdio.h>
@@ -15,6 +16,7 @@
 #include "ui_meas.h"
 #include "bode_ui.h"
 #include "disp_rate.h"
+#include "ui_eye.h"
 #include "test_util.h"
 
 extern FONTDATA font_2, font_3, font_5;
@@ -331,9 +333,11 @@ static void test_ctrl_page(void)
       T_TRUE(ui_text_width(&font_2, labels[i]) <= UI_BAR_W - 4);
     for(i = 0; i < UI_TRACE_COUNT; i++)
       T_TRUE(ui_text_width(&font_2, ui_trace_names[i]) <= UI_BAR_W - 4);
-    for(v = 0; v < 2; v++)
+    for(v = 0; v < UI_VIEW_COUNT; v++)
       for(ph = 0; ph < 2; ph++)
         T_TRUE(ui_text_width(&font_2, ui_display_value(0, v, ph)) <= UI_BAR_W - 4);
+    T_STR(ui_display_value(0, UI_VIEW_EYE, 1), "Eye");                      //canfd-ui: X-Y / phosphor kept behind it
+    T_TRUE(ui_text_width(&font_2, "setup") <= UI_BAR_W - 4);
     for(v = 0; v < UI_SPEC_VIEW_COUNT; v++)
       T_TRUE(ui_text_width(&font_2, ui_display_value(1, v, 0)) <= UI_BAR_W - 4);
     T_STR(ui_display_value(0, UI_VIEW_NORMAL, 0), "Normal");
@@ -469,12 +473,16 @@ static void test_folds(void)
   unsigned i;
   char     t[32];
 
-  //Scope Display: Normal, X-Y | Phosphor, Persistence, Palette, Clear (the separator before the Phosphor switch)
-  ui_fold_layout(&f, 206, 6, 2, UI_CTRL_DISPLAY_Y);
+  //Scope Display: Normal, X-Y, CAN FD eye (canfd-ui) | Phosphor, Persistence, Palette, Clear (the separator before the
+  //Phosphor switch)
+  ui_fold_layout(&f, 206, 7, UI_VIEW_COUNT, UI_CTRL_DISPLAY_Y);
   check_fold(&f);
   T_EQ(f.x, 522);
   T_EQ(f.y, 52);                                      //the mockup's top
-  T_EQ(ui_fold_row_y(&f, 2) - ui_fold_row_y(&f, 1), UI_FOLD_PITCH + UI_FOLD_SEP);
+  T_EQ(ui_fold_row_y(&f, 3) - ui_fold_row_y(&f, 2), UI_FOLD_PITCH + UI_FOLD_SEP);
+  for(i = 0; i < UI_VIEW_COUNT; i++)
+    T_TRUE(46 + ui_text_width(&font_3, ui_view_names[i]) + 8 <= ui_fold_row_w(&f));   //the choice text after its icon
+  T_STR(ui_view_names[UI_VIEW_EYE], "CAN FD eye");
   T_TRUE(switch_fits(&f, "Phosphor", "999 wfm/s"));
   T_TRUE(switch_fits(&f, "Phosphor", ui_phos_note_roll));
   for(i = 0; i < UI_PERSIST_COUNT; i++)
@@ -483,7 +491,7 @@ static void test_folds(void)
     T_TRUE(row_fits(&f, "Palette", ui_palette_names[i], 0));
 
   //Without the phosphor rows
-  ui_fold_layout(&f, 206, 3, 2, UI_CTRL_DISPLAY_Y);
+  ui_fold_layout(&f, 206, 4, UI_VIEW_COUNT, UI_CTRL_DISPLAY_Y);
   check_fold(&f);
 
   //Trace style: four choices beside its button
@@ -2845,6 +2853,436 @@ static void test_disp_rate(void)
   disp_rate_forget();
 }
 
+
+//----------------------------------------------------------------------------------------------------------------------------------
+// canfd-ui: the CAN FD eye's touch controls (ui_eye.c)
+
+//EYE_CTRL (host and touch alike): start from off closes exactly the views that are open; nothing else touches them
+static void test_eye_plan(void)
+{
+  ui_eye_plan p;
+  int         k, st, a;
+
+  for(k = 0; k < 8; k++)
+  {
+    T_EQ(ui_eye_ctrl_plan(EYE_A_START, EYE_ST_OFF, k & 1, (k >> 1) & 1, (k >> 2) & 1, &p), EYE_ST_RUNNING);
+    T_EQ(p.spectrum_off, k & 1); T_EQ(p.close_bode, (k >> 1) & 1); T_EQ(p.roll_off, (k >> 2) & 1); T_EQ(p.clear, 0);
+  }
+
+  for(st = EYE_ST_OFF; st <= EYE_ST_DONE; st++)
+    for(a = 0; a <= 6; a++)
+    {
+      uint8 n = ui_eye_ctrl_plan((uint8)a, (uint8)st, 1, 1, 1, &p);
+      uint8 want = (uint8)st;
+
+      if(a == EYE_A_START)
+        want = ((st == EYE_ST_OFF) || (st == EYE_ST_PAUSED)) ? EYE_ST_RUNNING : (uint8)st;
+      else if(a == EYE_A_PAUSE)
+        want = (st == EYE_ST_RUNNING) ? EYE_ST_PAUSED : (uint8)st;
+      else if(a == EYE_A_RESET)
+        want = (st == EYE_ST_DONE) ? EYE_ST_RUNNING : (uint8)st;          //eye_clear_counts restarts a finished test
+      else if(a == EYE_A_EXIT)
+        want = EYE_ST_OFF;
+
+      T_EQ(n, want);
+      T_EQ(p.clear, a == EYE_A_RESET);
+
+      //Only a start from off changes the other views; resume, pause, reset, exit and status never do
+      T_EQ(p.spectrum_off | p.close_bode | p.roll_off, (a == EYE_A_START) && (st == EYE_ST_OFF));
+    }
+}
+
+//The button row: inside the trace area, at least 80 x 44, apart, hit area = the drawn box, labels and actions per state
+static void test_eye_buttons(void)
+{
+  int    i, want;
+  uint32 x, y;
+
+  T_TRUE(UI_EYE_BTN_X(0) >= 2);
+  T_EQ(UI_EYE_BTN_X(UI_EYE_BUTTONS - 1) + UI_EYE_BTN_W, UI_EYE_BTN_RIGHT);
+  T_TRUE(UI_EYE_BTN_RIGHT <= 728);                                   //clear of the right bar (x 730 on)
+  T_TRUE(UI_EYE_BTN_Y + UI_EYE_BTN_H <= 479);
+  T_TRUE((UI_EYE_BTN_W >= 80) && (UI_EYE_BTN_H >= 44));
+  T_TRUE(UI_EYE_NUMBERS_Y + 16 <= UI_EYE_BTN_Y);                     //the numbers line sits above the row
+  T_TRUE(UI_EYE_NUMBERS_Y >= 49 + 60);                               //below the two counter lines and the state line
+
+  for(i = 1; i < UI_EYE_BUTTONS; i++)
+    T_EQ(UI_EYE_BTN_X(i) - UI_EYE_BTN_X(i - 1), UI_EYE_BTN_W + UI_EYE_BTN_GAP);
+
+  for(y = 0; y < 480; y++)
+    for(x = 0; x < 800; x++)
+    {
+      want = -1;
+      for(i = 0; i < UI_EYE_BUTTONS; i++)
+        if(in_rect(x, y, UI_EYE_BTN_X(i), UI_EYE_BTN_Y, UI_EYE_BTN_W, UI_EYE_BTN_H))
+          want = i;
+      T_EQ(ui_eye_btn_at(x, y), want);
+    }
+
+  for(i = 0; i < UI_EYE_BUTTONS; i++)
+  {
+    uint8 st;
+
+    for(st = EYE_ST_OFF; st <= EYE_ST_DONE; st++)
+      T_TRUE(ui_text_width(&font_3, ui_eye_btn_label(i, st)) + 8 <= UI_EYE_BTN_W);
+  }
+
+  T_STR(ui_eye_btn_label(UI_EYE_B_RUN, EYE_ST_RUNNING), "Pause");
+  T_STR(ui_eye_btn_label(UI_EYE_B_RUN, EYE_ST_PAUSED), "Resume");
+  T_STR(ui_eye_btn_label(UI_EYE_B_RUN, EYE_ST_DONE), "Done");
+  T_EQ(ui_eye_btn_action(UI_EYE_B_RUN, EYE_ST_RUNNING), EYE_A_PAUSE);
+  T_EQ(ui_eye_btn_action(UI_EYE_B_RUN, EYE_ST_PAUSED), EYE_A_START);
+  T_EQ(ui_eye_btn_action(UI_EYE_B_RUN, EYE_ST_DONE), EYE_A_STATUS);   //Done: inert, Reset starts again
+  T_EQ(ui_eye_btn_action(UI_EYE_B_RESET, EYE_ST_DONE), EYE_A_RESET);
+  T_EQ(ui_eye_btn_action(UI_EYE_B_RESET, EYE_ST_PAUSED), EYE_A_RESET);
+  T_EQ(ui_eye_btn_action(UI_EYE_B_EXIT, EYE_ST_RUNNING), EYE_A_EXIT);
+  T_EQ(ui_eye_btn_action(UI_EYE_B_SETUP, EYE_ST_RUNNING), EYE_A_STATUS);
+  for(i = 0; i < UI_EYE_BUTTONS; i++)
+    T_EQ(ui_eye_btn_action(i, EYE_ST_OFF), EYE_A_STATUS);
+}
+
+//Value texts that must fit their rows: every ladder value, host values off the ladders, the extremes of each field
+static void eye_fit_row(int row, const eye_cfg *c)
+{
+  const ui_eye_row *r = &ui_eye_rows[row];
+  char   v[24];
+  uint32 right;
+
+  ui_eye_value(row, c, v);
+  right = (r->kind == UI_EYE_K_STEP) ? ui_eye_minus_x(row) - 10 : (uint32)(r->x + UI_SET_ROW_W - 12);
+
+  if(!(r->x + 12 + ui_text_width(&font_3, r->label) + 8 + ui_text_width(&font_3, v) <= right))
+    printf("eye row %d: \"%s\" + \"%s\" do not fit\n", row, r->label, v);
+  T_TRUE(r->x + 12 + ui_text_width(&font_3, r->label) + 8 + ui_text_width(&font_3, v) <= right);
+}
+
+static void test_eye_page(void)
+{
+  static const uint32 rates[] = { 10000, 83333, 125000, 333333, 999999, 1000000, 1234567, 2000000, 8000000, 9999999,
+                                  10000000 };
+  eye_cfg c;
+  int     i, j, part, want, wpart;
+  uint32  x, y, k;
+  char    t[24];
+
+  //Rows below the header and their group titles, inside the page, clear of each other, the note, the info and Defaults
+  for(i = 0; i < UI_EYE_ROWS; i++)
+  {
+    const ui_eye_row *r = &ui_eye_rows[i];
+
+    T_TRUE(r->y >= UI_SET_HDR_H + 18);
+    T_TRUE(r->x + UI_SET_ROW_W <= 800);
+    T_TRUE(r->y + UI_SET_ROW_H < UI_EYE_NOTE_Y);
+    T_TRUE((r->x != UI_SET_COL1_X) || (r->y + UI_SET_ROW_H < UI_EYE_INFO_Y));
+    T_TRUE((r->x == UI_SET_COL0_X) || (r->x == UI_SET_COL1_X));
+
+    for(j = 0; j < UI_EYE_ROWS; j++)
+      if((j != i) && (ui_eye_rows[j].x == r->x))
+        T_TRUE((ui_eye_rows[j].y >= r->y + UI_SET_ROW_H) || (ui_eye_rows[j].y + UI_SET_ROW_H <= r->y));
+  }
+  for(i = 0; i < UI_EYE_GROUPS; i++)
+    T_TRUE(ui_eye_groups[i].y + 16 <= 74);
+  T_TRUE(UI_EYE_INFO_Y + UI_EYE_INFO_LINES * UI_EYE_INFO_DY <= UI_EYE_NOTE_Y);
+  T_TRUE(UI_EYE_NOTE_Y + 20 <= UI_EYE_DEF_Y);
+  T_TRUE((UI_EYE_DEF_W >= 80) && (UI_EYE_DEF_H >= 44) && (UI_EYE_DEF_Y + UI_EYE_DEF_H <= 480));
+
+  //Every hit area is the drawn rectangle: Back, Defaults, a tap row, the - and + buttons of a step row (not the rest)
+  for(y = 0; y < 480; y++)
+    for(x = 0; x < 800; x++)
+    {
+      want  = -1;
+      wpart = UI_SET_P_ROW;
+
+      if(in_rect(x, y, UI_SET_BACK_X, UI_SET_BACK_Y, UI_SET_BACK_W, UI_SET_BACK_H))
+        want = UI_EYE_BACK;
+      else if(in_rect(x, y, UI_EYE_DEF_X, UI_EYE_DEF_Y, UI_EYE_DEF_W, UI_EYE_DEF_H))
+        want = UI_EYE_DEFAULTS;
+      else
+        for(i = 0; i < UI_EYE_ROWS; i++)
+        {
+          const ui_eye_row *r = &ui_eye_rows[i];
+          uint32 mx = ui_eye_minus_x(i);
+
+          if(r->kind == UI_EYE_K_TAP)
+          {
+            if(in_rect(x, y, r->x, r->y, UI_SET_ROW_W, UI_SET_ROW_H))
+              want = i;
+          }
+          else if(in_rect(x, y, mx, r->y + 2, UI_SET_STEP_W, UI_SET_STEP_H))
+          {
+            want  = i;
+            wpart = UI_SET_P_MINUS;
+          }
+          else if(in_rect(x, y, mx + UI_SET_STEP_W + UI_SET_STEP_GAP, r->y + 2, UI_SET_STEP_W, UI_SET_STEP_H))
+          {
+            want  = i;
+            wpart = UI_SET_P_PLUS;
+          }
+        }
+
+      T_EQ(ui_eye_hit(x, y, &part), want);
+      if(want >= 0)
+        T_EQ(part, wpart);
+    }
+
+  //The - / + buttons sit inside their row like the Settings screen's
+  for(i = 0; i < UI_EYE_ROWS; i++)
+    if(ui_eye_rows[i].kind == UI_EYE_K_STEP)
+      T_EQ(ui_eye_minus_x(i) + 2 * UI_SET_STEP_W + UI_SET_STEP_GAP + 2, ui_eye_rows[i].x + UI_SET_ROW_W);
+
+  //Texts: header, groups, info lines, refusals, Defaults, dialog, every row with its widest values
+  T_TRUE(12 + ui_text_width(&font_5, ui_eye_title) + 8 <= UI_SET_BACK_X);      //no subtitle (it would start at x 130)
+  for(i = 0; i < UI_EYE_INFO_LINES; i++)
+    T_TRUE(ui_text_width(&font_2, ui_eye_info[i]) + 4 <= UI_SET_ROW_W);
+  for(i = 0; i < 64; i++)
+    T_TRUE(UI_EYE_NOTE_X + 2 + ui_text_width(&font_3, ui_eye_refusal(i)) <= 800 - UI_EYE_NOTE_X);
+  T_TRUE(ui_text_width(&font_3, ui_eye_defaults_label) + 16 <= UI_EYE_DEF_W);
+  T_TRUE(ui_text_width(&font_5, ui_eye_dlg_defaults.title) + 48 <= UI_DLG_W);
+  for(i = 0; i < ui_eye_dlg_defaults.nlines; i++)
+    T_TRUE(ui_text_width(&font_3, ui_eye_dlg_defaults.lines[i]) + 48 <= UI_DLG_W);
+  T_TRUE(ui_text_width(&font_3, ui_eye_dlg_defaults.action) + 16 <= UI_DLG_BTN_W);
+  T_TRUE(ui_text_width(&font_3, ui_eye_dlg_defaults.cancel) + 16 <= UI_DLG_BTN_W);
+
+  for(k = 0; k < 3; k++)
+  {
+    eye_cfg_defaults(&c, (uint8)k);
+    for(i = 0; i < UI_EYE_ROWS; i++)
+      eye_fit_row(i, &c);
+  }
+
+  eye_cfg_defaults(&c, EYE_PROBE_DIFF);
+  for(k = 0; k < sizeof(rates) / sizeof(rates[0]); k++)
+  {
+    c.nominal_bps = rates[k];
+    c.data_bps    = rates[k];
+    eye_fit_row(UI_EYE_R_NOMINAL, &c);
+    eye_fit_row(UI_EYE_R_DATA, &c);
+    ui_eye_ctrl_value(t, &c);
+    T_TRUE(ui_text_width(&font_2, t) <= UI_BAR_W - 4);                           //the CTRL slot's value line
+  }
+  c.data_bps = 0;
+  eye_fit_row(UI_EYE_R_DATA, &c);
+  c.threshold_mv = -32768; eye_fit_row(UI_EYE_R_THRESHOLD, &c);
+  c.sp_nominal_pm = 125;   eye_fit_row(UI_EYE_R_SP, &c);
+  c.mask_shape = EYE_MASK_RECT; c.mask_margin_pct = -50; eye_fit_row(UI_EYE_R_MASK, &c); eye_fit_row(UI_EYE_R_MARGIN, &c);
+  c.mask_margin_pct = 100; eye_fit_row(UI_EYE_R_MARGIN, &c);
+  c.probe = EYE_PROBE_CH2; eye_fit_row(UI_EYE_R_PROBE, &c);
+  c.clock = EYE_CLOCK_RECOVERED; eye_fit_row(UI_EYE_R_CLOCK, &c);
+
+  //Value texts
+  eye_cfg_defaults(&c, EYE_PROBE_DIFF);
+  ui_eye_value(UI_EYE_R_NOMINAL, &c, t);   T_STR(t, "500 kb/s");
+  ui_eye_value(UI_EYE_R_DATA, &c, t);      T_STR(t, "2 Mb/s");
+  ui_eye_value(UI_EYE_R_SP, &c, t);        T_STR(t, "80.0 %");
+  ui_eye_value(UI_EYE_R_THRESHOLD, &c, t); T_STR(t, "700 mV");
+  ui_eye_value(UI_EYE_R_MASK, &c, t);      T_STR(t, "Hexagon");
+  ui_eye_value(UI_EYE_R_MARGIN, &c, t);    T_STR(t, "0 %");
+  ui_eye_value(UI_EYE_R_PROBE, &c, t);     T_STR(t, "CH1 - CH2");
+  ui_eye_value(UI_EYE_R_CLOCK, &c, t);     T_STR(t, "Recovered");
+  T_EQ(ui_eye_value(UI_EYE_R_PHASE, &c, t), UI_SET_T_ON); T_STR(t, "Nominal");
+  ui_eye_ctrl_value(t, &c);                T_STR(t, "500k");
+  c.phase = EYE_PHASE_DATA;
+  ui_eye_ctrl_value(t, &c);                T_STR(t, "2M");
+  c.data_bps = 2500000; ui_eye_ctrl_value(t, &c); T_STR(t, "2.5M");
+  c.nominal_bps = 83333; c.data_bps = 0; c.phase = 0;
+  ui_eye_value(UI_EYE_R_NOMINAL, &c, t);   T_STR(t, "83.333 kb/s");
+  ui_eye_ctrl_value(t, &c);                T_STR(t, "83.3k");
+  ui_eye_value(UI_EYE_R_DATA, &c, t);      T_STR(t, "Off (CAN)");
+  T_EQ(ui_eye_value(UI_EYE_R_PHASE, &c, t), UI_SET_T_NA);                        //no data phase: grey
+  c.mask_shape = EYE_MASK_OFF;
+  T_EQ(ui_eye_value(UI_EYE_R_MARGIN, &c, t), UI_SET_T_NA);                       //no mask: its margin is grey
+  c.sp_nominal_pm = 825; ui_eye_value(UI_EYE_R_SP, &c, t); T_STR(t, "82.5 %");
+  c.mask_margin_pct = 20; ui_eye_value(UI_EYE_R_MARGIN, &c, t); T_STR(t, "+20 %");
+  c.nominal_bps = 1234567; ui_eye_value(UI_EYE_R_NOMINAL, &c, t); T_STR(t, "1.234 Mb/s");
+}
+
+//One step from c: what ui_eye_step asks for, merged as EYE_SET_CFG does (pc_eye_cfg_apply's eye_cfg_merge); returns the
+//merge's result (-1 applied) or -2 for "nothing to do"
+static int eye_do(eye_cfg *c, int row, int dir, uint32_t *mask_out)
+{
+  eye_cfg  req, n;
+  uint32_t mask, eff;
+  int      bad;
+
+  if(!ui_eye_step(c, row, dir, &req, &mask))
+    return -2;
+
+  if(mask_out)
+    *mask_out = mask;
+
+  bad = eye_cfg_merge(c, mask, 0, &req, &n, &eff);
+  if(bad < 0)
+    *c = n;
+  return bad;
+}
+
+static void test_eye_steps(void)
+{
+  eye_cfg c, d, ch1;
+  uint32_t m;
+  int     row, dir, k;
+
+  //Nominal: 125k / 250k / 500k / 1M, plain stops at the ends; a host value off the ladder steps to its neighbour
+  eye_cfg_defaults(&c, EYE_PROBE_DIFF);
+  T_EQ(eye_do(&c, UI_EYE_R_NOMINAL, 1, &m), -1); T_EQ(c.nominal_bps, 1000000); T_EQ(m, EYE_M_RATES);
+  T_EQ(eye_do(&c, UI_EYE_R_NOMINAL, 1, 0), -2);
+  T_EQ(eye_do(&c, UI_EYE_R_NOMINAL, -1, 0), -1); T_EQ(c.nominal_bps, 500000);
+  T_EQ(eye_do(&c, UI_EYE_R_NOMINAL, -1, 0), -1); T_EQ(c.nominal_bps, 250000);
+  T_EQ(eye_do(&c, UI_EYE_R_NOMINAL, -1, 0), -1); T_EQ(c.nominal_bps, 125000);
+  T_EQ(eye_do(&c, UI_EYE_R_NOMINAL, -1, 0), -2); T_EQ(c.nominal_bps, 125000);
+  c.nominal_bps = 83333;
+  T_EQ(eye_do(&c, UI_EYE_R_NOMINAL, -1, 0), -2);
+  T_EQ(eye_do(&c, UI_EYE_R_NOMINAL, 1, 0), -1); T_EQ(c.nominal_bps, 125000);
+  c.nominal_bps = 2000000; c.data_bps = 0;                             //the host's top nominal rate steps down
+  T_EQ(eye_do(&c, UI_EYE_R_NOMINAL, 1, 0), -2);
+  T_EQ(eye_do(&c, UI_EYE_R_NOMINAL, -1, 0), -1); T_EQ(c.nominal_bps, 1000000);
+
+  //Data: off, 1M, 2M, 4M, 5M, 8M, never below the nominal rate (off always offered)
+  eye_cfg_defaults(&c, EYE_PROBE_DIFF);
+  T_EQ(eye_do(&c, UI_EYE_R_DATA, 1, 0), -1); T_EQ(c.data_bps, 4000000);
+  T_EQ(eye_do(&c, UI_EYE_R_DATA, 1, 0), -1); T_EQ(c.data_bps, 5000000);
+  T_EQ(eye_do(&c, UI_EYE_R_DATA, 1, 0), -1); T_EQ(c.data_bps, 8000000);
+  T_EQ(eye_do(&c, UI_EYE_R_DATA, 1, 0), -2);
+  for(k = 0; k < 4; k++)
+    T_EQ(eye_do(&c, UI_EYE_R_DATA, -1, 0), -1);
+  T_EQ(c.data_bps, 1000000);
+  T_EQ(eye_do(&c, UI_EYE_R_DATA, -1, 0), -1); T_EQ(c.data_bps, 0);
+  T_EQ(eye_do(&c, UI_EYE_R_DATA, -1, 0), -2);
+  c.nominal_bps = 1000000;
+  T_EQ(eye_do(&c, UI_EYE_R_DATA, 1, 0), -1); T_EQ(c.data_bps, 1000000);      //= nominal: allowed (classic CAN)
+  c.nominal_bps = 2000000; c.data_bps = 0;
+  T_EQ(eye_do(&c, UI_EYE_R_DATA, 1, 0), -1); T_EQ(c.data_bps, 2000000);      //1M is below 2M: 2M (= nominal)
+  c.data_bps = 2000000;
+  T_EQ(eye_do(&c, UI_EYE_R_DATA, -1, 0), -1); T_EQ(c.data_bps, 0);           //1M is below the nominal rate: off
+
+  //Phase: only with a data phase; leaving the data phase by a rate change shows the nominal one (PHASE masked too)
+  eye_cfg_defaults(&c, EYE_PROBE_DIFF);
+  T_EQ(eye_do(&c, UI_EYE_R_PHASE, 1, &m), -1); T_EQ(c.phase, EYE_PHASE_DATA); T_EQ(m, EYE_M_PHASE);
+  c.data_bps = 1000000;
+  T_EQ(eye_do(&c, UI_EYE_R_DATA, -1, &m), -1); T_EQ(c.data_bps, 0); T_EQ(c.phase, EYE_PHASE_NOMINAL);
+  T_EQ(m, EYE_M_RATES | EYE_M_PHASE);
+  T_EQ(eye_do(&c, UI_EYE_R_PHASE, 1, 0), -2);                                 //grey and inert without a data phase
+  eye_cfg_defaults(&c, EYE_PROBE_DIFF);
+  c.data_bps = 600000; c.phase = EYE_PHASE_DATA;                              //a host's odd data rate
+  T_EQ(eye_do(&c, UI_EYE_R_NOMINAL, 1, &m), -1);
+  T_EQ(c.nominal_bps, 1000000); T_EQ(c.data_bps, 0); T_EQ(c.phase, EYE_PHASE_NOMINAL); T_EQ(m, EYE_M_RATES | EYE_M_PHASE);
+
+  //Probe: diff -> CH1 -> CH2 -> diff; the levels, range and mask centre / height follow the probe's defaults, the rest
+  //(rates, sample points, mask shape, width and margin) stays
+  eye_cfg_defaults(&c, EYE_PROBE_DIFF);
+  eye_cfg_defaults(&ch1, EYE_PROBE_CH1);
+  c.nominal_bps = 250000; c.sp_nominal_pm = 700; c.mask_shape = EYE_MASK_RECT; c.mask_margin_pct = 20;
+  T_EQ(eye_do(&c, UI_EYE_R_PROBE, 1, &m), -1);
+  T_EQ(m, EYE_M_PROBE | EYE_M_LEVELS | EYE_M_RANGE | EYE_M_MASK);
+  T_EQ(c.probe, EYE_PROBE_CH1); T_EQ(c.threshold_mv, ch1.threshold_mv); T_EQ(c.band_lo_mv, ch1.band_lo_mv);
+  T_EQ(c.band_hi_mv, ch1.band_hi_mv); T_EQ(c.hysteresis_mv, ch1.hysteresis_mv); T_EQ(c.v_min_mv, ch1.v_min_mv);
+  T_EQ(c.v_max_mv, ch1.v_max_mv); T_EQ(c.mask_vc_mv, ch1.mask_vc_mv); T_EQ(c.mask_hh_mv, ch1.mask_hh_mv);
+  T_EQ(c.nominal_bps, 250000); T_EQ(c.sp_nominal_pm, 700); T_EQ(c.mask_shape, EYE_MASK_RECT); T_EQ(c.mask_margin_pct, 20);
+  T_EQ(eye_do(&c, UI_EYE_R_PROBE, 1, 0), -1); T_EQ(c.probe, EYE_PROBE_CH2);
+  T_EQ(eye_do(&c, UI_EYE_R_PROBE, 1, 0), -1); T_EQ(c.probe, EYE_PROBE_DIFF); T_EQ(c.threshold_mv, 700);
+
+  //Clock
+  T_EQ(eye_do(&c, UI_EYE_R_CLOCK, 1, &m), -1); T_EQ(c.clock, EYE_CLOCK_FIXED); T_EQ(m, EYE_M_CLOCK);
+  T_EQ(eye_do(&c, UI_EYE_R_CLOCK, 1, 0), -1); T_EQ(c.clock, EYE_CLOCK_RECOVERED);
+
+  //Threshold: 50 mV on the 50 mV grid, inside the display range; the band stays
+  eye_cfg_defaults(&c, EYE_PROBE_DIFF);
+  T_EQ(eye_do(&c, UI_EYE_R_THRESHOLD, 1, &m), -1); T_EQ(c.threshold_mv, 750); T_EQ(m, EYE_M_LEVELS);
+  T_EQ(c.band_lo_mv, 500); T_EQ(c.band_hi_mv, 900);
+  T_EQ(eye_do(&c, UI_EYE_R_THRESHOLD, -1, 0), -1); T_EQ(c.threshold_mv, 700);
+  c.threshold_mv = 725;
+  T_EQ(eye_do(&c, UI_EYE_R_THRESHOLD, 1, 0), -1); T_EQ(c.threshold_mv, 750);
+  c.threshold_mv = 725;
+  T_EQ(eye_do(&c, UI_EYE_R_THRESHOLD, -1, 0), -1); T_EQ(c.threshold_mv, 700);
+  c.threshold_mv = -75;
+  T_EQ(eye_do(&c, UI_EYE_R_THRESHOLD, 1, 0), -1); T_EQ(c.threshold_mv, -50);
+  c.threshold_mv = -75;
+  T_EQ(eye_do(&c, UI_EYE_R_THRESHOLD, -1, 0), -1); T_EQ(c.threshold_mv, -100);
+  c.threshold_mv = 3000;
+  T_EQ(eye_do(&c, UI_EYE_R_THRESHOLD, 1, 0), -2);
+  c.threshold_mv = -1000;
+  T_EQ(eye_do(&c, UI_EYE_R_THRESHOLD, -1, 0), -2);
+
+  //Sample point: 2.5 % of the phase shown, 10 .. 95 %; the mask must stay inside the bit (eye_cfg_check offset 38)
+  eye_cfg_defaults(&c, EYE_PROBE_DIFF);
+  T_EQ(eye_do(&c, UI_EYE_R_SP, 1, &m), -1); T_EQ(c.sp_nominal_pm, 825); T_EQ(c.sp_data_pm, 750); T_EQ(m, EYE_M_SAMPLE_POINT);
+  T_EQ(eye_do(&c, UI_EYE_R_SP, 1, 0), -1); T_EQ(c.sp_nominal_pm, 850);       //850 + 150 = 1000: still inside
+  T_EQ(eye_do(&c, UI_EYE_R_SP, 1, 0), 38); T_EQ(c.sp_nominal_pm, 850);       //875 + 150 > 1000: refused, nothing set
+  c.mask_shape = EYE_MASK_OFF;
+  for(k = 0; k < 4; k++)
+    T_EQ(eye_do(&c, UI_EYE_R_SP, 1, 0), -1);
+  T_EQ(c.sp_nominal_pm, 950);
+  T_EQ(eye_do(&c, UI_EYE_R_SP, 1, 0), -2);
+  T_EQ(eye_do(&c, UI_EYE_R_MASK, 1, 0), 38);                                 //a mask at 95 % would leave the bit
+  c.sp_nominal_pm = 100;
+  T_EQ(eye_do(&c, UI_EYE_R_SP, -1, 0), -2);
+  c.sp_nominal_pm = 812;
+  T_EQ(eye_do(&c, UI_EYE_R_SP, 1, 0), -1); T_EQ(c.sp_nominal_pm, 825);
+  c.sp_nominal_pm = 812;
+  T_EQ(eye_do(&c, UI_EYE_R_SP, -1, 0), -1); T_EQ(c.sp_nominal_pm, 800);
+  c.phase = EYE_PHASE_DATA;
+  T_EQ(eye_do(&c, UI_EYE_R_SP, -1, 0), -1); T_EQ(c.sp_data_pm, 725); T_EQ(c.sp_nominal_pm, 800);
+
+  //Mask: off -> rectangle -> hexagon -> off; margin 10 % steps (-50 .. +100), grey with the mask off
+  eye_cfg_defaults(&c, EYE_PROBE_DIFF);
+  T_EQ(eye_do(&c, UI_EYE_R_MASK, 1, &m), -1); T_EQ(c.mask_shape, EYE_MASK_OFF); T_EQ(m, EYE_M_MASK);
+  T_EQ(eye_do(&c, UI_EYE_R_MARGIN, 1, 0), -2);
+  T_EQ(eye_do(&c, UI_EYE_R_MASK, 1, 0), -1); T_EQ(c.mask_shape, EYE_MASK_RECT);
+  T_EQ(eye_do(&c, UI_EYE_R_MASK, 1, 0), -1); T_EQ(c.mask_shape, EYE_MASK_HEX);
+  T_EQ(eye_do(&c, UI_EYE_R_MARGIN, 1, &m), -1); T_EQ(c.mask_margin_pct, 10); T_EQ(m, EYE_M_MASK);
+  T_EQ(eye_do(&c, UI_EYE_R_MARGIN, 1, 0), -1); T_EQ(c.mask_margin_pct, 20);  //800 + 150 x 1.2 = 980
+  T_EQ(eye_do(&c, UI_EYE_R_MARGIN, 1, 0), -1); T_EQ(c.mask_margin_pct, 30);  //800 + 195 = 995
+  T_EQ(eye_do(&c, UI_EYE_R_MARGIN, 1, 0), 38); T_EQ(c.mask_margin_pct, 30);  //800 + 150 x 1.4 > 1000: refused
+  c.sp_nominal_pm = 500;
+  for(k = 0; k < 7; k++)
+    T_EQ(eye_do(&c, UI_EYE_R_MARGIN, 1, 0), -1);
+  T_EQ(c.mask_margin_pct, 100);
+  T_EQ(eye_do(&c, UI_EYE_R_MARGIN, 1, 0), -2);
+  c.mask_margin_pct = -50;
+  T_EQ(eye_do(&c, UI_EYE_R_MARGIN, -1, 0), -2);
+  c.mask_margin_pct = 15;
+  T_EQ(eye_do(&c, UI_EYE_R_MARGIN, 1, 0), -1); T_EQ(c.mask_margin_pct, 20);
+  c.mask_margin_pct = -15;
+  T_EQ(eye_do(&c, UI_EYE_R_MARGIN, -1, 0), -1); T_EQ(c.mask_margin_pct, -20);
+
+  //From each probe's defaults every step either applies or is a known refusal, and an applied one changes its row
+  for(k = 0; k < 3; k++)
+    for(row = 0; row < UI_EYE_ROWS; row++)
+      for(dir = -1; dir <= 1; dir += 2)
+      {
+        char a[24], b2[24];
+        int  r2;
+
+        eye_cfg_defaults(&c, (uint8)k);
+        ui_eye_value(row, &c, a);
+        r2 = eye_do(&c, row, dir, 0);
+        T_TRUE((r2 == -1) || (r2 == -2) || (r2 == 38));
+        ui_eye_value(row, &c, b2);
+        if(r2 == -1)
+          T_TRUE(strcmp(a, b2) != 0);
+        T_TRUE(eye_cfg_check(&c) < 0);
+      }
+
+  //Defaults: every field to the current probe's defaults
+  eye_cfg_defaults(&c, EYE_PROBE_CH2);
+  c.nominal_bps = 83333; c.threshold_mv = 1234; c.mask_shape = EYE_MASK_OFF; c.persist = 2;
+  {
+    eye_cfg req, n;
+    uint32_t mask, eff;
+
+    ui_eye_defaults_req(&c, &req, &mask);
+    T_EQ(mask, EYE_M_DEFAULTS);
+    T_EQ(eye_cfg_merge(&c, mask, 0, &req, &n, &eff), -1);
+    eye_cfg_defaults(&d, EYE_PROBE_CH2);
+    T_MEM(&n, &d, sizeof(d));
+    T_EQ(eff, EYE_E_MAP_CLEARED | EYE_E_COUNTS_CLEARED);
+  }
+
+  //A row the page does not have, and the refusal texts
+  T_EQ(ui_eye_step(&c, UI_EYE_ROWS, 1, &d, &m), 0);
+  T_TRUE(strcmp(ui_eye_refusal(38), ui_eye_refusal(0)) != 0);
+}
+
 int main(void)
 {
   test_disp_rate();
@@ -2878,5 +3316,9 @@ int main(void)
   test_bode_cards();
   test_bode_texts();
   test_bode_grid();
+  test_eye_plan();
+  test_eye_buttons();
+  test_eye_page();
+  test_eye_steps();
   return t_report("test_ui");
 }

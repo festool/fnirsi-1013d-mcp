@@ -484,6 +484,9 @@ int      pc_sd_info_body(pc_session *s, int verify, int ident, uint8_t *resp, ui
 
 //Exposed for tests
 void     pc_channel_eye_lut(int ch, int16_t *lut);           //canfd-p4: code -> mV of a channel at the probe tip (eye_view.c)
+//canfd-ui: an eye configuration change (EYE_SET_CFG's fields and mask) checked by eye_cfg_merge and written; -1 done
+//(*effects EYE_E_*), else the E_BAD_ARG detail (nothing written). The host's EYE_SET_CFG and the touch setup page call it.
+int      pc_eye_cfg_apply(uint32_t mask, uint32_t req_effects, const eye_cfg *req, uint32_t *effects);
 void     pc_variant_init(uint16_t version, pc_variant *v);    //the word read, the fixed caps, the mismatch flag
 void     pc_variant_core_order(pc_variant *v);               //clears INTERLEAVE_UNVERIFIED when 0x33 confirmed the order at boot
 int      pc_decim_has(void);                                 //PC_DECIM_HAS_FIR | PC_DECIM_HAS_CAPSTAGES: what pc_decim_config gets

@@ -35,6 +35,7 @@
 #include "spectrum.h"
 #include "phosphor.h"
 #include "eye_view.h"
+#include "ui_eye.h"
 #include "spec_fmt.h"
 #include "acal_live.h"
 #include "trig_ui.h"
@@ -2395,45 +2396,41 @@ void pc_hal_eye_cfg_set(const eye_cfg *c, uint32_t effects)
 }
 
 //Start shows the view as a main-menu mode row would: the Frequency response view closes (its settings come back), the
-//spectrum ends, roll goes off at time base 20; the phosphor switch is kept (its picture is not drawn under the eye)
+//spectrum ends, roll goes off at time base 20; the phosphor switch and X-Y are kept (not drawn under the eye). The rule
+//is ui_eye_ctrl_plan's (host-tested); canfd-ui: the touch controls (eye_view.c, ctrl_page.c) call this function too
 void pc_hal_eye_ctrl(uint8_t action)
 {
-  eye_state *e = eye_view_engine();
+  eye_state  *e = eye_view_engine();
+  ui_eye_plan p;
+  uint8       state = ui_eye_ctrl_plan(action, e->state, spectrum_mode() != SPECTRUM_MODE_SCOPE, bode_view_active(),
+                                       scopesettings.long_mode != 0, &p);
 
-  if(action == EYE_A_START)
+  if(p.close_bode)
+    bode_view_close();
+
+  if(p.spectrum_off)
+    spectrum_set_active(0);
+
+  if(p.roll_off)
   {
-    if(e->state == EYE_ST_OFF)
-    {
-      if(bode_view_active())
-        bode_view_close();
+    pc_hw_timebase t;
 
-      if(spectrum_mode() != SPECTRUM_MODE_SCOPE)
-        spectrum_set_active(0);
-
-      if(scopesettings.long_mode)
-      {
-        pc_hw_timebase t;
-
-        t.timeperdiv = PC_ROLL_OFF_TIMEBASE;
-        t.samplerate = time_per_div_sample_rate[PC_ROLL_OFF_TIMEBASE];
-        t.divider    = 0;
-        pc_hal_timebase_write(&t, 0);
-      }
-
-      e->state = EYE_ST_RUNNING;
-    }
-    else if(e->state == EYE_ST_PAUSED)
-      e->state = EYE_ST_RUNNING;
+    t.timeperdiv = PC_ROLL_OFF_TIMEBASE;
+    t.samplerate = time_per_div_sample_rate[PC_ROLL_OFF_TIMEBASE];
+    t.divider    = 0;
+    pc_hal_timebase_write(&t, 0);
   }
-  else if((action == EYE_A_PAUSE) && (e->state == EYE_ST_RUNNING))
-    e->state = EYE_ST_PAUSED;
-  else if(action == EYE_A_RESET)
+
+  if(p.clear)
   {
     eye_clear_map(e);
     eye_clear_counts(e);
   }
-  else if(action == EYE_A_EXIT)
+
+  if(state == EYE_ST_OFF)
     eye_view_exit();
+  else
+    e->state = state;
 }
 
 void pc_hal_eye_result(eye_result *r)

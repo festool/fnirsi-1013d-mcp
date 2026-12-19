@@ -1,0 +1,496 @@
+//----------------------------------------------------------------------------------------------------------------------------------
+// ui_eye.c - the CAN FD eye's touch controls as data (see ui_eye.h). Host-tested: host_tests/test_ui.c, test_session.c.
+//----------------------------------------------------------------------------------------------------------------------------------
+
+#include "ui_eye.h"
+#include "ui_settings.h"
+
+//----------------------------------------------------------------------------------------------------------------------------------
+// EYE_CTRL actions
+
+uint8 ui_eye_ctrl_plan(uint8 action, uint8 state, int spectrum_on, int bode_on, int roll_on, ui_eye_plan *p)
+{
+  p->close_bode = p->spectrum_off = p->roll_off = p->clear = 0;
+
+  switch(action)
+  {
+    case EYE_A_START:
+      if(state == EYE_ST_OFF)
+      {
+        p->close_bode   = bode_on ? 1 : 0;
+        p->spectrum_off = spectrum_on ? 1 : 0;
+        p->roll_off     = roll_on ? 1 : 0;
+        return EYE_ST_RUNNING;
+      }
+
+      return (state == EYE_ST_PAUSED) ? EYE_ST_RUNNING : state;
+
+    case EYE_A_PAUSE:
+      return (state == EYE_ST_RUNNING) ? EYE_ST_PAUSED : state;
+
+    case EYE_A_RESET:
+      //eye_clear_counts takes a finished test back to running
+      p->clear = 1;
+      return (state == EYE_ST_DONE) ? EYE_ST_RUNNING : state;
+
+    case EYE_A_EXIT:
+      return EYE_ST_OFF;
+
+    default:
+      return state;
+  }
+}
+
+//----------------------------------------------------------------------------------------------------------------------------------
+// The eye screen's buttons
+
+int ui_eye_btn_at(uint32 x, uint32 y)
+{
+  int i;
+
+  if((y < UI_EYE_BTN_Y) || (y >= UI_EYE_BTN_Y + UI_EYE_BTN_H))
+    return -1;
+
+  for(i = 0; i < UI_EYE_BUTTONS; i++)
+    if((x >= (uint32)UI_EYE_BTN_X(i)) && (x < (uint32)UI_EYE_BTN_X(i) + UI_EYE_BTN_W))
+      return i;
+
+  return -1;
+}
+
+const char *ui_eye_btn_label(int button, uint8 state)
+{
+  switch(button)
+  {
+    case UI_EYE_B_RUN:   return (state == EYE_ST_PAUSED) ? "Resume" : (state == EYE_ST_DONE) ? "Done" : "Pause";
+    case UI_EYE_B_RESET: return "Reset";
+    case UI_EYE_B_SETUP: return "Setup";
+    case UI_EYE_B_EXIT:  return "Exit";
+    default:             return "";
+  }
+}
+
+uint8 ui_eye_btn_action(int button, uint8 state)
+{
+  if(state == EYE_ST_OFF)
+    return EYE_A_STATUS;
+
+  switch(button)
+  {
+    case UI_EYE_B_RUN:
+      return (state == EYE_ST_RUNNING) ? EYE_A_PAUSE : (state == EYE_ST_PAUSED) ? EYE_A_START : EYE_A_STATUS;
+
+    case UI_EYE_B_RESET: return EYE_A_RESET;
+    case UI_EYE_B_EXIT:  return EYE_A_EXIT;
+    default:             return EYE_A_STATUS;     //Setup opens the page, no action
+  }
+}
+
+//----------------------------------------------------------------------------------------------------------------------------------
+// The setup page
+
+#define C0            UI_SET_COL0_X
+#define C1            UI_SET_COL1_X
+
+//Rows at the Settings screen's y (74, then every 54 px), the group titles 18 px above the first rows
+const ui_eye_group ui_eye_groups[UI_EYE_GROUPS] =
+{
+  { "Bus",          C0, 56 },
+  { "Eye and mask", C1, 56 },
+};
+
+const ui_eye_row ui_eye_rows[UI_EYE_ROWS] =
+{
+  { "Nominal rate", UI_EYE_K_STEP, C0,  74 },
+  { "Data rate",    UI_EYE_K_STEP, C0, 128 },
+  { "Phase shown",  UI_EYE_K_TAP,  C0, 182 },
+  { "Probe",        UI_EYE_K_TAP,  C0, 236 },
+  { "Clock",        UI_EYE_K_TAP,  C0, 290 },
+  { "Threshold",    UI_EYE_K_STEP, C1,  74 },
+  { "Sample point", UI_EYE_K_STEP, C1, 128 },
+  { "Mask",         UI_EYE_K_TAP,  C1, 182 },
+  { "Mask margin",  UI_EYE_K_STEP, C1, 236 },
+};
+
+const char *const ui_eye_title          = "CAN FD eye setup";
+const char *const ui_eye_defaults_label = "Eye defaults";
+const char *const ui_eye_info[UI_EYE_INFO_LINES] =
+{
+  "Rates, phase, probe, clock and threshold",
+  "clear the eye; sample point and mask",
+  "clear the counters. The mask is a user keep-out.",
+  "The MCP eye tools read and set these values.",
+};
+
+static int inside(uint32 x, uint32 y, uint32 x0, uint32 y0, uint32 w, uint32 h)
+{
+  return (x >= x0) && (x < x0 + w) && (y >= y0) && (y < y0 + h);
+}
+
+uint32 ui_eye_minus_x(int row)
+{
+  return ui_eye_rows[row].x + UI_SET_ROW_W - 2 * UI_SET_STEP_W - UI_SET_STEP_GAP - 2;
+}
+
+int ui_eye_hit(uint32 x, uint32 y, int *part)
+{
+  const ui_eye_row *r;
+  uint32            mx;
+  int               i;
+
+  *part = UI_SET_P_ROW;
+
+  if(inside(x, y, UI_SET_BACK_X, UI_SET_BACK_Y, UI_SET_BACK_W, UI_SET_BACK_H))   //ui_page_back_hit's rectangle
+    return UI_EYE_BACK;
+
+  if(inside(x, y, UI_EYE_DEF_X, UI_EYE_DEF_Y, UI_EYE_DEF_W, UI_EYE_DEF_H))
+    return UI_EYE_DEFAULTS;
+
+  for(i = 0; i < UI_EYE_ROWS; i++)
+  {
+    r = &ui_eye_rows[i];
+
+    if(!inside(x, y, r->x, r->y, UI_SET_ROW_W, UI_SET_ROW_H))
+      continue;
+
+    if(r->kind != UI_EYE_K_STEP)
+      return i;
+
+    mx = ui_eye_minus_x(i);
+
+    if(inside(x, y, mx, r->y + 2, UI_SET_STEP_W, UI_SET_STEP_H))
+    {
+      *part = UI_SET_P_MINUS;
+      return i;
+    }
+
+    if(inside(x, y, mx + UI_SET_STEP_W + UI_SET_STEP_GAP, r->y + 2, UI_SET_STEP_W, UI_SET_STEP_H))
+    {
+      *part = UI_SET_P_PLUS;
+      return i;
+    }
+
+    return -1;
+  }
+
+  return -1;
+}
+
+//----------------------------------------------------------------------------------------------------------------------------------
+// Values
+
+static char *put(char *p, const char *s)
+{
+  while(*s)
+    *p++ = *s++;
+
+  *p = 0;
+  return p;
+}
+
+static char *putu(char *p, uint32 v)
+{
+  char t[10];
+  int  n = 0;
+
+  do
+  {
+    t[n++] = (char)('0' + v % 10);
+    v /= 10;
+  } while(v);
+
+  while(n)
+    *p++ = t[--n];
+
+  *p = 0;
+  return p;
+}
+
+static char *puti(char *p, int32 v)
+{
+  if(v < 0)
+  {
+    *p++ = '-';
+    return putu(p, (uint32)(-v));
+  }
+
+  return putu(p, (uint32)v);
+}
+
+//v / div with its non-zero decimals (div 10, 100 or 1000): 83333 / 1000 -> "83.333", 2500 / 1000 -> "2.5"
+static char *put_dec(char *p, uint32 v, uint32 div)
+{
+  uint32 f = v % div;
+
+  p = putu(p, v / div);
+
+  if(f)
+  {
+    *p++ = '.';
+
+    for(div /= 10; div && f; div /= 10)
+    {
+      *p++ = (char)('0' + f / div);
+      f %= div;
+    }
+
+    *p = 0;
+  }
+
+  return p;
+}
+
+char *ui_eye_fmt_bps(char *p, uint32 bps)
+{
+  if(!bps)
+    return put(p, "Off (CAN)");
+
+  if(bps >= 1000000)
+  {
+    p = put_dec(p, bps / 1000, 1000);
+    return put(p, " Mb/s");
+  }
+
+  p = put_dec(p, bps, 1000);
+  return put(p, " kb/s");
+}
+
+char *ui_eye_ctrl_value(char *p, const eye_cfg *c)
+{
+  uint32 bps = ((c->phase == EYE_PHASE_DATA) && c->data_bps) ? c->data_bps : c->nominal_bps;
+  uint32 unit = (bps >= 1000000) ? 1000000 : 1000, v = bps / unit;
+  uint32 q = (v >= 100) ? 1 : (v >= 10) ? 10 : 100;
+  uint32 s = (uint32)(((uint64)bps * q) / unit);
+
+  //three significant digits at most, trailing zeros dropped: 83333 -> "83.3k", 1000000 -> "1M", 2500000 -> "2.5M"
+  p = (q == 1) ? putu(p, s) : put_dec(p, s, q);
+  return put(p, (unit == 1000000) ? "M" : "k");
+}
+
+int ui_eye_value(int row, const eye_cfg *c, char *buf)
+{
+  char *p = buf;
+
+  buf[0] = 0;
+
+  switch(row)
+  {
+    case UI_EYE_R_NOMINAL:
+      ui_eye_fmt_bps(p, c->nominal_bps);
+      return UI_SET_T_ON;
+
+    case UI_EYE_R_DATA:
+      ui_eye_fmt_bps(p, c->data_bps);
+      return (c->data_bps > c->nominal_bps) ? UI_SET_T_ON : UI_SET_T_OFF;
+
+    case UI_EYE_R_PHASE:
+      put(p, (c->phase == EYE_PHASE_DATA) ? "Data" : "Nominal");
+      return (c->data_bps > c->nominal_bps) ? UI_SET_T_ON : UI_SET_T_NA;
+
+    case UI_EYE_R_PROBE:
+      put(p, (c->probe == EYE_PROBE_CH1) ? "CH1 (CANH)" : (c->probe == EYE_PROBE_CH2) ? "CH2 (CANL)" : "CH1 - CH2");
+      return UI_SET_T_ON;
+
+    case UI_EYE_R_CLOCK:
+      put(p, (c->clock == EYE_CLOCK_FIXED) ? "Fixed" : "Recovered");
+      return UI_SET_T_ON;
+
+    case UI_EYE_R_THRESHOLD:
+      p = puti(p, c->threshold_mv);
+      put(p, " mV");
+      return UI_SET_T_ON;
+
+    case UI_EYE_R_SP:
+      p = put_dec(p, eye_cfg_sp_pm(c), 10);
+      if(!(eye_cfg_sp_pm(c) % 10))
+        p = put(p, ".0");
+      put(p, " %");
+      return UI_SET_T_ON;
+
+    case UI_EYE_R_MASK:
+      put(p, (c->mask_shape == EYE_MASK_RECT) ? "Rectangle" : (c->mask_shape == EYE_MASK_HEX) ? "Hexagon" : "Off");
+      return (c->mask_shape == EYE_MASK_OFF) ? UI_SET_T_OFF : UI_SET_T_ON;
+
+    case UI_EYE_R_MARGIN:
+      if(c->mask_margin_pct > 0)
+        *p++ = '+';
+      p = puti(p, c->mask_margin_pct);
+      put(p, " %");
+      return (c->mask_shape == EYE_MASK_OFF) ? UI_SET_T_NA : UI_SET_T_ON;
+
+    default:
+      return UI_SET_T_NA;
+  }
+}
+
+//----------------------------------------------------------------------------------------------------------------------------------
+// Steps
+
+static const uint32 ui_eye_nominal_ladder[] = { 125000, 250000, 500000, 1000000 };
+static const uint32 ui_eye_data_ladder[]    = { 0, 1000000, 2000000, 4000000, 5000000, 8000000 };
+
+#define LADDER_N(l)   (sizeof(l) / sizeof((l)[0]))
+
+//The next ladder value after v in direction dir (values that are not on the ladder step to their neighbour), skipping
+//the values ok() refuses; 0 and *out unchanged at the end
+static int ladder_next(const uint32 *l, uint32 n, uint32 v, int dir, uint32 lo, uint32 *out)
+{
+  uint32 i;
+
+  if(dir > 0)
+  {
+    for(i = 0; i < n; i++)
+      if((l[i] > v) && ((l[i] == 0) || (l[i] >= lo)))
+      {
+        *out = l[i];
+        return 1;
+      }
+  }
+  else
+  {
+    for(i = n; i > 0; i--)
+      if((l[i - 1] < v) && ((l[i - 1] == 0) || (l[i - 1] >= lo)))
+      {
+        *out = l[i - 1];
+        return 1;
+      }
+  }
+
+  return 0;
+}
+
+int ui_eye_step(const eye_cfg *cur, int row, int dir, eye_cfg *req, uint32_t *mask)
+{
+  char   v[24];
+  int32  t;
+  uint32 u;
+
+  *req  = *cur;
+  *mask = 0;
+
+  if(ui_eye_value(row, cur, v) == UI_SET_T_NA)
+    return 0;
+
+  switch(row)
+  {
+    case UI_EYE_R_NOMINAL:
+      if(!ladder_next(ui_eye_nominal_ladder, LADDER_N(ui_eye_nominal_ladder), cur->nominal_bps, dir, 0, &u))
+        return 0;
+      req->nominal_bps = u;
+
+      //A data rate below the new nominal one has no place: classic CAN
+      if(req->data_bps && (req->data_bps < u))
+        req->data_bps = 0;
+      *mask = EYE_M_RATES;
+      break;
+
+    case UI_EYE_R_DATA:
+      if(!ladder_next(ui_eye_data_ladder, LADDER_N(ui_eye_data_ladder), cur->data_bps, dir, cur->nominal_bps, &u))
+        return 0;
+      req->data_bps = u;
+      *mask = EYE_M_RATES;
+      break;
+
+    case UI_EYE_R_PHASE:
+      req->phase = (cur->phase == EYE_PHASE_DATA) ? EYE_PHASE_NOMINAL : EYE_PHASE_DATA;
+      *mask = EYE_M_PHASE;
+      break;
+
+    case UI_EYE_R_PROBE:
+    {
+      eye_cfg d;
+
+      eye_cfg_defaults(&d, (uint8)((cur->probe + 1) % 3));
+      req->probe         = d.probe;
+      req->threshold_mv  = d.threshold_mv;
+      req->hysteresis_mv = d.hysteresis_mv;
+      req->band_lo_mv    = d.band_lo_mv;
+      req->band_hi_mv    = d.band_hi_mv;
+      req->v_min_mv      = d.v_min_mv;
+      req->v_max_mv      = d.v_max_mv;
+      req->mask_vc_mv    = d.mask_vc_mv;
+      req->mask_hh_mv    = d.mask_hh_mv;
+      *mask = EYE_M_PROBE | EYE_M_LEVELS | EYE_M_RANGE | EYE_M_MASK;
+      break;
+    }
+
+    case UI_EYE_R_CLOCK:
+      req->clock = (cur->clock == EYE_CLOCK_FIXED) ? EYE_CLOCK_RECOVERED : EYE_CLOCK_FIXED;
+      *mask = EYE_M_CLOCK;
+      break;
+
+    case UI_EYE_R_THRESHOLD:
+      //50 mV steps on the 50 mV grid (a value set by the host joins the grid at its first step), inside the range
+      t = (int32)cur->threshold_mv;
+      t = (dir > 0) ? (t - ((t % 50 + 50) % 50) + 50) : (t - (((t % 50 + 50) % 50) ? ((t % 50 + 50) % 50) : 50));
+      if((t < cur->v_min_mv) || (t > cur->v_max_mv))
+        return 0;
+      req->threshold_mv = (int16)t;
+      *mask = EYE_M_LEVELS;
+      break;
+
+    case UI_EYE_R_SP:
+    {
+      uint16 *sp = (cur->phase == EYE_PHASE_DATA) ? &req->sp_data_pm : &req->sp_nominal_pm;
+
+      t = (int32)*sp;
+      t = (dir > 0) ? (t - t % 25 + 25) : (t - ((t % 25) ? t % 25 : 25));
+      if((t < 100) || (t > 950))
+        return 0;
+      *sp = (uint16)t;
+      *mask = EYE_M_SAMPLE_POINT;
+      break;
+    }
+
+    case UI_EYE_R_MASK:
+      req->mask_shape = (uint8)((cur->mask_shape + 1) % 3);
+      *mask = EYE_M_MASK;
+      break;
+
+    case UI_EYE_R_MARGIN:
+      t = (int32)cur->mask_margin_pct;
+      t = (dir > 0) ? (t - ((t % 10 + 10) % 10) + 10) : (t - (((t % 10 + 10) % 10) ? ((t % 10 + 10) % 10) : 10));
+      if((t < -50) || (t > 100))
+        return 0;
+      req->mask_margin_pct = (int16)t;
+      *mask = EYE_M_MASK;
+      break;
+
+    default:
+      return 0;
+  }
+
+  //No data phase left (classic CAN, or data = nominal): the nominal phase is shown
+  if((req->phase == EYE_PHASE_DATA) && (req->data_bps <= req->nominal_bps))
+  {
+    req->phase = EYE_PHASE_NOMINAL;
+    *mask |= EYE_M_PHASE;
+  }
+
+  return 1;
+}
+
+void ui_eye_defaults_req(const eye_cfg *cur, eye_cfg *req, uint32_t *mask)
+{
+  *req  = *cur;
+  *mask = EYE_M_DEFAULTS;
+}
+
+const ui_dlg_text ui_eye_dlg_defaults =
+{
+  "Eye defaults?",
+  { "Every eye setting goes back to its default for the probe mode",
+    "in use. The eye and its counters are cleared." },
+  2, "Cancel", "Restore", 1
+};
+
+const char *ui_eye_refusal(int bad)
+{
+  switch(bad)
+  {
+    case 38: return "Not set: the mask would reach past the bit. Narrow it or move the sample point.";
+    case 16: return "Not set: the data phase needs a data rate above the nominal rate.";
+    case 12: return "Not set: the data rate must be off or at least the nominal rate.";
+    default: return "Not set: the eye refused this value.";
+  }
+}

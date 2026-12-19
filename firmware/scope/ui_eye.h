@@ -1,0 +1,140 @@
+//----------------------------------------------------------------------------------------------------------------------------------
+// ui_eye.h - the CAN FD eye's touch controls as data (branch canfd-ui, docs/plans/canfd-eye-design.md section 6): what
+// starting, pausing, resetting and leaving the view does to the other views, the button row on the eye screen, the
+// setup page's rows, their values, their - / + steps and taps. Pure C, no globals, host-buildable (host_tests/test_ui.c
+// for geometry, texts and steps; host_tests/test_session.c for the touch and host paths meeting in one configuration).
+//
+// One configuration, two writers: a touch step builds an EYE_SET_CFG request (fields + mask) and hands it to
+// pc_eye_cfg_apply (pc_cmds.c), the function the host's EYE_SET_CFG runs, so both are checked by eye_cfg_merge and
+// written by pc_hal_eye_cfg_set; the last writer wins. Start / pause / reset / exit go through pc_hal_eye_ctrl, the
+// function EYE_CTRL runs, whose effects on the other views are ui_eye_ctrl_plan's.
+//----------------------------------------------------------------------------------------------------------------------------------
+
+#ifndef UI_EYE_H
+#define UI_EYE_H
+
+#include "types.h"
+#include "eye_core.h"
+#include "ui_settings.h"
+
+//----------------------------------------------------------------------------------------------------------------------------------
+//What an EYE_CTRL action does (the host's and the touch's): the new state and what the glue does first. Start from off
+//shows the view as a main-menu mode row would: the Frequency response view closes (its settings come back), the
+//spectrum ends, roll goes off at time base 20; X-Y and the phosphor switch are kept (they come back on Exit). Start from
+//paused resumes; from running or done it changes nothing (done: Reset first). Pause only from running. Reset clears map
+//and counters in every state and keeps the state. Exit: off (the data stays readable).
+typedef struct
+{
+  uint8 close_bode;           //the Frequency response view closes
+  uint8 spectrum_off;         //the spectrum view ends
+  uint8 roll_off;             //roll off (time base 20)
+  uint8 clear;                //map and counters cleared
+} ui_eye_plan;
+
+uint8 ui_eye_ctrl_plan(uint8 action, uint8 state, int spectrum_on, int bode_on, int roll_on, ui_eye_plan *p);
+
+//----------------------------------------------------------------------------------------------------------------------------------
+//The eye screen's button row: four 84 x 44 buttons at the bottom right of the plot, 6 px apart, ending 4 px left of the
+//right bar's edge of the trace area (x 726); the eye's numbers line moves above them (y UI_EYE_BTN_Y - 20)
+#define UI_EYE_B_RUN          0     //"Pause" while running, "Resume" while paused, "Done" (grey, inert) after a test length
+#define UI_EYE_B_RESET        1
+#define UI_EYE_B_SETUP        2
+#define UI_EYE_B_EXIT         3
+#define UI_EYE_BUTTONS        4
+
+#define UI_EYE_BTN_W          84
+#define UI_EYE_BTN_H          44
+#define UI_EYE_BTN_GAP        6
+#define UI_EYE_BTN_RIGHT      726
+#define UI_EYE_BTN_Y          432
+#define UI_EYE_BTN_X(i)       (UI_EYE_BTN_RIGHT - UI_EYE_BUTTONS * UI_EYE_BTN_W - (UI_EYE_BUTTONS - 1) * UI_EYE_BTN_GAP + \
+                               (i) * (UI_EYE_BTN_W + UI_EYE_BTN_GAP))
+#define UI_EYE_NUMBERS_Y      (UI_EYE_BTN_Y - 20)
+
+int         ui_eye_btn_at(uint32 x, uint32 y);              //the button under a touch, -1 (hit area = the drawn box)
+const char *ui_eye_btn_label(int button, uint8 state);
+//The action a tap does (EYE_A_*), or EYE_A_STATUS for none (Done, or a button in the off state)
+uint8       ui_eye_btn_action(int button, uint8 state);
+
+//----------------------------------------------------------------------------------------------------------------------------------
+//The setup page: a full-screen page in the Settings screen's look (ui_settings.h: header with Back, 382 x 48 rows in two
+//columns, - / + buttons 80 x 44 inside the step rows), its rows, the Defaults button, a note line for a refused step
+#define UI_EYE_R_NOMINAL      0     //step: 125k, 250k, 500k, 1M
+#define UI_EYE_R_DATA         1     //step: off (classic CAN), 1M, 2M, 4M, 5M, 8M (not below the nominal rate)
+#define UI_EYE_R_PHASE        2     //tap: nominal / data (grey without a data phase)
+#define UI_EYE_R_PROBE        3     //tap: CH1 - CH2, CH1 (CANH), CH2 (CANL); the levels follow the probe's defaults
+#define UI_EYE_R_CLOCK        4     //tap: recovered / fixed
+#define UI_EYE_R_THRESHOLD    5     //step: 50 mV, inside the display range
+#define UI_EYE_R_SP           6     //step: 2.5 % of the UI (the phase shown), 10 .. 95 %
+#define UI_EYE_R_MASK         7     //tap: off, rectangle, hexagon
+#define UI_EYE_R_MARGIN       8     //step: 10 %, -50 .. +100 % (grey with the mask off)
+#define UI_EYE_ROWS           9
+
+#define UI_EYE_DEFAULTS       UI_EYE_ROWS            //targets that are not rows (Back is UI_SET_BACK's rectangle)
+#define UI_EYE_BACK           (UI_EYE_ROWS + 1)
+
+#define UI_EYE_K_STEP         0
+#define UI_EYE_K_TAP          1
+
+#define UI_EYE_GROUPS         2
+#define UI_EYE_DEF_X          12
+#define UI_EYE_DEF_Y          430
+#define UI_EYE_DEF_W          240
+#define UI_EYE_DEF_H          44
+#define UI_EYE_NOTE_X         12
+#define UI_EYE_NOTE_Y         370    //a refused step's reason (amber, 16 px), one line across the page
+#define UI_EYE_INFO_Y         290    //right column under its rows: what a change clears, the MCP note (13 px, four lines)
+#define UI_EYE_INFO_DY        18
+#define UI_EYE_INFO_LINES     4
+
+typedef struct
+{
+  const char *label;
+  uint8       kind;
+  uint16      x, y;
+} ui_eye_row;
+
+typedef struct
+{
+  const char *title;
+  uint16      x, y;
+} ui_eye_group;
+
+extern const ui_eye_row   ui_eye_rows[UI_EYE_ROWS];
+extern const ui_eye_group ui_eye_groups[UI_EYE_GROUPS];
+extern const char *const  ui_eye_title;                       //"CAN FD eye setup" (24 px, no subtitle)
+extern const char *const  ui_eye_info[UI_EYE_INFO_LINES];
+extern const char *const  ui_eye_defaults_label;              //"Eye defaults"
+
+//The - button's x of a step row (the + button follows after the gap; both at the row's y + 2), as ui_set_minus_x
+uint32 ui_eye_minus_x(int row);
+
+//The target under a touch: a row, UI_EYE_DEFAULTS, UI_EYE_BACK or -1; *part as ui_set_hit (UI_SET_P_*): a step row
+//answers only on its - and + buttons
+int ui_eye_hit(uint32 x, uint32 y, int *part);
+
+//Tones as the Settings screen's (UI_SET_T_*): the value text of a row into buf (>= 24 bytes); UI_SET_T_NA = grey, inert
+int ui_eye_value(int row, const eye_cfg *c, char *buf);
+
+//A - / + (dir -1 / +1) or a tap (dir +1) on a row: the EYE_SET_CFG request that does it (*req a copy of cur with the
+//changed fields, *mask the EYE_M_* bits). Returns 0 when there is nothing to do (an end of a ladder, an inert row).
+//Coupled fields go with it: a rate change that leaves no data phase shows the nominal phase (PHASE masked); a probe
+//change takes that probe's default levels, display range and mask centre / height (LEVELS, RANGE, MASK masked).
+int ui_eye_step(const eye_cfg *cur, int row, int dir, eye_cfg *req, uint32_t *mask);
+
+//The Defaults button: every field to the defaults of the current probe mode (EYE_M_DEFAULTS, as the host's defaults=true)
+void ui_eye_defaults_req(const eye_cfg *cur, eye_cfg *req, uint32_t *mask);
+
+//Its confirmation (the Settings screen's dialog, ui_confirm): the setup is lost and the eye cleared
+extern const ui_dlg_text ui_eye_dlg_defaults;
+
+//Why a step was refused (eye_cfg_merge's offset of the first bad field), one line for the note
+const char *ui_eye_refusal(int bad);
+
+//Rates as the rows show them: "500 kb/s", "2 Mb/s", "83.333 kb/s", "Off (CAN)" for a data rate of 0
+char *ui_eye_fmt_bps(char *p, uint32 bps);
+
+//The CTRL page's analysis slot while the eye shows: "Eye" / "setup" with the shown phase's rate ("500k", "2M")
+char *ui_eye_ctrl_value(char *p, const eye_cfg *c);
+
+#endif
