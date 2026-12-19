@@ -3116,6 +3116,54 @@ static void test_reboot(void)
   T_EQ(mock.reboots, 1); T_EQ(mock.reboot_save, 0);
 }
 
+//Branch integration (P2 1.34 + REBOOT 1.36): GET_INFO says 1.36 with caps bits 28, 29 and 31 and not bit 30 (reserved
+//for the CAN FD eye, 1.35, branch canfd-p4); the P1 / P2 commands and REBOOT coexist: a refused REBOOT leaves the
+//session usable, the P2 commands never reset, and an accepted REBOOT resets once after its answer
+static void test_integration_caps(void)
+{
+  uint8_t  p[PC_DISPLAY_LEN];
+  resp_t   r;
+  uint32_t caps;
+
+  setup(PC_FW_FPGA_VERSION);
+  r = req(PC_CMD_GET_INFO, 0, 0);
+  T_EQ(r.h.status, 0); T_EQ(r.p[0], 1); T_EQ(r.p[1], 36); T_EQ(PC_PROTO_MINOR, 36);
+  caps = pc_get_u32(r.p + 20);
+  T_EQ(caps & (PC_CAP_UI_CONTROL | PC_CAP_UI_DISPLAY | PC_CAP_REBOOT),
+       PC_CAP_UI_CONTROL | PC_CAP_UI_DISPLAY | PC_CAP_REBOOT);
+  T_EQ(PC_CAP_UI_CONTROL, 1u << 28); T_EQ(PC_CAP_UI_DISPLAY, 1u << 29); T_EQ(PC_CAP_REBOOT, 1u << 31);
+  T_EQ(caps & (1u << 30), 0);
+  T_TRUE(PC_CMD_REBOOT != PC_CMD_GET_DISPLAY && PC_CMD_REBOOT != PC_CMD_SET_CARDS);
+
+  //A refused REBOOT, then every P1 / P2 read and a SET_DISPLAY: answered, nothing reset
+  memset(p, 0, sizeof(p));
+  r = req(PC_CMD_REBOOT, p, PC_REBOOT_REQ_LEN);
+  T_EQ(r.h.status, PC_E_BAD_ARG);
+  r = req(PC_CMD_GET_VIEW, 0, 0);
+  T_EQ(r.h.status, 0);
+  r = req(PC_CMD_GET_DISPLAY, 0, 0);
+  T_EQ(r.h.status, 0); T_EQ(r.len, PC_DISPLAY_LEN);
+  r = req(PC_CMD_GET_CARDS, 0, 0);
+  T_EQ(r.h.status, 0); T_EQ(r.len, PC_CARDS_LEN);
+  pc_put_u32(p, PC_DISP_M_GRID); p[8] = 0;
+  r = req(PC_CMD_SET_DISPLAY, p, PC_DISPLAY_LEN);
+  T_EQ(r.h.status, 0); T_EQ(r.p[8], 0);
+  mock_tx_release();
+  pc_poll(&S, PC_CTX_MAIN);
+  T_EQ(mock.reboots, 0);
+
+  //REBOOT accepted: one reset after the answer; the display setting made before it was applied
+  memset(p, 0, sizeof(p));
+  pc_put_u32(p, PC_REBOOT_MAGIC);
+  r = req(PC_CMD_REBOOT, p, PC_REBOOT_REQ_LEN);
+  T_EQ(r.h.status, 0); T_EQ(r.len, PC_REBOOT_LEN);
+  mock_tx_release();
+  pc_poll(&S, PC_CTX_MAIN);
+  T_EQ(mock.reboots, 1);
+  r = req(PC_CMD_GET_DISPLAY, 0, 0);
+  T_EQ(r.h.status, 0); T_EQ(r.p[8], 0);
+}
+
 static void test_fel_reset_stall(void)
 {
   uint8_t p[4];
@@ -4581,8 +4629,8 @@ static int vec_payload(const char *name, uint8_t *out, int max)
   return n;
 }
 
-//1.34: the host vectors of the MCP side against this firmware: the boot bodies byte for byte, a request accepted, a
-//refusal's payload (detail and text)
+//1.34 and 1.36: the host vectors of the MCP side against this firmware: the boot bodies byte for byte, a request
+//accepted, a refusal's payload (detail and text); REBOOT's request, answer and refusal
 static void test_display_vectors(const char *path)
 {
   FILE   *f = fopen(path, "rb");
@@ -4640,6 +4688,38 @@ static void test_display_vectors(const char *path)
   T_EQ(r.h.status, PC_E_STATE); T_EQ(n, (int)r.len);
   if(n == (int)r.len)
     T_MEM(r.p, v, r.len);
+
+  //1.36 REBOOT (merged with 1.34): the MCP side's request accepted, the answer byte for byte (card boot mode 4, save
+  //allowed), the reset once the answer has left; the refusal of a wrong magic as the vector has it
+  setup(PC_FW_FPGA_VERSION);
+  mock.sd[PC_REBOOT_BOOT_SECTOR * 512 + 31] = 4;
+  {
+    uint8_t q[PC_REBOOT_REQ_LEN];
+
+    n = vec_payload("host_req_reboot_save", q, sizeof(q));
+    T_EQ(n, PC_REBOOT_REQ_LEN);
+    if(n == PC_REBOOT_REQ_LEN)
+    {
+      r = req(PC_CMD_REBOOT, q, (uint32_t)n);
+      n = vec_payload("host_resp_reboot_menu", v, sizeof(v));
+      T_EQ(r.h.status, 0); T_EQ(n, PC_REBOOT_LEN); T_EQ(r.len, PC_REBOOT_LEN);
+      if(n == PC_REBOOT_LEN)
+        T_MEM(r.p, v, PC_REBOOT_LEN);
+      mock_tx_release();
+      pc_poll(&S, PC_CTX_MAIN);
+      T_EQ(mock.reboots, 1); T_EQ(mock.reboot_save, 1); T_EQ(mock.reboot_delay, 250);
+    }
+
+    setup(PC_FW_FPGA_VERSION);
+    memset(q, 0, sizeof(q));
+    pc_put_u32(q, PC_FEL_MAGIC);
+    r = req(PC_CMD_REBOOT, q, PC_REBOOT_REQ_LEN);
+    n = vec_payload("host_resp_reboot_e_bad_arg_magic", v, sizeof(v));
+    T_EQ(r.h.status, PC_E_BAD_ARG); T_EQ(n, (int)r.len);
+    if(n == (int)r.len)
+      T_MEM(r.p, v, r.len);
+    T_EQ(mock.reboots, 0);
+  }
 
   free(vec_text);
   vec_text = NULL;
@@ -5875,7 +5955,7 @@ int main(int argc, char **argv)
   if(argc > 1)
     test_display_vectors(argv[1]);
   else
-    printf("test_session: no vector file given, 1.34 host vectors not checked\n");
+    printf("test_session: no vector file given, 1.34 / 1.36 host vectors not checked\n");
 
   test_trigger();
   test_trigger2();
@@ -5900,6 +5980,7 @@ int main(int argc, char **argv)
   test_event_log();
   test_fel_reset_stall();
   test_reboot();
+  test_integration_caps();
   test_fft_bench();
   test_read_screen();
   test_cal_probe();
