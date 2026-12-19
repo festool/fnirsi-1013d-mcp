@@ -68,7 +68,8 @@ uint8       ui_eye_btn_action(int button, uint8 state);
 #define UI_EYE_R_SP           6     //step: 2.5 % of the UI (the phase shown), 10 .. 95 %
 #define UI_EYE_R_MASK         7     //tap: off, rectangle, hexagon
 #define UI_EYE_R_MARGIN       8     //step: 10 %, -50 .. +100 % (grey with the mask off)
-#define UI_EYE_ROWS           9
+#define UI_EYE_R_DISPLAY      9     //canfd-render, tap: Graded heat, Graded green, Graded teal, Classic (EYE_M_PERSIST)
+#define UI_EYE_ROWS           10
 
 #define UI_EYE_DEFAULTS       UI_EYE_ROWS            //targets that are not rows (Back is UI_SET_BACK's rectangle)
 #define UI_EYE_BACK           (UI_EYE_ROWS + 1)
@@ -82,9 +83,9 @@ uint8       ui_eye_btn_action(int button, uint8 state);
 #define UI_EYE_DEF_W          240
 #define UI_EYE_DEF_H          44
 #define UI_EYE_NOTE_X         12
-#define UI_EYE_NOTE_Y         370    //a refused step's reason (amber, 16 px), one line across the page
-#define UI_EYE_INFO_Y         290    //right column under its rows: what a change clears, the MCP note (13 px, four lines)
-#define UI_EYE_INFO_DY        18
+#define UI_EYE_NOTE_Y         408    //a refused step's reason (amber, 16 px), one line across the page
+#define UI_EYE_INFO_Y         342    //right column under its rows: what a change clears, the MCP note (13 px, four lines)
+#define UI_EYE_INFO_DY        16
 #define UI_EYE_INFO_LINES     4
 
 typedef struct
@@ -136,5 +137,22 @@ char *ui_eye_fmt_bps(char *p, uint32 bps);
 
 //The CTRL page's analysis slot while the eye shows: "Eye" / "setup" with the shown phase's rate ("500k", "2M")
 char *ui_eye_ctrl_value(char *p, const eye_cfg *c);
+
+//canfd-render: what the slot shows, as a number: the shown phase's rate (the right bar is redrawn when it changes; before,
+//only a view change redrew it, so a host's rate change left "2M" standing)
+uint32 ui_eye_ctrl_key(const eye_cfg *c);
+
+//canfd-render: the decision-criteria guides drawn under the eye (docs/plans/canfd-eye-render.md): the configured
+//levels (dominant / recessive side of the band, threshold), the mask's vertical extent with its margin, the sample point
+//of the phase shown. The label into buf (>= 24 bytes): "Dom 0.90V", "Th 0.70V", "Rec 0.50V", "Mask 0.40-1.00V",
+//"SP 75%"; *v the level in mV (SP: per mille of the UI; MASK: the low end, *v2 the high end). Single-ended CH2 (CANL)
+//is dominant low: Dom is then the band's low side. Configured values, not a standard's.
+#define UI_EYE_G_DOM          0
+#define UI_EYE_G_TH           1
+#define UI_EYE_G_REC          2
+#define UI_EYE_G_MASK         3
+#define UI_EYE_G_SP           4
+#define UI_EYE_GUIDES         5
+int ui_eye_guide(int which, const eye_cfg *c, int32 *v, int32 *v2, char *buf);
 
 #endif

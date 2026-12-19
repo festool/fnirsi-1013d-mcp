@@ -110,6 +110,7 @@ const ui_eye_row ui_eye_rows[UI_EYE_ROWS] =
   { "Sample point", UI_EYE_K_STEP, C1, 128 },
   { "Mask",         UI_EYE_K_TAP,  C1, 182 },
   { "Mask margin",  UI_EYE_K_STEP, C1, 236 },
+  { "Display",      UI_EYE_K_TAP,  C1, 290 },      //canfd-render
 };
 
 const char *const ui_eye_title          = "CAN FD eye setup";
@@ -119,7 +120,7 @@ const char *const ui_eye_info[UI_EYE_INFO_LINES] =
   "Rates, phase, probe, clock and threshold",
   "clear the eye; sample point and mask",
   "clear the counters. The mask is a user keep-out.",
-  "The MCP eye tools read and set these values.",
+  "Display: Classic clears the map. MCP sets these too.",
 };
 
 static int inside(uint32 x, uint32 y, uint32 x0, uint32 y0, uint32 w, uint32 h)
@@ -311,6 +312,12 @@ int ui_eye_value(int row, const eye_cfg *c, char *buf)
       put(p, (c->mask_shape == EYE_MASK_RECT) ? "Rectangle" : (c->mask_shape == EYE_MASK_HEX) ? "Hexagon" : "Off");
       return (c->mask_shape == EYE_MASK_OFF) ? UI_SET_T_OFF : UI_SET_T_ON;
 
+    case UI_EYE_R_DISPLAY:
+      put(p, (c->display & EYE_DISP_CLASSIC) ? "Classic" :
+             ((c->display & EYE_DISP_PAL) == EYE_PAL_MONO) ? "Graded green" :
+             ((c->display & EYE_DISP_PAL) == EYE_PAL_LUMA) ? "Graded teal" : "Graded heat");
+      return UI_SET_T_ON;
+
     case UI_EYE_R_MARGIN:
       if(c->mask_margin_pct > 0)
         *p++ = '+';
@@ -456,6 +463,17 @@ int ui_eye_step(const eye_cfg *cur, int row, int dir, eye_cfg *req, uint32_t *ma
       *mask = EYE_M_MASK;
       break;
 
+    case UI_EYE_R_DISPLAY:
+      //Graded heat -> green -> teal -> Classic -> Graded heat; the intensity and spread bits stay
+      if(cur->display & EYE_DISP_CLASSIC)
+        req->display = (uint8)(cur->display & ~(EYE_DISP_CLASSIC | EYE_DISP_PAL));
+      else if((cur->display & EYE_DISP_PAL) + 1 < EYE_PAL_COUNT)
+        req->display = (uint8)(cur->display + 1);
+      else
+        req->display = (uint8)((cur->display & ~EYE_DISP_PAL) | EYE_DISP_CLASSIC);
+      *mask = EYE_M_PERSIST;
+      break;
+
     default:
       return 0;
   }
@@ -492,5 +510,73 @@ const char *ui_eye_refusal(int bad)
     case 16: return "Not set: the data phase needs a data rate above the nominal rate.";
     case 12: return "Not set: the data rate must be off or at least the nominal rate.";
     default: return "Not set: the eye refused this value.";
+  }
+}
+
+//----------------------------------------------------------------------------------------------------------------------------------
+// canfd-render: the CTRL slot's key, the guides
+
+uint32 ui_eye_ctrl_key(const eye_cfg *c)
+{
+  return ((c->phase == EYE_PHASE_DATA) && c->data_bps) ? c->data_bps : c->nominal_bps;
+}
+
+//mV as volts with two decimals ("0.90V", "-0.25V")
+static char *put_volts(char *p, int32 mv, int unit)
+{
+  uint32 a = (uint32)((mv < 0) ? -mv : mv), cv = (a + 5) / 10;
+
+  if((mv < 0) && cv)
+    *p++ = '-';
+  p = putu(p, cv / 100);
+  *p++ = '.';
+  *p++ = (char)('0' + (cv / 10) % 10);
+  *p++ = (char)('0' + cv % 10);
+  return put(p, unit ? "V" : "");
+}
+
+int ui_eye_guide(int which, const eye_cfg *c, int32 *v, int32 *v2, char *buf)
+{
+  int    low_dom = c->probe == EYE_PROBE_CH2;
+  int32  h = (c->mask_hh_mv * (100 + c->mask_margin_pct) + 50) / 100;
+  uint32 sp = eye_cfg_sp_pm(c);
+  char  *p = buf;
+
+  *v2 = 0;
+  buf[0] = 0;
+
+  switch(which)
+  {
+    case UI_EYE_G_DOM:
+    case UI_EYE_G_REC:
+      *v = ((which == UI_EYE_G_DOM) != low_dom) ? c->band_hi_mv : c->band_lo_mv;
+      p = put(p, (which == UI_EYE_G_DOM) ? "Dom " : "Rec ");
+      put_volts(p, *v, 1);
+      return 1;
+
+    case UI_EYE_G_TH:
+      *v = c->threshold_mv;
+      put_volts(put(p, "Th "), *v, 1);
+      return 1;
+
+    case UI_EYE_G_MASK:
+      if(c->mask_shape == EYE_MASK_OFF)
+        return 0;
+      *v  = c->mask_vc_mv - h;
+      *v2 = c->mask_vc_mv + h;
+      p = put_volts(put(p, "Mask "), *v, 0);
+      *p++ = '-';
+      put_volts(p, *v2, 1);
+      return 1;
+
+    case UI_EYE_G_SP:
+      *v = (int32)sp;
+      p = put(p, "SP ");
+      p = put_dec(p, sp, 10);
+      put(p, "%");
+      return 1;
+
+    default:
+      return 0;
   }
 }

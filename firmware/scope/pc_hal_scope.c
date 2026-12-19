@@ -2741,6 +2741,7 @@ void pc_hal_cards_set(const pc_hw_cards *c, uint8_t mask)
 //The right bar differs between the modes (empty slots, the CTRL page's items): redrawn whenever the spectrum view
 //starts or ends, whatever started or ended it (main menu, roll mode, a viewer, the host)
 static uint8 pc_bar_spectrum;
+static uint32 pc_bar_eye_key;     //canfd-render: ui_eye_ctrl_key of the slot drawn
 
 //fw 0.2.68 (owner): a host acquisition in progress shows as RUN (ui_ctrl.h ui_run_view): a host ARM armed or triggered,
 //or one that finished less than UI_RUN_HOST_HOLD_MS ago (a burst of host captures holds RUN). A host STOP or
@@ -2828,10 +2829,22 @@ static void pc_right_bar_follow(void)
   uint8       sp = (uint8)(pc_spectrum_on() | (bode_view_active() << 1) |   //fw 0.2.66: the Bode plot too
                            (eye_view_active() << 2));                     //canfd-ui: the eye's CTRL slot ("Eye setup")
 
-  if(sp == pc_bar_spectrum)
+  uint32      key = 0;
+
+  //canfd-render: the eye's slot shows the shown phase's rate: a host's (or the setup page's) rate change redraws it too
+  if(sp & 4)
+  {
+    eye_cfg c;
+
+    pc_hal_eye_cfg_get(&c);
+    key = ui_eye_ctrl_key(&c);
+  }
+
+  if((sp == pc_bar_spectrum) && (key == pc_bar_eye_key))
     return;
 
   pc_bar_spectrum = sp;
+  pc_bar_eye_key  = key;
   save = displaydata;
   display_set_screen_buffer(ui_diag_scope_buffer());           //fw 0.2.59: the kept scope screen under Diagnostics
   scope_setup_right_control_menu();

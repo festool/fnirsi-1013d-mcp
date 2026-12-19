@@ -3094,6 +3094,59 @@ static void test_eye_page(void)
   c.sp_nominal_pm = 825; ui_eye_value(UI_EYE_R_SP, &c, t); T_STR(t, "82.5 %");
   c.mask_margin_pct = 20; ui_eye_value(UI_EYE_R_MARGIN, &c, t); T_STR(t, "+20 %");
   c.nominal_bps = 1234567; ui_eye_value(UI_EYE_R_NOMINAL, &c, t); T_STR(t, "1.234 Mb/s");
+
+  //canfd-render: the CTRL slot follows the shown phase's rate (the real panel kept "2M" for 5 and 8 Mb/s: the right bar
+  //was redrawn only on a view change; pc_right_bar_follow now compares ui_eye_ctrl_key)
+  {
+    static const uint32 rates[3] = { 2000000, 5000000, 8000000 };
+    static const char *const want[3] = { "2M", "5M", "8M" };
+    uint32 i, keys[3];
+
+    eye_cfg_defaults(&c, EYE_PROBE_DIFF);
+    c.phase = EYE_PHASE_DATA;
+    for(i = 0; i < 3; i++)
+    {
+      c.data_bps = rates[i];
+      ui_eye_ctrl_value(t, &c);
+      T_STR(t, want[i]);
+      keys[i] = ui_eye_ctrl_key(&c);
+    }
+    T_TRUE(keys[0] != keys[1] && keys[1] != keys[2]);
+    c.phase = EYE_PHASE_NOMINAL;
+    T_EQ(ui_eye_ctrl_key(&c), 500000);
+  }
+
+  //canfd-render: the guides' labels from the configured values
+  {
+    int32 v, v2;
+
+    eye_cfg_defaults(&c, EYE_PROBE_DIFF);
+    T_EQ(ui_eye_guide(UI_EYE_G_DOM, &c, &v, &v2, t), 1);  T_STR(t, "Dom 0.90V"); T_EQ(v, 900);
+    ui_eye_guide(UI_EYE_G_TH, &c, &v, &v2, t);            T_STR(t, "Th 0.70V");  T_EQ(v, 700);
+    ui_eye_guide(UI_EYE_G_REC, &c, &v, &v2, t);           T_STR(t, "Rec 0.50V"); T_EQ(v, 500);
+    ui_eye_guide(UI_EYE_G_MASK, &c, &v, &v2, t);          T_STR(t, "Mask 0.40-1.00V"); T_EQ(v, 400); T_EQ(v2, 1000);
+    ui_eye_guide(UI_EYE_G_SP, &c, &v, &v2, t);            T_STR(t, "SP 80%"); T_EQ(v, 800);
+    c.phase = EYE_PHASE_DATA;
+    ui_eye_guide(UI_EYE_G_SP, &c, &v, &v2, t);            T_STR(t, "SP 75%");
+    c.sp_data_pm = 725; ui_eye_guide(UI_EYE_G_SP, &c, &v, &v2, t); T_STR(t, "SP 72.5%");
+    c.mask_margin_pct = 50; ui_eye_guide(UI_EYE_G_MASK, &c, &v, &v2, t); T_STR(t, "Mask 0.25-1.15V");
+    c.threshold_mv = -250; ui_eye_guide(UI_EYE_G_TH, &c, &v, &v2, t); T_STR(t, "Th -0.25V");
+    c.mask_shape = EYE_MASK_OFF; T_EQ(ui_eye_guide(UI_EYE_G_MASK, &c, &v, &v2, t), 0);
+    eye_cfg_defaults(&c, EYE_PROBE_CH2);                   //CANL: dominant is the low side
+    ui_eye_guide(UI_EYE_G_DOM, &c, &v, &v2, t);           T_EQ(v, c.band_lo_mv);
+    ui_eye_guide(UI_EYE_G_REC, &c, &v, &v2, t);           T_EQ(v, c.band_hi_mv);
+    eye_cfg_defaults(&c, EYE_PROBE_CH1);
+    ui_eye_guide(UI_EYE_G_DOM, &c, &v, &v2, t);           T_EQ(v, c.band_hi_mv);
+    for(v2 = 0; v2 < UI_EYE_GUIDES; v2++)
+      T_TRUE(ui_text_width(&font_2, t) < 160);
+  }
+
+  //canfd-render: the Display row
+  eye_cfg_defaults(&c, EYE_PROBE_DIFF);
+  ui_eye_value(UI_EYE_R_DISPLAY, &c, t); T_STR(t, "Graded heat");
+  c.display = EYE_PAL_MONO;               ui_eye_value(UI_EYE_R_DISPLAY, &c, t); T_STR(t, "Graded green");
+  c.display = EYE_PAL_LUMA;               ui_eye_value(UI_EYE_R_DISPLAY, &c, t); T_STR(t, "Graded teal");
+  c.display = EYE_DISP_CLASSIC;           ui_eye_value(UI_EYE_R_DISPLAY, &c, t); T_STR(t, "Classic");
 }
 
 //One step from c: what ui_eye_step asks for, merged as EYE_SET_CFG does (pc_eye_cfg_apply's eye_cfg_merge); returns the
@@ -3121,6 +3174,14 @@ static void test_eye_steps(void)
   eye_cfg c, d, ch1;
   uint32_t m;
   int     row, dir, k;
+
+  //canfd-render: Display: Graded heat -> green -> teal -> Classic -> Graded heat (PERSIST; the intensity bits stay)
+  eye_cfg_defaults(&c, EYE_PROBE_DIFF);
+  c.display = EYE_DISP_LINEAR;
+  T_EQ(eye_do(&c, UI_EYE_R_DISPLAY, 1, &m), -1); T_EQ(c.display, EYE_DISP_LINEAR | EYE_PAL_MONO); T_EQ(m, EYE_M_PERSIST);
+  T_EQ(eye_do(&c, UI_EYE_R_DISPLAY, 1, 0), -1);  T_EQ(c.display, EYE_DISP_LINEAR | EYE_PAL_LUMA);
+  T_EQ(eye_do(&c, UI_EYE_R_DISPLAY, 1, 0), -1);  T_EQ(c.display, EYE_DISP_LINEAR | EYE_DISP_CLASSIC);
+  T_EQ(eye_do(&c, UI_EYE_R_DISPLAY, -1, 0), -1); T_EQ(c.display, EYE_DISP_LINEAR);
 
   //Nominal: 125k / 250k / 500k / 1M, plain stops at the ends; a host value off the ladder steps to its neighbour
   eye_cfg_defaults(&c, EYE_PROBE_DIFF);

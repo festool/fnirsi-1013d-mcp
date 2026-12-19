@@ -3,9 +3,12 @@
 //
 // Per UI pass while shown: a new capture (eye_view_new_data from pc_glue_ui_capture or the host capture path) is folded
 // once by eye_core.c with the channels' code -> mV tables (GET_CHANNEL's scale, pc_channel_eye_lut) and the record's
-// sample period; the map decays for the elapsed time when a persistence is set; the trace area is painted: the map as
-// 2 x 2 pixel blocks through a heat palette, the UI grid, threshold and band, the mask outline (red once it has hits), the
-// recommended sample point, and the counters as text. RUN accumulates, STOP freezes (no new captures arrive).
+// sample period; the map decays for the elapsed time when a persistence is set; the trace area is painted. Graded (the
+// default, canfd-render, docs/plans/canfd-eye-render.md): dim grid, the decision guides (Dom / Th / Rec levels, the
+// mask's extent, the sample point and its usable window, 0 / 1 UI ticks) under the traffic, the map as 2 x 2 pixel
+// blocks through a log-scaled step palette, a density legend, the mask outline in amber (red once it has hits).
+// Classic (CFG display bit 4): the picture before canfd-render. Then the recommended sample point, and the counters as
+// text. RUN accumulates, STOP freezes (no new captures arrive).
 //
 // canfd-ui: the button row at the bottom right of the plot (Pause / Resume, Reset, Setup, Exit; ui_eye.h) and its touch
 // (eye_view_touch, pc_glue_spectrum_touch); the actions run pc_hal_eye_ctrl, the function EYE_CTRL runs.
@@ -36,7 +39,8 @@ static int16_t   ev_work[EYE_MAX_SAMPLES];
 static eye_edge  ev_edges[EYE_MAX_EDGES];
 static eye_col   ev_cols[EYE_UI_COLS];
 static int16_t   ev_lut[2][256];
-static uint16_t  ev_pal[256];
+static uint16_t  ev_pal[EYE_PAL_COUNT][256];     //canfd-render: the graded ramps (EYE_LEVELS steps, eye_palette)
+static uint16_t  ev_pal_classic[256];             //the Classic renderer's palette, as before canfd-render
 static eye_state ev;
 
 static struct
@@ -60,13 +64,13 @@ static uint16_t ev_565(uint32_t r, uint32_t g, uint32_t b)
 }
 
 //Heat palette as canfd_eye.py _heat: dark blue, blue, cyan, green, yellow, red, white over 0.15 .. 1 (entry 0 = empty)
-static void ev_palette(void)
+static void ev_palette_classic(void)
 {
   static const uint8_t stops[7][3] = { { 0, 0, 40 }, { 0, 0, 255 }, { 0, 255, 255 }, { 0, 255, 0 }, { 255, 255, 0 },
                                        { 255, 0, 0 }, { 255, 255, 255 } };
   uint32_t i, c;
 
-  ev_pal[0] = 0;
+  ev_pal_classic[0] = 0;
 
   for(i = 1; i < 256; i++)
   {
@@ -83,7 +87,7 @@ static void ev_palette(void)
     for(c = 0; c < 3; c++)
       rgb[c] = (stops[k][c] * (256 - f) + stops[k + 1][c] * f) >> 8;
 
-    ev_pal[i] = ev_565(rgb[0], rgb[1], rgb[2]);
+    ev_pal_classic[i] = ev_565(rgb[0], rgb[1], rgb[2]);
   }
 }
 
@@ -96,7 +100,11 @@ eye_state *eye_view_engine(void)
     eye_init(&ev, ev_map, ev_work, ev_edges, ev_cols);
     eye_cfg_defaults(&c, EYE_PROBE_DIFF);
     eye_set_cfg(&ev, &c);
-    ev_palette();
+    uint32 p;
+
+    for(p = 0; p < EYE_PAL_COUNT; p++)
+      eye_palette(ev_pal[p], (uint8)p);
+    ev_palette_classic();
     evs.ready = 1;
   }
 
@@ -236,11 +244,40 @@ static char *ev_pct(char *p, uint32 pm)
   return fmt_str(p, " %");
 }
 
+//canfd-render: dim colours, drawn before the map so the traffic stays on top
+#define EV_GRID_DIM     0x00282828
+#define EV_GRID_BIT     0x00484848
+#define EV_GUIDE        0x00285A5A      //the decision-criteria guides (dotted, teal)
+#define EV_GUIDE_TEXT   0x00609C9C
+#define EV_THRESHOLD    0x00345470
+
 static void ev_draw_grid(void)
 {
   int32 q;
 
   //Every 0.25 UI from -0.25 to 1.25; the bit boundaries 0 and 1 brighter
+  for(q = -1; q <= 5; q++)
+  {
+    uint32 x = ev_x_pm(q * 250);
+
+    if((q == 0) || (q == 4))
+    {
+      display_set_fg_color(EV_GRID_BIT);
+      display_draw_vert_line(x, EV_Y0, EV_Y0 + EV_PH - 1);
+    }
+    else
+    {
+      display_set_fg_color(EV_GRID_DIM);
+      display_draw_vert_dots(x, EV_Y0, EV_Y0 + EV_PH - 1, 4);
+    }
+  }
+}
+
+//Classic: the grid, threshold and band over the map, as before canfd-render
+static void ev_draw_grid_classic(void)
+{
+  int32 q;
+
   for(q = -1; q <= 5; q++)
   {
     uint32 x = ev_x_pm(q * 250);
@@ -252,11 +289,103 @@ static void ev_draw_grid(void)
       display_draw_vert_dots(x, EV_Y0, EV_Y0 + EV_PH - 1, 4);
   }
 
-  //Threshold, the indeterminate band
   display_set_fg_color(0x00508CC8);
   display_draw_horz_line(ev_y(ev.cfg.threshold_mv), EV_X0, EV_X0 + EV_PW - 1);
   display_draw_horz_dots(ev_y(ev.cfg.band_lo_mv), EV_X0, EV_X0 + EV_PW - 1, 3);
   display_draw_horz_dots(ev_y(ev.cfg.band_hi_mv), EV_X0, EV_X0 + EV_PW - 1, 3);
+}
+
+//The guides (ui_eye_guide): the band's dominant and recessive sides and the threshold as lines across the plot with
+//their labels at the right edge (between the rails at 1.25 .. 1.5 UI, where the eye is empty), the configured sample
+//point as a dotted vertical line labelled above the numbers line, the usable sample-point window as a bracket there
+static void ev_draw_guides(const eye_result *r)
+{
+  char  t[24];
+  int32 v, v2;
+  int   g;
+
+  for(g = UI_EYE_G_DOM; g <= UI_EYE_G_REC; g++)
+  {
+    uint32 y;
+
+    ui_eye_guide(g, &ev.cfg, &v, &v2, t);
+    y = ev_y(v);
+    //all dotted and dim; the threshold a little denser
+    display_set_fg_color((g == UI_EYE_G_TH) ? EV_THRESHOLD : EV_GUIDE);
+    display_draw_horz_dots(y, EV_X0, EV_X0 + EV_PW - 1, (g == UI_EYE_G_TH) ? 2 : 4);
+    ev_text(EV_X0 + EV_PW - 4 - ui_text_width(&font_2, t), (y > EV_Y0 + 14) ? y - 14 : y + 2, EV_GUIDE_TEXT, t);
+  }
+
+  if(ui_eye_guide(UI_EYE_G_MASK, &ev.cfg, &v, &v2, t))
+  {
+    int32_t xq[6], yq[6];
+
+    //Right of the outline's right vertex, at the mask's top
+    if(eye_mask_outline(&ev, xq, yq))
+    {
+      int32 x = ev_clip(EV_X0 + ((xq[(ev.cfg.mask_shape == EYE_MASK_HEX) ? 3 : 1] * 2) >> 4) + 4, EV_X0, EV_X0 + EV_PW - 120);
+
+      ev_text((uint32)x, ev_y(v2), EV_GUIDE_TEXT, t);
+    }
+  }
+
+  ui_eye_guide(UI_EYE_G_SP, &ev.cfg, &v, &v2, t);
+  {
+    uint32 x = ev_x_pm(v), yb = UI_EYE_NUMBERS_Y - 6;
+
+    display_set_fg_color(EV_GUIDE);
+    display_draw_vert_dots(x, EV_Y0, EV_Y0 + EV_PH - 1, 2);
+    ev_text(x + 4, UI_EYE_NUMBERS_Y - 22, EV_GUIDE_TEXT, t);
+
+    if(r->sp_lo_pm != EYE_PM_NONE)
+    {
+      uint32 x0 = ev_x_pm(r->sp_lo_pm), x1 = ev_x_pm(r->sp_hi_pm);
+
+      display_set_fg_color(EV_GUIDE_TEXT);
+      display_draw_horz_line(yb, x0, x1);
+      display_draw_vert_line(x0, yb - 3, yb);
+      display_draw_vert_line(x1, yb - 3, yb);
+    }
+  }
+
+  //Time ticks at the bit boundaries, on the SP label's line
+  ev_text(ev_x_pm(0) + 4, UI_EYE_NUMBERS_Y - 22, EV_GUIDE_TEXT, "0 UI");
+  ev_text(ev_x_pm(1000) + 4, UI_EYE_NUMBERS_Y - 22, EV_GUIDE_TEXT, "1 UI");
+}
+
+//The density legend: the palette's steps as a bar under the warning line (top right, above the eye's top rail at the
+//default range), "1" and the scale's top in hits at its ends. Drawn over the map (it sits where the eye is empty).
+#define EV_LEG_X   (EV_X0 + EV_PW / 2 + 60)
+#define EV_LEG_Y   (EV_Y0 + 24)
+#define EV_LEG_W   128
+
+static void ev_draw_legend(const uint16_t *pal)
+{
+  char     t[16];
+  uint32   i, top = eye_norm(&ev, ev.cfg.display), hits;
+
+  for(i = 0; i < EV_LEG_W; i++)
+  {
+    uint16_t c = pal[1 + (i * EYE_LEVELS) / EV_LEG_W];
+    uint32   y;
+
+    for(y = 0; y < 6; y++)
+      displaybuffertmp[(EV_LEG_Y + y) * 800 + EV_LEG_X + i] = c;
+  }
+
+  //The top in hits: linear map_max, log 2^(top / 256 + 1) - 1
+  if(ev.cfg.display & EYE_DISP_LINEAR)
+    hits = top + 1;
+  else
+  {
+    uint32 e = (top + 256) >> 8, f = (top + 256) & 255;
+
+    hits = (e < 17) ? (uint32)((((1u << e) * (256u + (f * 177u) / 256u)) >> 8) - 1) : 65535;   //2^f ~ 1 + 0.69 f
+  }
+
+  ev_text(EV_LEG_X - 10, EV_LEG_Y - 4, EV_GUIDE_TEXT, "1");
+  fmt_str(fmt_uint(t, top ? hits : 1), " hits");
+  ev_text(EV_LEG_X + EV_LEG_W + 4, EV_LEG_Y - 4, EV_GUIDE_TEXT, t);
 }
 
 static void ev_draw_mask(const eye_result *r)
@@ -267,7 +396,8 @@ static void ev_draw_mask(const eye_result *r)
   if(!n)
     return;
 
-  display_set_fg_color(r->mask_hits ? RED_COLOR : YELLOW_COLOR);
+  //Graded: amber (red only for hits); Classic: yellow, as before
+  display_set_fg_color(r->mask_hits ? RED_COLOR : (ev.cfg.display & EYE_DISP_CLASSIC) ? YELLOW_COLOR : 0x00FFB000);
 
   for(i = 0; i < n; i++)
   {
@@ -355,10 +485,13 @@ static void ev_draw_text(const eye_result *r)
   fmt_str(p, " ns rms");
   ev_text(EV_X0 + 6, UI_EYE_NUMBERS_Y, WHITE_COLOR, t);     //canfd-ui: above the button row
 
-  //Warning, top middle
+  //Warning, top middle; canfd-render (Graded): a last capture without a usable bit run while the eye has tested waveforms
+  //is the normal case of a busy bus (records between frames), said in grey
   w = ev_warning(r->warn);
   if(w)
     ev_text(EV_X0 + EV_PW / 2 + 60, EV_Y0 + 4, YELLOW_COLOR, w);
+  else if(!(ev.cfg.display & EYE_DISP_CLASSIC) && (ev.state == EYE_ST_RUNNING) && r->wfm_tested && !ev.cap_uis)
+    ev_text(EV_X0 + EV_PW / 2 + 60, EV_Y0 + 4, 0x00909090, "Accumulating...");
 }
 
 //----------------------------------------------------------------------------------------------------------------------------------
@@ -422,8 +555,20 @@ int eye_view_display(void)
   for(y = 48; y < 480; y++)
     memset(&displaybuffertmp[y * 800 + 2], 0, 728 * 2);
 
-  eye_render(&ev, &displaybuffertmp[EV_Y0 * 800 + EV_X0], 800, ev_pal);
-  ev_draw_grid();
+  //canfd-render: Graded draws the grid and the guides first (the map leaves empty cells alone, so they stay under the
+  //traffic); Classic paints every cell and draws the grid over it, as before
+  if(ev.cfg.display & EYE_DISP_CLASSIC)
+  {
+    eye_render_classic(&ev, &displaybuffertmp[EV_Y0 * 800 + EV_X0], 800, ev_pal_classic);
+    ev_draw_grid_classic();
+  }
+  else
+  {
+    ev_draw_grid();
+    ev_draw_guides(&r);
+    eye_render(&ev, &displaybuffertmp[EV_Y0 * 800 + EV_X0], 800, ev_pal[ev.cfg.display & EYE_DISP_PAL]);
+    ev_draw_legend(ev_pal[ev.cfg.display & EYE_DISP_PAL]);
+  }
   ev_draw_mask(&r);
 
   //The recommended sample point: a white tick across the threshold
