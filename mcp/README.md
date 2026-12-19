@@ -240,6 +240,10 @@ name in docs/mcp-tools.md section 4 (`set_channel` there is `scope_set_channel` 
 | `scope_acquisition_control` | 1 | arm / wait (up to 60 s) / force / stop / run (RUN/STOP shared with the scope's button) |
 | `scope_auto_set` | 2 | the scope's AUTO SET (protocol 1.31, fw 0.3.5+): the scope picks V/div, trigger level and time/div from the signal; returns the settings it chose |
 | `scope_view` | 0 / 1 | the screen's display mode (scope / spectrum / waterfall / density), roll and its time base, X-Y, the phosphor switch / persistence / palette / clear (protocol 1.33, caps UI_CONTROL); returns the view read back and the side effects (roll forced off, Bode closed, spectrum ended, time base changed) |
+| `scope_display` | 0 / 1 | grid, trace style, grid / screen brightness, the UI's Average, Always 50 %, the one-shot 50 % trigger level and the trigger position presets (protocol 1.34, caps UI_DISPLAY) |
+| `scope_cursors` | 0 / 1 | the time / volt cursors (on, positions in screen pixels, lock) and the record position (protocol 1.34) |
+| `scope_ref_math` | 0 / 1 | REF copy / clear / show and the MATH trace (protocol 1.34) |
+| `scope_cards` | 0 / 1 | the Spectrum and Frequency response views' measurement cards and the Scope cards' sources (protocol 1.34) |
 | `scope_spectrum_settings` | 0 / 1 | the scope's spectrum view settings (protocol 1.33): analysed channel, history channel, window, FFT length, averaging, scale, ref level, span (1-2-5 ladder) and centre, Reset; a span step may change the sample rate |
 | `scope_canfd_eye_config` | 0 / 1 | the CAN / CAN FD eye's settings (protocol 1.35, caps CANFD_EYE): bit rates, phase, probe mode (diff / CH1 / CH2), recovered or fixed clock, threshold / hysteresis / band, range, sample point, mask (rect / hexagon, margin), limits, persistence, pass / fail criterion, test length; defaults per probe mode ([U] values) |
 | `scope_canfd_eye_control` | 0 / 1 | start (show the eye, fold every RUN capture live) / pause / resume / reset / exit / status; returns the result |
@@ -272,6 +276,7 @@ name in docs/mcp-tools.md section 4 (`set_channel` there is `scope_set_channel` 
 | `scope_mask_test` | 1 | a tolerance band (volts or divisions, time) around a reference capture or a stored mask, then `n` captures tested: pass / fail, first failing sample, worst excursion; the mask file is reusable (`mask_name`) |
 | `scope_export_csv` | 0 | any saved result as CSV with a `#` header (tool, settings, channels, trigger, scaling, caveats); segments in long format; `raw` adds the codes |
 | `scope_dvm` | 1 | DC, AC RMS, true RMS, min / max / Vpp and the dominant frequency per channel over `n` captures or a duration, with a resolution statement (range, volts per code, measured noise, 1-sigma uncertainty, digits of full scale) |
+| `scope_reboot` | 3 | restart the scope into its card's image (REBOOT, protocol 1.36): says where the boot-mode byte leads, waits for the port, reports the new firmware version and build; a token (a second one for the opt-in, persistent `set_boot_mode`) |
 | `scope_raw_fpga` | 4 | raw FPGA bus operations (DEBUG_RAW builds); needs `FNIRSI_MCP_ENABLE_RAW=1` and a token |
 | `scope_enter_fel` | 4 | reboot into FEL; needs `FNIRSI_MCP_ENABLE_RAW=1` and a token |
 

@@ -601,7 +601,10 @@ class SimConfig:
     #: result held before the configuration, which the next main-loop pass applies (restarting the gate). Off: the
     #: simulator answers with the new configuration at once
     counter_stale_config: bool = False
-    #: protocol 1.35 (canfd-p4): the CAN FD eye (caps bit 30, EYE_* 0x0600..0x0604); off models a build without it
+    #: protocol 1.36 REBOOT: seconds the scope's port is gone after the reset when the boot path reaches the open
+    #: firmware (the real figure, delay + detach + watchdog + the boot menu's countdown + boot, is not measured [U])
+    reboot_return_s: float = 1.0
+    #: canfd-p4 (row 79): the CAN FD eye (caps bit 30, EYE_* 0x0600..0x0604); off models a build without it
     canfd_eye: bool = True
     #: the bus the eye sees (``canfd_eye.CanFdSignal`` fields; None: its defaults, 500 kbps / 2 Mbps, clean)
     eye_signal: dict | None = None
@@ -982,6 +985,18 @@ class Device:
         self.last_resp: tuple[int, int, bytes] | None = None  # seq, cmd, encoded frame
         self.dtr = False
         self.fel_requested = False
+        #: 1.36 REBOOT: (save, delay_ms) once answered; the server then drops the link and calls reboot_now()
+        self.reboot_requested: tuple[bool, int] | None = None
+        #: after a REBOOT: no host connection is accepted until this time (or ever, when the boot path leaves the
+        #: open firmware: stock firmware, FEL, updater, a card image that does not start)
+        self.offline_until = 0.0
+        self.offline_forever = False
+        self.reboots = 0
+        #: test hook: the power-off save is not allowed now (a viewer open): REBOOT answers flag bit 0 clear
+        self.reboot_no_save = False
+        #: the running image's identity (GET_INFO fw_build; after a REBOOT the card's image identity record)
+        self.fw_build = SIM_BUILD
+        self.fw_build_time = SIM_BUILD_TIME
         self.trace_cache: dict | None = None
         self.lock = threading.RLock()
         # FPGA register model for DEBUG_FPGA
@@ -1055,6 +1070,15 @@ class Device:
         #: protocol 1.32: the Scope's measurement cards (GET_MEASURES / SET_MEASURES); the defaults Freq, Vpp, Vavg
         self.measures = P.Measures(ch1=P.Measures.ranks(["Freq", "Vpp", "Vavg"]),
                                    ch2=P.Measures.ranks(["Freq", "Vpp", "Vavg"]))
+        #: protocol 1.34 (GET_DISPLAY / SET_DISPLAY, GET_CARDS / SET_CARDS): the display settings as the touch UI keeps
+        #: them, defaults as the firmware's scope_reset_config_data (docs/plans/ui-control-p2.md section 6); ``disp``
+        #: holds the plain fields (mask, effects, the read-only and derived bytes are filled by ``display()``),
+        #: ``always50`` the trigger menu's Always 50 % (in settings_seq), ``ref_copies`` the REF slots copied (bitmap)
+        self.disp = P.Display()
+        self.always50 = 0
+        self.ref_copies = 0
+        self.trig50s = 0
+        self.cards = P.Cards()
         #: protocol 1.20: the Bode view and sweep engine; ``_internal`` is set while the engine's own requests run
         self.bode = SimBode(self)
         self._internal = False
@@ -1135,7 +1159,7 @@ class Device:
         #: hooks: ``log_lap_next`` (the next chunk with unread words follows an FPGA lap of up to that many)
         self.logger: dict | None = None
         self.log_lap_next = 0
-        #: protocol 1.35: the eye engine (the Python reference of eye_core.c), the bus model and its random stream
+        #: canfd-p4: the eye engine (the Python reference of eye_core.c), the bus model and its random stream
         self.eye = EYE.EyeEngine(EYE.EyeConfig.defaults())
         self.eye_signal = EYE.CanFdSignal.from_dict(self.cfg.eye_signal or {})
         self.eye_rng = np.random.default_rng(self.cfg.seed if self.cfg.seed is not None else 0)
@@ -1165,7 +1189,11 @@ class Device:
             c |= P.Caps.LOGGER
         if self.view_on:  # 1.33: GET_VIEW / SET_VIEW, the roll time bases (no FPGA dependency)
             c |= P.Caps.UI_CONTROL
-        if self.eye_on:  # 1.35 (canfd-p4): the CAN FD eye
+        if self.display_on:  # 1.34: GET/SET_DISPLAY, GET/SET_CARDS (no FPGA dependency)
+            c |= P.Caps.UI_DISPLAY
+        if self.reboot_on:  # 1.36: REBOOT
+            c |= P.Caps.REBOOT
+        if self.eye_on:  # canfd-p4: the CAN FD eye (caps bit 30, no minor of its own)
             c |= P.Caps.CANFD_EYE
         return int(c) & ~self.cfg.caps_clear
 
@@ -1182,9 +1210,20 @@ class Device:
 
     @property
     def eye_on(self) -> bool:
-        """Protocol 1.35 (canfd-p4): EYE_* and display_mode 6. The branch firmware reports it with minor 33 (the
-        cap bit is the gate), so it follows the 1.33 model and the config switch."""
-        return self.view_on and self.cfg.canfd_eye
+        """canfd-p4 (row 79): EYE_* and display_mode 6, caps bit 30 (no minor of its own: builds with it speak 1.36
+        or later, so the model has it from P.EYE_FIRST_MINOR on, switched by the config)."""
+        return not self.cfg.legacy and (self.cfg.proto_minor is None or self.cfg.proto_minor >= P.EYE_FIRST_MINOR) \
+            and self.cfg.canfd_eye
+
+    @property
+    def display_on(self) -> bool:
+        """Protocol 1.34 (row 77): the firmware knows GET/SET_DISPLAY and GET/SET_CARDS."""
+        return not self.cfg.legacy and (self.cfg.proto_minor is None or self.cfg.proto_minor >= P.DISPLAY_MINOR)
+
+    @property
+    def reboot_on(self) -> bool:
+        """Protocol 1.36 (row 78): REBOOT."""
+        return not self.cfg.legacy and (self.cfg.proto_minor is None or self.cfg.proto_minor >= P.REBOOT_MINOR)
 
     @property
     def d27_on(self) -> bool:
@@ -2211,9 +2250,10 @@ class Device:
         s = s or self.settings
         ch = tuple((c.enable, c.range, c.coupling, c.dcoffset, c.invert, c.probe_index) for c in s.channels)
         tr = s.trigger
-        return ch, s.divider, (tr.source, tr.edge, tr.level, tr.mode, tr.pretrigger_samples, tr.total_samples,
+        return ch, s.divider, (tr.source, tr.edge, None if self.always50 else tr.level, tr.mode, tr.pretrigger_samples, tr.total_samples,
                                tr.holdoff, tr.auto_timeout, tr.ttype, tr.longer, tr.n, tr.h), s.decim, s.peak, \
-            s.long_mode, s.tpd_index if s.long_mode else None  # 1.33: roll and its time base are in the fingerprint
+            s.long_mode, s.tpd_index if s.long_mode else None, \
+            self.always50  # 1.33: roll and its time base; 1.34: Always 50 % (pc_hal_settings_fingerprint)
 
     def _bump_if_changed(self, before: tuple) -> None:
         if self.settings_key() != before:
@@ -2535,7 +2575,7 @@ class Device:
             fpga_version=self.cfg.fpga_version, fpga_variant=int(P.FpgaVariant.AL3), ring_words=RING_WORDS,
             caps=self.caps, gen_clock_hz=P.GEN_CLOCK_HZ, max_total_samples=MAX_TOTAL_SAMPLES, min_total_samples=80,
             read_lag=self.cfg.fw_read_lag, interleave_order=0, fw_version=self.cfg.fw_version.encode(),
-            fw_build=SIM_BUILD, serial=self.cfg.serial.encode())
+            fw_build=self.fw_build, serial=self.cfg.serial.encode())
         if self.proto_minor >= 25:
             i.fw_fpga_version, i.fpga_flags = FPGA_VERSION, self.fpga_flags
         return i
@@ -2678,9 +2718,13 @@ class Device:
                 cmd = P.Cmd(req.cmd)
             except ValueError:
                 return self._done(req, self._err(req, P.Status.E_UNKNOWN_CMD, 0, f"cmd 0x{req.cmd:04X}"))
-            if (cmd in (P.Cmd.GET_VIEW, P.Cmd.SET_VIEW) and not self.view_on) or \
+            if (cmd in (P.Cmd.GET_VIEW, P.Cmd.SET_VIEW) and not self.view_on) or (cmd == P.Cmd.REBOOT
+                                                                                  and not self.reboot_on) or \
                     (P.CMD_CAP.get(cmd) == P.Caps.CANFD_EYE and not self.eye_on):
                 # firmware before protocol 1.33 does not know them
+                return self._done(req, self._err(req, P.Status.E_UNKNOWN_CMD, 0, f"cmd 0x{req.cmd:04X}"))
+            if cmd in (P.Cmd.GET_DISPLAY, P.Cmd.SET_DISPLAY, P.Cmd.GET_CARDS, P.Cmd.SET_CARDS) and not self.display_on:
+                # firmware before protocol 1.34 does not know them
                 return self._done(req, self._err(req, P.Status.E_UNKNOWN_CMD, 0, f"cmd 0x{req.cmd:04X}"))
             if not self.shared and cmd in (P.Cmd.SET_ACQ_STATE, P.Cmd.GET_CAPTURE_INFO, P.Cmd.READ_SPECTRUM,
                                            P.Cmd.FFT_BENCH, P.Cmd.GET_DECIM, P.Cmd.SET_DECIM, P.Cmd.GET_COUNTER,
@@ -2941,7 +2985,7 @@ class Device:
         self.ui_tb, self.tb_reported_divider = (tpd, sr), None
         if self.spec_active:
             self._spec_set_active(False)
-        self.eye.state = EYE.ST_OFF  # 1.35: roll leaves the CAN FD eye view (its data stays readable)
+        self.eye.state = EYE.ST_OFF  # canfd-p4: roll leaves the CAN FD eye view (its data stays readable)
 
     def _roll_off(self) -> None:
         """Roll off as the Roll box: time base index 20 (200 us/div) and its rate (pc_hal_timebase_write)."""
@@ -3154,7 +3198,7 @@ class Device:
                       spec_centre_mhz=c[1], spec_start_mhz=self._spl_start(c), spec_stop_mhz=self._spl_stop(c),
                       ch_enabled=on)
 
-    # --- protocol 1.35 (canfd-p4): the CAN / CAN FD eye (docs/plans/canfd-eye-design.md section 7) ------------------
+    # --- canfd-p4 (caps bit 30, row 79): the CAN / CAN FD eye (docs/plans/canfd-eye-design.md section 7) ------------------
 
     def eye_set_signal(self, **kw: Any) -> None:
         """Test hook: change the bus the eye sees (``canfd_eye.CanFdSignal`` fields)."""
@@ -3197,11 +3241,11 @@ class Device:
         return replace(self.eye.cfg, mask=EYE.M_ALL, effects=effects).pack()
 
     def _cmd_eye_get_cfg(self, req: P.Frame) -> P.Frame:
-        """EYE_GET_CFG (1.35): the configuration, mask = the accepted bits."""
+        """EYE_GET_CFG (canfd-p4): the configuration, mask = the accepted bits."""
         return self._ok(req, self._eye_cfg_body())
 
     def _cmd_eye_set_cfg(self, req: P.Frame) -> P.Frame:
-        """EYE_SET_CFG (1.35; eye_cfg_merge): DEFAULTS first, the masked fields, the merged result checked before
+        """EYE_SET_CFG (canfd-p4; eye_cfg_merge): DEFAULTS first, the masked fields, the merged result checked before
         anything changes; the map / the counters cleared as the bits say."""
         if self._req_len != EYE.CFG_LEN:
             raise _DevErr(P.Status.E_BAD_LEN, 0, "64 bytes")
@@ -3216,7 +3260,7 @@ class Device:
         return self._ok(req, self._eye_cfg_body(eff))
 
     def _cmd_eye_ctrl(self, req: P.Frame) -> P.Frame:
-        """EYE_CTRL (1.35): status / start (resume) / pause / reset / exit; answers the result body."""
+        """EYE_CTRL (canfd-p4): status / start (resume) / pause / reset / exit; answers the result body."""
         action = req.payload[0]
         e = self.eye
         if action > EYE.A_EXIT:
@@ -3247,12 +3291,12 @@ class Device:
         return self._ok(req, e.result().pack())
 
     def _cmd_eye_get_result(self, req: P.Frame) -> P.Frame:
-        """EYE_GET_RESULT (1.35): the counters and statistics (the UI loop folds while it runs: ``eye_per_poll``)."""
+        """EYE_GET_RESULT (canfd-p4): the counters and statistics (the UI loop folds while it runs: ``eye_per_poll``)."""
         self.eye_fold(self.cfg.eye_per_poll)
         return self._ok(req, self.eye.result().pack())
 
     def _cmd_eye_read_map(self, req: P.Frame) -> P.Frame:
-        """EYE_READ_MAP (1.35): what 0 map rows (at most MAP_ROWS_MAX per request; nrows 0 = as many as fit), what 1
+        """EYE_READ_MAP (canfd-p4): what 0 map rows (at most MAP_ROWS_MAX per request; nrows 0 = as many as fit), what 1
         the column statistics."""
         what, _z, first, nrows, _z2 = EYE.MAP_REQ.unpack_from(req.payload)
         if what > 1:
@@ -3331,7 +3375,7 @@ class Device:
         tb0 = (s.tpd_index, s.sr_index)
         e = 0
         if mask & (M.MODE | M.ROLL) and (mask & M.MODE or w.roll):
-            self.eye.state = EYE.ST_OFF  # 1.35: a display mode or roll leaves the CAN FD eye view (data stays)
+            self.eye.state = EYE.ST_OFF  # canfd-p4: a display mode or roll leaves the CAN FD eye view (data stays)
         if mask & M.MODE:
             bode, roll = self.bode.shown, s.long_mode
             if bode:
@@ -4056,6 +4100,213 @@ class Device:
             self.bode.close()  # fw 0.2.105 (fw-relay): RUN is the scope's acquisition, never a Bode sweep
         self._set_run_state(r.state)
         return self._ok(req, self.status_bytes())
+
+    # --- protocol 1.34: GET/SET_DISPLAY, GET/SET_CARDS (row 77; docs/plans/ui-control-p2.md) -----------------------
+
+    @staticmethod
+    def _trig_preset(i: int, n: int) -> int:
+        """The trigger menu's Position buttons: 25 %, 50 %, the record less 1000 samples (pc_trig_preset)."""
+        return n // 4 if i == 0 else n // 2 if i == 1 else n - 1000
+
+    def _hpos_limits(self) -> tuple[int, int] | None:
+        """tbv_pos_limits for the UI's time base and rate (acq_view_clamp_pos); None where the firmware does not clamp
+        (roll, a rate past the table's 18 short ones, a time base outside 11..34)."""
+        s, tr = self.settings, self.settings.trigger
+        tpd, sr = self.ui_tb
+        if s.long_mode or sr >= len(P.SAMPLE_RATE_DIVIDERS) or not 11 <= tpd <= 34:
+            return None
+        fs = P.BASE_CLOCK_HZ // (P.SAMPLE_RATE_DIVIDERS[sr] + 1)
+        fpd = round(1 / P.TIME_PER_DIV[tpd])
+        total, trig = tr.total_samples, tr.pretrigger_samples
+        if total < 2:
+            return 0, 0
+        num = 50 * fpd
+        hi = (trig * num) // fs - (7 - 3)
+        v = (724 * fs) // num + 1
+        lo = ((trig - total + v) * num) // fs + 1 - (7 - 3)
+        return min(lo, hi), hi
+
+    def display(self, effects: int = 0) -> P.Display:
+        """The DISPLAY body (protocol 1.34) as it stands (pc_hal_display_get)."""
+        s, tr, d = self.settings, self.settings.trigger, self.disp
+        peak = bool(s.peak) and not s.long_mode
+        st, l2 = self.ui_average_state()
+        pos = next((i for i in range(3) if tr.pretrigger_samples == self._trig_preset(i, tr.total_samples)),
+                   P.DISP_TRIG_POS_NONE)
+        state = (P.DISP_S_RUN if self.run_state == P.RunState.RUN else 0) | (P.DISP_S_ROLL if s.long_mode else 0) | \
+            (P.DISP_S_XY if self.xy else 0) | (P.DISP_S_PEAK if peak else 0) | \
+            (P.DISP_S_BODE if self.bode.shown else 0) | (P.DISP_S_SPECTRUM if self.spec_active else 0) | \
+            (P.DISP_S_TRACE_OK if not self.xy and not peak else 0) | \
+            (P.DISP_S_AVG_OK if not s.long_mode and not peak else 0)
+        return replace(d, mask=P.DISPLAY_M_ALL, effects=effects, ui_average=int(bool(self.ui_average)), average_state=st, average_log2n=l2 if st else 0,
+                       always50=self.always50, trig_position=pos, ref_clear=0, ref_copy=0, state=state,
+                       ch_enabled=(1 if s.channels[0].enable else 0) | (2 if s.channels[1].enable else 0),
+                       pretrigger=tr.pretrigger_samples, samplecount=tr.total_samples, trigger_source=tr.source,
+                       trigger_mode=tr.mode)
+
+    def _cmd_get_display(self, req: P.Frame) -> P.Frame:
+        """GET_DISPLAY (protocol 1.34): the DISPLAY body, effects 0."""
+        return self._ok(req, self.display().pack())
+
+    def _cmd_set_display(self, req: P.Frame) -> P.Frame:
+        """SET_DISPLAY (protocol 1.34; pc_cmds.c h_set_display, pc_hal_scope.c pc_hal_display_set): arguments in field
+        order, then E_STATE 0..7, then the fields in ascending mask bit order; answers the body with the effects."""
+        M, E = P.DisplayMask, P.DisplayEffects
+        if self._req_len != P.Display.size():
+            raise _DevErr(P.Status.E_BAD_LEN, 0, "64 bytes")
+        b = req.payload
+        w = P.Display.unpack(b)
+        mask = w.mask
+        if mask & ~P.DISPLAY_M_ALL:
+            raise _DevErr(P.Status.E_BAD_ARG, 0, "mask bits 0..18")
+        if w.effects:
+            raise _DevErr(P.Status.E_BAD_ARG, 4, "effects must be 0")
+        for bit, off, lim in ((M.GRID, 8, 1), (M.TRACE, 9, 2), (M.GRID_BRIGHT, 10, 100), (M.SCREEN_BRIGHT, 11, 100),
+                              (M.AVERAGE, 12, 1), (M.ALWAYS50, 15, 1), (M.TRIG_POSITION, 16, 2), (M.TCURSOR, 17, 1),
+                              (M.VCURSOR, 18, 1), (M.CURSOR_LOCK, 19, 1)):
+            if mask & bit and b[off] > lim:
+                raise _DevErr(P.Status.E_BAD_ARG, off, "value out of range")
+        if mask & M.TCURSOR_POS and (w.t1 < P.DISP_T_MIN or w.t2 > P.DISP_T_MAX or w.t1 >= w.t2):
+            raise _DevErr(P.Status.E_BAD_ARG, 20, "time cursors 3 <= t1 < t2 <= 726")
+        if mask & M.VCURSOR_POS and (w.v1 < P.DISP_V_MIN or w.v2 > P.DISP_V_MAX or w.v1 >= w.v2):
+            raise _DevErr(P.Status.E_BAD_ARG, 24, "volt cursors 49 <= v1 < v2 <= 449")
+        if mask & M.REF_CLEAR and w.ref_clear & ~0x03:
+            raise _DevErr(P.Status.E_BAD_ARG, 32, "ref_clear bits 0..1")
+        if mask & M.MATH_MODE and w.math_mode > 4:
+            raise _DevErr(P.Status.E_BAD_ARG, 35, "math mode 0..4")
+        if mask & M.MATH_SOURCES:
+            if w.math_a > 3:
+                raise _DevErr(P.Status.E_BAD_ARG, 36, "math A 0..3")
+            if w.math_b > 3:
+                raise _DevErr(P.Status.E_BAD_ARG, 37, "math B 0..3")
+        cur = self.display()
+        pending = self.acq_state in (P.AcqState.ARMED, P.AcqState.TRIGGERED)
+        if pending and mask & (M.TRIG50 | M.TRIG_POSITION):
+            raise _DevErr(P.Status.E_STATE, P.DISP_ST_HOST, "host capture pending")
+        if cur.state & P.DISP_S_BODE and mask & (M.TRIG50 | M.TRIG_POSITION | M.HPOS):
+            raise _DevErr(P.Status.E_STATE, P.DISP_ST_BODE, "Frequency response open: close it first")
+        if mask & M.TRACE and not cur.state & P.DISP_S_TRACE_OK:
+            raise _DevErr(P.Status.E_STATE, P.DISP_ST_TRACE, "Trace style not available (X-Y, Sample Peak)")
+        if mask & M.AVERAGE and not cur.state & P.DISP_S_AVG_OK:
+            raise _DevErr(P.Status.E_STATE, P.DISP_ST_AVG, "Average not available (roll, Sample Peak)")
+        if mask & M.TRIG50 and (not cur.state & P.DISP_S_RUN or cur.state & P.DISP_S_SPECTRUM or
+                                cur.trigger_source > 1 or (cur.state & P.DISP_S_ROLL and cur.trigger_mode == 0)):
+            raise _DevErr(P.Status.E_STATE, P.DISP_ST_TRIG50, "50 % not available (STOP, Spectrum, EXT, roll Auto)")
+        if mask & M.HPOS and cur.state & (P.DISP_S_ROLL | P.DISP_S_XY):
+            raise _DevErr(P.Status.E_STATE, P.DISP_ST_HPOS, "record position not in roll / X-Y")
+        if mask & M.TRIG_POSITION and w.trig_position == 2 and cur.samplecount <= 1000:
+            raise _DevErr(P.Status.E_STATE, P.DISP_ST_RECORD, "record too short for 75 %")
+        if mask & M.REF_COPY and ((w.ref_copy & 0x0F and not cur.ch_enabled & 1) or
+                                  (w.ref_copy & 0xF0 and not cur.ch_enabled & 2)):
+            raise _DevErr(P.Status.E_STATE, P.DISP_ST_CH_OFF, "channel off")
+
+        d, tr = self.disp, self.settings.trigger
+        level0, pre0, e = tr.level, tr.pretrigger_samples, 0
+        for bit, name in ((M.GRID, "grid"), (M.TRACE, "trace_style"), (M.GRID_BRIGHT, "grid_brightness"),
+                          (M.SCREEN_BRIGHT, "screen_brightness")):
+            if mask & bit:
+                setattr(d, name, getattr(w, name))
+        if mask & M.AVERAGE:
+            self.ui_average = bool(w.ui_average)
+        if mask & M.ALWAYS50:
+            self.always50 = w.always50
+        if mask & M.TRIG50:
+            # scope_do_50_percent_trigger_setup: the level to the middle of the trigger channel's signal; the model
+            # takes the ADC's middle code (the real level depends on the signal)
+            tr.level = 128
+            self.trig50s += 1
+        if mask & M.TRIG_POSITION:
+            tr.pretrigger_samples = self._trig_preset(w.trig_position, tr.total_samples)
+        for bit, name in ((M.TCURSOR, "tcursor"), (M.VCURSOR, "vcursor"), (M.CURSOR_LOCK, "cursor_lock")):
+            if mask & bit:
+                setattr(d, name, getattr(w, name))
+        if mask & M.TCURSOR_POS:
+            d.t1, d.t2 = w.t1, w.t2
+        if mask & M.VCURSOR_POS:
+            d.v1, d.v2 = w.v1, w.v2
+        if mask & M.HPOS:
+            lim = self._hpos_limits()
+            d.h_position = w.h_position if lim is None else min(max(w.h_position, lim[0]), lim[1])
+            if d.h_position != w.h_position:
+                e |= E.HPOS_CLAMPED
+        if mask & M.REF_CLEAR:
+            for i in range(8):
+                if w.ref_clear & (1 << (i // 4)):
+                    d.ref_on &= ~(1 << i) & 0xFF
+                    self.ref_copies &= ~(1 << i) & 0xFF
+        if mask & M.REF_COPY:
+            for i in range(8):
+                if w.ref_copy & (1 << i):
+                    d.ref_on |= 1 << i
+                    self.ref_copies |= 1 << i
+        if mask & M.REF_ENABLE:
+            d.ref_on = w.ref_on
+        if mask & M.MATH_MODE:
+            d.math_mode = w.math_mode
+        if mask & M.MATH_SOURCES:
+            d.math_a, d.math_b = w.math_a, w.math_b
+        if tr.level != level0:
+            e |= E.LEVEL_CHANGED
+        if tr.pretrigger_samples != pre0:
+            e |= E.PRETRIGGER_CHANGED
+        if self.ui_average and not self.ui_average_state()[0]:
+            e |= E.AVERAGE_NOT_APPLIED
+        return self._ok(req, self.display(e).pack())
+
+    def ui_set_display_fields(self, **fields: int) -> None:
+        """Test hook (1.34): the person changes display fields at the scope (P.Display names: grid, trace_style,
+        tcursor, ref_on, math_mode, ...; always50; ui_average)."""
+        with self.lock:
+            before = self.settings_key()
+            for k, v in fields.items():
+                if k == "always50":
+                    self.always50 = int(v)
+                elif k == "ui_average":
+                    self.ui_average = bool(v)
+                else:
+                    setattr(self.disp, k, v)
+            self._bump_if_changed(before)
+
+    def _cards_ok(self, req: P.Frame) -> P.Frame:
+        c = self.cards
+        return self._ok(req, replace(c, mask=P.CARDS_M_ALL, spec_ch_items=4, spec_view_items=5, bode_items=10,
+                                     expanded=1 if self.measures.flags & P.MEAS_F_EXPANDED else 0).pack())
+
+    def _cmd_get_cards(self, req: P.Frame) -> P.Frame:
+        """GET_CARDS (protocol 1.34)."""
+        return self._cards_ok(req)
+
+    def _cmd_set_cards(self, req: P.Frame) -> P.Frame:
+        """SET_CARDS (protocol 1.34; pc_cmds.c h_set_cards): every rank and source checked whatever the mask, then the
+        masked lists renumbered 1..k (ties by item index); the screen only, no settings_seq step."""
+        if self._req_len != P.Cards.size():
+            raise _DevErr(P.Status.E_BAD_LEN, 0, "32 bytes")
+        b = req.payload
+        if b[0] & ~P.CARDS_M_ALL:
+            raise _DevErr(P.Status.E_BAD_ARG, 0, "mask bits 0..4")
+        if b[1] != 4:
+            raise _DevErr(P.Status.E_BAD_ARG, 1, "4 items per spectrum channel")
+        if b[2] != 5:
+            raise _DevErr(P.Status.E_BAD_ARG, 2, "5 spectrum view items")
+        if b[3] != 10:
+            raise _DevErr(P.Status.E_BAD_ARG, 3, "10 Frequency response items")
+        for i in range(4, 27):
+            if b[i] > (4 if i < 12 else 5 if i < 17 else 10):
+                raise _DevErr(P.Status.E_BAD_ARG, i, "rank above the list's length")
+        if b[27] > 4 or b[28] > 4:
+            raise _DevErr(P.Status.E_BAD_ARG, 27 if b[27] > 4 else 28, "source 0..4")
+        r, c = P.Cards.unpack(b), self.cards
+        if r.mask & P.CARDS_M_SPEC_CH1:
+            c.spec_ch1 = P.normalise_ranks(r.spec_ch1)
+        if r.mask & P.CARDS_M_SPEC_CH2:
+            c.spec_ch2 = P.normalise_ranks(r.spec_ch2)
+        if r.mask & P.CARDS_M_SPEC_VIEW:
+            c.spec_view = P.normalise_ranks(r.spec_view)
+        if r.mask & P.CARDS_M_BODE:
+            c.bode = P.normalise_ranks(r.bode)
+        if r.mask & P.CARDS_M_SOURCES:
+            c.source1, c.source2 = r.source1, r.source2
+        return self._cards_ok(req)
 
     def _measures_ok(self, req: P.Frame) -> P.Frame:
         m = self.measures
@@ -4799,7 +5050,7 @@ class Device:
         for off in range(0, len(tail) - 35, 4):
             if struct.unpack_from("<II", tail, off) == P.IDENT_MAGIC:
                 rec = P.parse_ident_record(tail[off: off + 36])
-        own = (self.cfg.fw_version, SIM_BUILD, SIM_BUILD_TIME)
+        own = (self.cfg.fw_version, self.fw_build, self.fw_build_time)
         if rec is not None:
             running = (rec.version, rec.build, rec.time) == own
             return P.SdIdent(1, P.SD_IDENT_RUNNING if running else 0, rec.proto[0], rec.proto[1],
@@ -4856,7 +5107,7 @@ class Device:
                 break
         else:
             raise _DevErr(P.Status.E_IO, 8, "FR_EXIST: 100 reports with this power_on")
-        text = (f"FNIRSI 1013D report\nrunning fw {self.cfg.fw_version} build {SIM_BUILD:08x}\n"
+        text = (f"FNIRSI 1013D report\nrunning fw {self.cfg.fw_version} build {self.fw_build:08x}\n"
                 f"power-on {self.power_on}\nserial {self.cfg.serial}\n")
         self.reports[name] = text
         nb = name.encode()
@@ -4995,6 +5246,57 @@ class Device:
         self.fel_requested = True
         return self._ok(req)
 
+    def _cmd_reboot(self, req: P.Frame) -> P.Frame:
+        """REBOOT (1.36): the firmware's checks in its order, the card's boot-mode byte read, answer first."""
+        if self._req_len < 8:
+            raise _DevErr(P.Status.E_BAD_LEN, 0, "8 bytes")
+        r = P.RebootReq.unpack(req.payload[:8])
+        if r.magic != P.REBOOT_MAGIC:
+            raise _DevErr(P.Status.E_BAD_ARG, P.REBOOT_D_MAGIC, "magic")
+        if r.flags & ~P.REBOOT_F_SAVE:
+            raise _DevErr(P.Status.E_BAD_ARG, P.REBOOT_D_FLAGS, "flags bit 0")
+        if r.reserved:
+            raise _DevErr(P.Status.E_BAD_ARG, P.REBOOT_D_RESERVED, "reserved")
+        if r.delay_ms > P.REBOOT_DELAY_MAX_MS:
+            raise _DevErr(P.Status.E_BAD_ARG, P.REBOOT_D_DELAY, "delay 0..5000 ms")
+        flags, mode = 0, 0xFF
+        if self.sd.present:
+            mode = self.sd.read(P.BOOT_MODE_SECTOR, 1)[P.BOOT_MODE_OFFSET]
+            flags |= P.REBOOT_RF_BOOT
+        if r.flags & P.REBOOT_F_SAVE and not self.reboot_no_save:
+            flags |= P.REBOOT_RF_SAVE
+        self.reboot_requested = (bool(flags & P.REBOOT_RF_SAVE), r.delay_ms)
+        return self._ok(req, P.RebootResp(mode, flags, r.delay_ms).pack())
+
+    def reboot_now(self) -> P.BootPath:
+        """The watchdog reset after an answered REBOOT: the boot chain as the bootloader v0.8 runs it (P.boot_path;
+        the menu's countdown is modelled as untouched). Reaching the open firmware: the card's image at 750 starts (its
+        identity record becomes the running identity; an image without one keeps the version string it carries, or
+        the old one), uptime, the event ring and the card identity cache start over, the settings stay (saved or
+        not: the simulator keeps one live set). Any other path: the port never comes back."""
+        with self.lock:
+            self.reboot_requested = None
+            self.reboots += 1
+            path = P.boot_path(self.sd.read(P.BOOT_MODE_SECTOR, 1)[P.BOOT_MODE_OFFSET] if self.sd.present else None)
+            if not self.sd.present:
+                # no card: the boot ROM falls back to the SPI flash, the stock firmware [U]
+                path = P.BootPath(None, "stock_firmware", False, "no card: the stock firmware from SPI flash [U]")
+            ident = self._identify_card_image() if path.reaches_open_firmware else None
+            if ident is None or ident.state == 5:
+                self.offline_forever = True
+                return path
+            if ident.state in (1, 3) and ident.version_str:
+                self.cfg.fw_version = ident.version_str
+            if ident.state == 1:
+                self.fw_build, self.fw_build_time = ident.build, tuple(ident.time)
+            self.ident_cache = None
+            self.offline_until = self.now() + self.cfg.reboot_return_s
+            self.dtr = False
+            self.deferred = None
+            self.last_resp = None
+        self.self_restart()
+        return path
+
     # --- ASCII -----------------------------------------------------------------------------------------
 
     def handle_ascii(self, line: str) -> str:
@@ -5113,6 +5415,9 @@ class SimServer:
                     new, _ = self._lsock.accept()
                 except OSError:
                     break
+                if self.device.offline_forever or self.device.now() < self.device.offline_until:
+                    new.close()  # 1.36: the scope is resetting or booted something without the protocol port
+                    continue
                 new.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
                 if client:
                     self._close_client(client)
@@ -5145,6 +5450,12 @@ class SimServer:
                         continue
                     for ev in parser.feed(chunk):
                         self._event(client, ev)
+                if self.device.reboot_requested is not None:
+                    log.info("closing the link (REBOOT)")
+                    self._close_client(client)
+                    client = None
+                    self.device.reboot_now()
+                    continue
                 if self.device.fel_requested or self._drop_link:
                     log.info("closing the link (%s)", "ENTER_FEL" if self.device.fel_requested else "drop hook")
                     self.device.fel_requested = False

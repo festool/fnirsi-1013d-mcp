@@ -17,6 +17,26 @@ share one version from the first tag on. A release tag `vX.Y.Z` requires both to
   Spectrum, Waterfall, Density, Phosphor), X-Y, roll, the phosphor persistence and palette and the spectrum settings
   through the touch UI's own paths; SET_VIEW reports its side effects. SET_TIMEBASE mode 0 accepts the roll time
   bases 0..8 (50 s .. 100 ms/div). No new settings words. Not benched.
+- Protocol 1.34: GET_DISPLAY 0x010A / SET_DISPLAY 0x010B and GET_CARDS 0x010C / SET_CARDS 0x010D (caps bit 29
+  UI_DISPLAY) read and set the grid, trace style, grid and screen brightness, the ACQ menu's Average, Always 50 %, the
+  50 % level, the trigger position presets, the cursors, the record position, REF copy / clear / show, MATH, and the
+  Spectrum and Frequency response measurement cards through the touch UI's own paths. No new settings words. Not
+  benched.
+- Protocol 1.36 (branch reboot-cmd, merged after 1.34; 1.35 is reserved for the CAN FD eye of branch canfd-p4, caps
+  bit 30, not merged): REBOOT 0x0F03 (caps bit 31 REBOOT) restarts the scope with the watchdog so the card's boot
+  chain starts the image at sector 750 again (magic `BOOT`, optional settings save, delay; answers the card's
+  boot-mode byte first, never changes it; the restart record is cleared). Host tests only; the reset on hardware is not benched (docs/protocol.md T11).
+
+### Host (mcp)
+
+- Protocol 1.34 tools (tier 1 to change, read as tier 0): `scope_display` (grid, trace style, brightness, UI Average,
+  Always 50 %, the 50 % level, position presets), `scope_cursors` (cursors, record position), `scope_ref_math` (REF
+  copy / clear / show, MATH) and `scope_cards` (Spectrum and Frequency response cards, the Scope cards' sources); the
+  simulator models them with the firmware's checks.
+- `scope_reboot` (tier 3, token) and `--reboot` for `fnirsi1013d-sd write` and `fnirsi1013d-flash --persist[-only]`:
+  restart into the card's image after a verified write, wait for the port and report the new firmware version and
+  build. The boot-mode byte is read and explained (boot menu with the open firmware preselected starts it by itself);
+  changing it is a separate opt-in with its own token. Simulator models the boot chain.
 
 ## [0.4.4] - 2026-11-30
 

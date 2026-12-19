@@ -8069,3 +8069,65 @@ rate, not the stream's. Not in P1: spectrum Auto, grid / cursor / trigger UI sta
 Host tests: test_session `test_view` (arguments, state rules, effects, settings_seq, roll through SET_TIMEBASE, the
 host-pending refusals, the Bode rules, GET_VIEW answered and SET_VIEW yielding in a modal); the mock models the span
 ladder and centre clamp only coarsely. Not benched.
+
+## 110. UI control over USB, phase P2: GET/SET_DISPLAY, GET/SET_CARDS (fw 0.4.4 not bumped, protocol 1.34, row 77)
+
+Spec: `docs/plans/ui-control-p2.md` (byte layouts, mask, effects, every error detail). GET_DISPLAY 0x010A and
+GET_CARDS 0x010C are F_MODAL; SET_DISPLAY 0x010B and SET_CARDS 0x010D carry no flag (MAIN, after menus are closed;
+not F_SCOPE, so the Frequency response view stays open). Caps bit 29 `PC_CAP_UI_DISPLAY`. The checks are in pc_cmds.c
+(`h_set_display`: arguments in field order, then E_STATE `PC_DISP_ST_*` 0..7 in that order; `h_set_cards`: lengths,
+every rank and source whatever the mask), the paths in pc_hal_scope.c (`pc_hal_display_get` / `_set`,
+`pc_hal_cards_get` / `_set`), between `pc_draw_begin` / `pc_draw_end`.
+
+Paths: grid / trace style / grid brightness are the scopesettings fields the CTRL page and Settings sliders write
+(`ctrl_page_draw` when the CTRL page shows); screen brightness `scope_set_brightness(v, 1)`; Average is the ACQ box's
+state part (`average_mode`, `scope_acqusition_settings(0)`); Always 50 % `alwaystrigger50`; the 50 % level
+`scope_do_50_percent_trigger_setup` (the CTRL page's 50 % TRIG: the trigger channel is kept; the channel menu's
+50 % button, which switches the source, is not offered); the Position presets the trigger menu's values
+(samplecount / 4, / 2, samplecount - 1000) then `scope_trigger_settings(0)`; cursors the scopesettings fields (roll:
+`scope_preset_values` as the toggles do); the record position `triggerhorizontalposition` then `acq_view_clamp_pos`
+(effect HPOS_CLAMPED when it moved); REF clear as the REF page's CLEAR ALL (buffer 128, the default trace positions,
+flags off), REF copy `copy_ch_to_ref` (REF1-4 from CH1, REF5-8 from CH2) and the flag on; MATH `mathmode`,
+`channelA` / `channelB`. Cards: `spectrum_cards()` and `bode_view_ms_ranks()` with `ui_ms_normalise`;
+`bode_view_cards_refresh` when that view shows. Byte 45 (trigger mode) goes through `pc_mode_ui_to_proto` as
+GET_TRIGGER does.
+
+Settings: no word added (every field is one the touch UI already saves, or RAM as on the screen). settings_seq:
+`pc_hal_settings_fingerprint` holds alwaystrigger50, the level (not while Always 50 % is on: the scope moves it every
+capture) and settriggerpoint, so Always 50 %, the 50 % level and the presets step it; the screen fields do not.
+
+Host tests: test_session `test_display` (defaults, argument rows, the state rows, effects, settings_seq, REF order,
+a host single pending, the Bode view, GET in a modal / SET closing it, byte 45's order), `test_cards`,
+`test_display_vectors` (the 1.34 host vectors from mcp: boot bodies byte for byte; run when the Makefile passes the
+vector file). The mock sets the 50 % level to 128 and clamps the record position to -20000..2000 (not the record's
+limits). Not benched; nothing in P2 has run on a scope.
+
+## 111. REBOOT: restart into the card's image (fw 0.4.4 not bumped, protocol 1.36, caps bit 31, row 78)
+
+Branch reboot-cmd, merged into branch integration on top of P2 (section 110, 1.34, bit 29). Numbering kept as the
+branch had it: minor 36, caps bit 31. Minor 1.35 and caps bit 30 are reserved for the CAN FD eye of branch canfd-p4
+(not merged); when it merges `PC_PROTO_MINOR` stays 36 (never goes down) and hosts gate the eye on bit 30 alone.
+
+- `h_reboot` (pc_cmds.c, F_BASIC, MAIN only): checks length, magic `PC_REBOOT_MAGIC` 'BOOT', flags, reserved, delay
+  (E_BAD_LEN 0, E_BAD_ARG 0 / 4 / 5 / 6), reads sector 710 into the TX staging buffer's scratch and answers its byte 31,
+  sets `reboot_pending`; `pc_poll` calls `pc_hal_reboot(save, delay)` once the response is out (as ENTER_FEL).
+- `pc_hal_reboot` (pc_hal_scope.c): drain (200 ms max), delay, "Restarting (PC request)", the power-off save
+  (`pc_glue_power_off` + `scope_save_configuration_data`, power-key EINT off) when asked and `pc_hal_reboot_save_ok`,
+  `usb_device_disable` + 300 ms, `pc_restart_clear`, IRQs / tick / EINT / INTC off, watchdog CFG = 1, MODE interval 0
+  + EN, CTRL = 0xA57 << 1 | 1 (registers per mainline Linux suniv-f1c100s.dtsi + sunxi_wdt.c sun6i layout; Atlan's
+  commented-out `system_reset` in menu.c uses 0x01C20C90, the sun4i layout, and was never called). Then a 400 M-pass
+  busy wait (>= 2 s) and "Restart failed: power-cycle the scope".
+- What boots next is the bootloader's choice; v0.8's countdown (docs/protocol.md section 8.8, disassembly addresses)
+  starts the preselected target untouched, so boot mode 4 reaches the open firmware without a touch. REBOOT never
+  writes sector 710.
+
+Host tests: test_session `test_reboot` (checks in order, response before the reset, once, save flag / no save, no card,
+unknown bitstream), caps word bit 31 in `test_info`. GCC 13 and GCC 10 builds clean. **Not benched** (T11). Bench plan,
+owner present, card with boot mode 4, SD 700-710 backed up first:
+1. `fnirsi1013d-sd info --verify`: sector 750 eGON.EXE checksum ok; note the boot-mode byte (`read 710 1`).
+2. `scope_reboot` (tier 3): answer with boot_mode 4, settings saved; the screen shows "Restarting (PC request)", the
+   port drops, about 0.5 s later the boot logo and the menu with PECO preselected and its countdown, then the scope.
+3. The tool reports `after` with the card's build and an uptime of a few seconds; GET_HEALTH power_on + 1, restarts 0,
+   last_end 1 (saved). Time the countdown with a stopwatch (the [U] seconds).
+Failure signs: "Restart failed: power-cycle the scope" (watchdog not firing: check CFG/MODE read back), the menu waiting
+forever (countdown model wrong), a crash restart counted (restart record not cleared).

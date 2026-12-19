@@ -52,6 +52,7 @@
 #include "fpga_counter.h"     //C7 counter
 #include "ui_meas.h"
 #include "roll.h"           //fw-roll
+#include "ref_and_math.h"   //1.34: REF copy (SET_DISPLAY)
 #include "disp_rate.h"      //fw-hostdt
 
 //----------------------------------------------------------------------------------------------------------------------------------
@@ -1804,6 +1805,83 @@ void pc_hal_enter_fel(void)
 }
 
 //----------------------------------------------------------------------------------------------------------------------------------
+// REBOOT (protocol 1.36)
+//
+// A whole-SoC reset by the watchdog, so the boot ROM starts the card's boot chain again (bootloader at sector 16, then
+// what the boot-mode byte in sector 710 selects; docs/protocol.md section 8.8). The register use follows mainline
+// Linux: suniv-f1c100s.dtsi puts the watchdog at 0x01C20CA0 with the sun6i-a31 layout, and sunxi_wdt.c's restart
+// writes CFG bits 1:0 = 1 (whole system), MODE interval field (bits 7:4) 0 = 0.5 s plus enable, then CTRL = key 0xA57
+// << 1 | restart. timer.h has the same addresses (WDOG_CTRL/CFG/MODE at 0xCB0/0xCB4/0xCB8). Atlan's unused
+// system_reset (menu.c) uses 0x01C20C90, the sun4i layout, which is not this SoC's.   BENCH: REBOOT [U]
+
+int pc_hal_reboot_save_ok(void)
+{
+  return (viewactive == VIEW_NOT_ACTIVE) && PC_POWER_OFF_SAVE_OK();
+}
+
+void pc_hal_reboot(uint32_t save, uint32_t delay_ms)
+{
+  uint32 t0 = timer0ticks;
+  uint32 cpsr, i;
+
+  //1. The OK response must reach the host before USB goes away (at most 200 ms), then the host's grace time
+  while(!pc_transport_tx_drained() && ((timer0ticks - t0) < 200));
+  timer0_delay(10 + delay_ms);
+
+  //2. Tell the person at the scope
+  display_set_screen_buffer((uint16 *)maindisplaybuffer);
+  display_set_fg_color(BLACK_COLOR);
+  display_fill_rect(0, 0, SCREEN_WIDTH, SCREEN_HEIGHT);
+  display_set_fg_color(WHITE_COLOR);
+  display_set_font(&font_3);
+  display_text(300, 220, "Restarting (PC request)");
+
+  //3. The settings, as the power-off save writes them (closes the life record's session); the power key is held off
+  //   meanwhile so its own save cannot run into this one
+  if(save && pc_hal_reboot_save_ok())
+  {
+    *EINT_PE_ENB_REG &= ~PC_POWER_EINT_BIT;
+    PC_POWER_OFF();
+    scope_save_configuration_data();
+  }
+
+  //4. Detach from the host so it sees the CDC device leave now, not when the reset cuts it
+  usb_device_disable();
+  timer0_delay(300);
+
+  //5. A deliberate restart: the next image must not count it as a crash restart (DDR may survive the reset)
+  pc_restart_clear();
+
+  //6. No interrupt may run while the watchdog counts down
+  __asm__ __volatile__ ("mrs %0, cpsr" : "=r" (cpsr));
+  __asm__ __volatile__ ("msr cpsr_c, %0" : : "r" (cpsr | 0xC0) : "memory");
+
+  *TMR_IRQ_EN_REG  = 0;
+  *TMR0_CTRL_REG   = 0;
+  *EINT_PE_ENB_REG = 0;
+  INTC_EN_REG0[0]  = 0;
+  INTC_EN_REG0[1]  = 0;
+
+  //7. Watchdog: whole-system reset after its shortest interval (0.5 s)
+  *WDOG_IRQ_EN_REG = 0;
+  *WDOG_CFG_REG    = (*WDOG_CFG_REG & ~0x3u) | 0x1u;
+  *WDOG_MODE_REG   = (*WDOG_MODE_REG & ~0xF0u) | 0x1u;
+  *WDOG_CTRL_REG   = (0xA57u << 1) | 0x1u;
+
+  //8. Busy wait (the tick is off): an iteration takes at least 3 cycles at 600 MHz, so this is 2 s or more (inference;
+  //   up to tens of seconds with slow fetches). If the reset has not come by then it never will: say so on the screen
+  for(i=0;i<400000000u;i++)
+    __asm__ __volatile__ ("nop");
+
+  display_set_fg_color(BLACK_COLOR);
+  display_fill_rect(0, 200, SCREEN_WIDTH, 80);
+  display_set_fg_color(WHITE_COLOR);
+  display_text(220, 220, "Restart failed: power-cycle the scope");
+
+  while(1);
+}
+
+//----------------------------------------------------------------------------------------------------------------------------------
 // Glue called from the 1.00o5 code (pc_hooks.h)
 
 //----------------------------------------------------------------------------------------------------------------------------------
@@ -2366,6 +2444,299 @@ void pc_hal_eye_result(eye_result *r)
 const eye_state *pc_hal_eye_state(void)
 {
   return eye_view_engine();
+//----------------------------------------------------------------------------------------------------------------------------------
+// 1.34 (cap UI_DISPLAY, docs/protocol.md row 77, docs/plans/ui-control-p2.md): GET_DISPLAY / SET_DISPLAY, GET_CARDS /
+// SET_CARDS. Each field takes the path a touch takes; the menus that hold the touch controls are closed when a host
+// request runs, so only their state part is applied (nothing that draws a menu box is called). pc_cmds.c checked the
+// values and the state rules before this runs.
+
+//The REF slots: REF1..4 belong to CH1's menu, REF5..8 to CH2's (statemachine.c channel menu)
+static uint8 *pc_ref_flag(int n)
+{
+  static uint8 *const f[8] =
+  {
+    &scopesettings.ref1, &scopesettings.ref2, &scopesettings.ref3, &scopesettings.ref4,
+    &scopesettings.ref5, &scopesettings.ref6, &scopesettings.ref7, &scopesettings.ref8,
+  };
+
+  return f[n];
+}
+
+static PCHANNELSETTINGS pc_ref_ch(int n)
+{
+  static const PCHANNELSETTINGS r[8] =
+  {
+    &scopesettings.ch_ref1, &scopesettings.ch_ref2, &scopesettings.ch_ref3, &scopesettings.ch_ref4,
+    &scopesettings.ch_ref5, &scopesettings.ch_ref6, &scopesettings.ch_ref7, &scopesettings.ch_ref8,
+  };
+
+  return r[n];
+}
+
+static uint32 *pc_ref_buf(int n)
+{
+  static uint32 *const b[8] =
+  {
+    ref1_tracebuffer, ref2_tracebuffer, ref3_tracebuffer, ref4_tracebuffer,
+    ref5_tracebuffer, ref6_tracebuffer, ref7_tracebuffer, ref8_tracebuffer,
+  };
+
+  return b[n];
+}
+
+//The trigger menu's Position buttons (statemachine.c, trigger menu): 25 %, 50 %, 75 %-ish of the shown record
+static uint32 pc_trig_preset(int i)
+{
+  return (i == 0) ? scopesettings.samplecount / 4 : (i == 1) ? scopesettings.samplecount / 2 :
+                    scopesettings.samplecount - 1000;
+}
+
+void pc_hal_display_get(pc_hw_display *d)
+{
+  int peak = pc_glue_sample_peak(), sp = spectrum_mode() != SPECTRUM_MODE_SCOPE, i;
+
+  d->grid          = scopesettings.gridenable ? 1 : 0;
+  d->trace         = scopesettings.ACQ_trace;
+  d->grid_bright   = scopesettings.gridbrightness;
+  d->screen_bright = scopesettings.screenbrightness;
+  d->average       = scopesettings.average_mode ? 1 : 0;
+  pc_hal_ui_average(&d->avg_state, &d->avg_log2n);
+  d->always50      = scopesettings.alwaystrigger50 ? 1 : 0;
+  d->trig_position = PC_DISP_TRIG_POS_NONE;
+
+  for(i = 0; i < 3; i++)
+    if(fpgasettings.settriggerpoint == pc_trig_preset(i))
+    {
+      d->trig_position = (uint8_t)i;
+      break;
+    }
+
+  d->tcursor     = scopesettings.timecursorsenable ? 1 : 0;
+  d->vcursor     = scopesettings.voltcursorsenable ? 1 : 0;
+  d->cursor_lock = scopesettings.lockcursors ? 1 : 0;
+  d->t1          = scopesettings.timecursor1position;
+  d->t2          = scopesettings.timecursor2position;
+  d->v1          = scopesettings.voltcursor1position;
+  d->v2          = scopesettings.voltcursor2position;
+  d->hpos        = scopesettings.triggerhorizontalposition;
+  d->ref_clear   = 0;
+  d->ref_copy    = 0;
+  d->ref_on      = 0;
+
+  for(i = 0; i < 8; i++)
+    if(*pc_ref_flag(i))
+      d->ref_on |= (uint8_t)(1u << i);
+
+  d->math_mode   = mathmode;
+  d->math_a      = channelA;
+  d->math_b      = channelB;
+  d->state       = (uint8_t)((scopesettings.runstate ? PC_DISP_S_RUN : 0) |
+                             (scopesettings.long_mode ? PC_DISP_S_ROLL : 0) |
+                             (scopesettings.xymodedisplay ? PC_DISP_S_XY : 0) |
+                             (peak ? PC_DISP_S_PEAK : 0) |
+                             (bode_view_active() ? PC_DISP_S_BODE : 0) |
+                             (sp ? PC_DISP_S_SPECTRUM : 0) |
+                             ((!scopesettings.xymodedisplay && !peak) ? PC_DISP_S_TRACE_OK : 0) |
+                             (pc_glue_acq_box_live(UI_ACQ_AVERAGE) ? PC_DISP_S_AVG_OK : 0));
+  d->ch_on       = (uint8_t)((scopesettings.channel1.enable ? 1 : 0) | (scopesettings.channel2.enable ? 2 : 0));
+  d->pretrigger  = (uint16_t)fpgasettings.settriggerpoint;
+  d->samplecount = (uint16_t)scopesettings.samplecount;
+  d->trig_source = scopesettings.triggerchannel;
+  d->trig_mode   = scopesettings.triggermode;
+}
+
+uint32_t pc_hal_display_set(const pc_hw_display *w, uint32_t mask)
+{
+  DISPLAYDATA save;
+  uint16      level0 = scopesettings.triggerverticalposition;
+  uint32      pre0   = fpgasettings.settriggerpoint;
+  uint32_t    e = 0;
+  int         i;
+
+  pc_draw_begin(&save);
+
+  //The CTRL page's Grid and Trace style, the Settings sliders
+  if(mask & PC_DISP_M_GRID)
+    scopesettings.gridenable = w->grid;
+
+  if(mask & PC_DISP_M_TRACE)
+    scopesettings.ACQ_trace = w->trace;
+
+  if(mask & PC_DISP_M_GRID_BRIGHT)
+    scopesettings.gridbrightness = w->grid_bright;
+
+  if(mask & PC_DISP_M_SCREEN_BRIGHT)
+    scope_set_brightness(w->screen_bright, 1);
+
+  //The ACQ menu's Average box (its state part; the box itself is drawn when the menu opens)
+  if(mask & PC_DISP_M_AVERAGE)
+  {
+    scopesettings.average_mode = w->average;
+    scope_acqusition_settings(0);
+  }
+
+  //The trigger menu's Always 50 % and Position, the CTRL page's 50 % TRIG
+  if(mask & PC_DISP_M_ALWAYS50)
+    scopesettings.alwaystrigger50 = w->always50;
+
+  if(mask & PC_DISP_M_TRIG50)
+    scope_do_50_percent_trigger_setup();
+
+  if(mask & PC_DISP_M_TRIG_POSITION)
+    fpgasettings.settriggerpoint = pc_trig_preset(w->trig_position);
+
+  if(mask & (PC_DISP_M_TRIG50 | PC_DISP_M_TRIG_POSITION))
+    scope_trigger_settings(0);
+
+  //The right bar's T / V CURSOR, the Settings screen's Cursors row, the drags' end values
+  if(mask & PC_DISP_M_TCURSOR)
+    scopesettings.timecursorsenable = w->tcursor;
+
+  if(mask & PC_DISP_M_VCURSOR)
+    scopesettings.voltcursorsenable = w->vcursor;
+
+  if(mask & PC_DISP_M_CURSOR_LOCK)
+    scopesettings.lockcursors = w->cursor_lock;
+
+  if(mask & PC_DISP_M_TCURSOR_POS)
+  {
+    scopesettings.timecursor1position = w->t1;
+    scopesettings.timecursor2position = w->t2;
+  }
+
+  if(mask & PC_DISP_M_VCURSOR_POS)
+  {
+    scopesettings.voltcursor1position = w->v1;
+    scopesettings.voltcursor2position = w->v2;
+  }
+
+  //As the toggles and drags do in roll: the trace area is preset so the cursors show
+  if((mask & (PC_DISP_M_TCURSOR | PC_DISP_M_VCURSOR | PC_DISP_M_TCURSOR_POS | PC_DISP_M_VCURSOR_POS)) &&
+     scopesettings.long_mode && !scopesettings.waveviewmode)
+    scope_preset_values();
+
+  //The sideways drag / record slider (short mode: the record's limits)
+  if(mask & PC_DISP_M_HPOS)
+  {
+    scopesettings.triggerhorizontalposition = w->hpos;
+    acq_view_clamp_pos();
+
+    if(scopesettings.triggerhorizontalposition != w->hpos)
+      e |= PC_DISP_E_HPOS_CLAMPED;
+  }
+
+  //The channel menus' REF sub-menus: CLEAR ALL per group, CH -> REFn, the REFn toggles
+  if(mask & PC_DISP_M_REF_CLEAR)
+  {
+    static const uint16 pos[8] = { 225, 265, 305, 345, 25, 65, 105, 145 };
+
+    for(i = 0; i < 8; i++)
+      if(w->ref_clear & (1u << (i / 4)))
+      {
+        memset(pc_ref_ch(i)->tracebuffer, 128, MAX_SAMPLE_BUFFER_SIZE);
+        pc_ref_ch(i)->traceposition = pos[i];
+        *pc_ref_flag(i) = 0;
+      }
+  }
+
+  if(mask & PC_DISP_M_REF_COPY)
+    for(i = 0; i < 8; i++)
+      if(w->ref_copy & (1u << i))
+      {
+        copy_ch_to_ref(pc_ref_ch(i), (i < 4) ? &scopesettings.channel1 : &scopesettings.channel2, pc_ref_buf(i));
+        *pc_ref_flag(i) = 1;
+      }
+
+  if(mask & PC_DISP_M_REF_ENABLE)
+    for(i = 0; i < 8; i++)
+      *pc_ref_flag(i) = (w->ref_on >> i) & 1;
+
+  //The MATH sub-menu
+  if(mask & PC_DISP_M_MATH_MODE)
+    mathmode = w->math_mode;
+
+  if(mask & PC_DISP_M_MATH_SOURCES)
+  {
+    channelA = w->math_a;
+    channelB = w->math_b;
+  }
+
+  //As a fold-out closing: the CTRL page when it shows (Grid, Trace style buttons)
+  if((mask & (PC_DISP_M_GRID | PC_DISP_M_TRACE)) && (scopesettings.rightmenustate == 1) && !scopesettings.waveviewmode)
+    ctrl_page_draw();
+
+  pc_draw_end(&save);
+
+  if(scopesettings.triggerverticalposition != level0)
+    e |= PC_DISP_E_LEVEL_CHANGED;
+
+  if(fpgasettings.settriggerpoint != pre0)
+    e |= PC_DISP_E_PRETRIGGER_CHANGED;
+
+  {
+    uint8_t st, l2;
+
+    pc_hal_ui_average(&st, &l2);
+
+    if(scopesettings.average_mode && !st)
+      e |= PC_DISP_E_AVERAGE_NOT_APPLIED;
+  }
+
+  return e;
+}
+
+void pc_hal_cards_get(pc_hw_cards *c)
+{
+  ui_ms_spec *sp = spectrum_cards();
+
+  memcpy(c->spec_ch[0], sp->rank[0], PC_CARDS_SP_CH);
+  memcpy(c->spec_ch[1], sp->rank[1], PC_CARDS_SP_CH);
+  memcpy(c->spec_view, sp->rank[UI_MS_SP_VIEW], PC_CARDS_SP_VIEW);
+  memcpy(c->bode, bode_view_ms_ranks(), PC_CARDS_BODE);
+  c->source[0] = scopesettings.source1_measures;
+  c->source[1] = scopesettings.source2_measures;
+  c->expanded  = scope_measures_expanded ? 1 : 0;
+}
+
+void pc_hal_cards_set(const pc_hw_cards *c, uint8_t mask)
+{
+  ui_ms_spec *sp = spectrum_cards();
+  int         g;
+
+  for(g = 0; g < 2; g++)
+    if(mask & (PC_CARDS_M_SPEC_CH1 << g))
+    {
+      memcpy(sp->rank[g], c->spec_ch[g], PC_CARDS_SP_CH);
+      ui_ms_normalise(sp->rank[g], PC_CARDS_SP_CH);
+    }
+
+  if(mask & PC_CARDS_M_SPEC_VIEW)
+  {
+    memcpy(sp->rank[UI_MS_SP_VIEW], c->spec_view, PC_CARDS_SP_VIEW);
+    ui_ms_normalise(sp->rank[UI_MS_SP_VIEW], PC_CARDS_SP_VIEW);
+  }
+
+  if(mask & PC_CARDS_M_BODE)
+  {
+    memcpy(bode_view_ms_ranks(), c->bode, PC_CARDS_BODE);
+    ui_ms_normalise(bode_view_ms_ranks(), PC_CARDS_BODE);
+
+    //The MEASURES menu's rule: Frequency response's cards follow at once
+    if(bode_view_active())
+    {
+      DISPLAYDATA save;
+
+      pc_draw_begin(&save);
+      bode_view_cards_refresh();
+      pc_draw_end(&save);
+    }
+  }
+
+  if(mask & PC_CARDS_M_SOURCES)
+  {
+    scopesettings.source1_measures = c->source[0];
+    scopesettings.source2_measures = c->source[1];
+  }
 }
 
 //The right bar differs between the modes (empty slots, the CTRL page's items): redrawn whenever the spectrum view

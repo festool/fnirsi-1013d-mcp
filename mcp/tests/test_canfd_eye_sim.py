@@ -1,4 +1,4 @@
-"""Protocol 1.35 (canfd-p4, caps bit 30 CANFD_EYE): EYE_* 0x0600..0x0604 in the protocol tables, the simulator's model
+"""The CAN FD eye (canfd-p4, caps bit 30 CANFD_EYE, row 79, no minor of its own): EYE_* 0x0600..0x0604 in the protocol tables, the simulator's model
 (the Python reference engine fed by synthetic CAN FD traffic at the live time base and channel scales), the host client
 and the four MCP tools."""
 
@@ -33,8 +33,8 @@ def test_eye_constants():
     C = P.Cmd
     assert [int(c) for c in (C.EYE_GET_CFG, C.EYE_SET_CFG, C.EYE_CTRL, C.EYE_GET_RESULT, C.EYE_READ_MAP)] == \
         list(range(0x0600, 0x0605))
-    assert P.Caps.CANFD_EYE == 1 << 30 and P.EYE_MINOR == 35
-    assert not any(int(c) & (1 << 29) for c in P.Caps)  # bit 29 stays free for ui-control-p2 (1.34)
+    assert P.Caps.CANFD_EYE == 1 << 30 and P.EYE_FIRST_MINOR == 36 <= P.PROTO_MINOR
+    assert (P.Caps.UI_CONTROL, P.Caps.UI_DISPLAY, P.Caps.REBOOT) == (1 << 28, 1 << 29, 1 << 31)
     for c in (C.EYE_GET_CFG, C.EYE_SET_CFG, C.EYE_CTRL, C.EYE_GET_RESULT, C.EYE_READ_MAP):
         assert P.CMD_CAP[c] == P.Caps.CANFD_EYE
     assert [P.REQUEST_SIZES[c] for c in (C.EYE_GET_CFG, C.EYE_SET_CFG, C.EYE_CTRL, C.EYE_GET_RESULT,
@@ -79,7 +79,7 @@ def test_caps_gate(sim_factory):
         assert e.value.status == P.Status.E_UNSUPPORTED
     finally:
         s.close()
-    s = Scope.connect(sim_factory(proto_minor=32).url)  # before 1.33 the model has no eye either
+    s = Scope.connect(sim_factory(proto_minor=35).url)  # builds below 1.36 have no eye
     try:
         assert not s.has_eye
     finally:
@@ -87,7 +87,7 @@ def test_caps_gate(sim_factory):
 
 
 def test_cfg_roundtrip_and_errors(scope):
-    assert scope.has_eye and scope.info.proto_minor == P.PROTO_MINOR  # gated on the bit, not on 1.35
+    assert scope.has_eye and scope.info.proto_minor == P.PROTO_MINOR  # gated on the bit (no minor of its own)
     c = scope.eye_get_cfg()
     assert c.mask == E.M_ALL and c.effects == 0 and c == dataclasses.replace(E.EyeConfig.defaults(), mask=E.M_ALL)
     out = scope.eye_set_cfg(E.EyeConfig(mask=E.M_RATES | E.M_PHASE, nominal_bps=1_000_000, data_bps=5_000_000,

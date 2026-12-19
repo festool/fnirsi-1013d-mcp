@@ -16,7 +16,7 @@
 #define PC_MAGIC0                 0xA5
 #define PC_MAGIC1                 0x13
 #define PC_PROTO_MAJOR            1
-#define PC_PROTO_MINOR            33   //1.1: GET_STATUS pass times (fw 0.1.1); 1.2: GET_LINK_STATS (fw 0.1.4);
+#define PC_PROTO_MINOR            36   //1.1: GET_STATUS pass times (fw 0.1.1); 1.2: GET_LINK_STATS (fw 0.1.4);
                                         //1.3: shared control, SET_ACQ_STATE, GET_CAPTURE_INFO (fw 0.2.0),
                                         //     SD sector commands (fw 0.2.2); 1.4: EXT trigger (FPGA 0x1533, fw 0.2.9);
                                         //1.5: GET_EVENT_LOG (fw 0.2.12); 1.6: FFT_BENCH (fw 0.2.27);
@@ -75,10 +75,16 @@
                                         //1.33 (ui-control-p1): GET_VIEW / SET_VIEW, the view as the touch UI sets it
                                         //      (display mode, roll, X-Y, phosphor, the spectrum's settings), caps bit 28
                                         //      UI_CONTROL; SET_TIMEBASE mode 0 takes the roll time bases 0..8
-                                        //1.35 (canfd-p4, provisional row 78; 1.34 is ui-control-p2's): EYE_* 0x0600..
-                                        //      0x0604, the CAN / CAN FD eye view, caps bit 30 CANFD_EYE. Not counted
-                                        //      here: this branch stays at 33 and hosts gate on the cap bit; the merge
-                                        //      after 1.34 makes it 35 (docs/plans/canfd-eye-design.md section 7)
+                                        //1.34 (ui-control-p2): GET_DISPLAY / SET_DISPLAY (grid, trace style,
+                                        //      brightness, UI Average, 50 % trigger, cursors, record position, REF,
+                                        //      MATH) and GET_CARDS / SET_CARDS (the Spectrum and Frequency response
+                                        //      cards, the Scope's measure sources), caps bit 29 UI_DISPLAY
+                                        //1.35: reserved, unused (no build speaks 1.35)
+                                        //1.36 (reboot-cmd, merged on branch integration): REBOOT, a watchdog reset
+                                        //      through the card's boot chain (caps bit 31 REBOOT)
+                                        //canfd-p4 (merged after 1.36, row 79): EYE_* 0x0600..0x0604, the CAN / CAN FD
+                                        //      eye view, caps bit 30 CANFD_EYE, display_mode 6. No minor of its own (the
+                                        //      minor stays 36): hosts detect the eye by caps bit 30 only
 
 #define PC_HDR_SIZE               16
 #define PC_CRC_SIZE               4
@@ -123,6 +129,10 @@
 #define PC_CMD_SET_MEASURES       0x0107     //1.32: choose and order them, Hide, expanded
 #define PC_CMD_GET_VIEW           0x0108     //1.33: display mode, roll, X-Y, phosphor, spectrum settings (cap UI_CONTROL)
 #define PC_CMD_SET_VIEW           0x0109     //1.33: the same, masked fields, as the touch UI's paths (cap UI_CONTROL)
+#define PC_CMD_GET_DISPLAY        0x010A     //1.34: grid, trace style, brightness, Average, 50 %, cursors, REF, MATH (cap UI_DISPLAY)
+#define PC_CMD_SET_DISPLAY        0x010B     //1.34: the same, masked fields, as the touch UI's paths (cap UI_DISPLAY)
+#define PC_CMD_GET_CARDS          0x010C     //1.34: the Spectrum / Frequency response cards, the Scope's sources
+#define PC_CMD_SET_CARDS          0x010D     //1.34: choose and order them (cap UI_DISPLAY)
 #define PC_CMD_EYE_GET_CFG        0x0600     //1.35: the CAN FD eye's configuration (cap CANFD_EYE; eye_core.h body)
 #define PC_CMD_EYE_SET_CFG        0x0601     //1.35: masked fields (eye_cfg_merge), effects map / counters cleared
 #define PC_CMD_EYE_CTRL           0x0602     //1.35: status / start / pause / reset / exit; answers the result body
@@ -168,6 +178,7 @@
 #define PC_CMD_DEBUG_FPGA         0x0F00
 #define PC_CMD_ENTER_FEL          0x0F01
 #define PC_CMD_FFT_BENCH          0x0F02     //1.6: time the on-scope FFT (fw 0.2.27)
+#define PC_CMD_REBOOT             0x0F03     //1.36: watchdog reset, the card's boot chain starts again (cap REBOOT)
 
 //----------------------------------------------------------------------------------------------------------------------------------
 // Error codes (P-9)
@@ -220,9 +231,10 @@
                                                    //      drafts, cut with 0x153D's patterns, fw-nopat)
 #define PC_CAP_UI_CONTROL             (1u << 28)   //1.33: GET_VIEW / SET_VIEW, SET_TIMEBASE roll indices 0..8 (no FPGA
                                                    //      dependency; bits 25 and 26 keep their draft / planned names)
-                                                   //bit 29 left for ui-control-p2 (1.34)
-#define PC_CAP_CANFD_EYE              (1u << 30)   //1.35 (canfd-p4): EYE_* 0x0600..0x0604, display_mode 6 (no FPGA
-                                                   //      dependency; the branch reports minor 33 with it)
+#define PC_CAP_UI_DISPLAY             (1u << 29)   //1.34: GET/SET_DISPLAY, GET/SET_CARDS (no FPGA dependency)
+#define PC_CAP_CANFD_EYE              (1u << 30)   //canfd-p4 (row 79): EYE_* 0x0600..0x0604, display_mode 6 (no FPGA
+                                                   //      dependency, no minor of its own: detect by this bit)
+#define PC_CAP_REBOOT                 (1u << 31)   //1.36: REBOOT (watchdog reset; no FPGA dependency)
 
 //GET_STATUS bytes 44-45 / GET_DECIM bytes 32-33 (1.17): what the running bitstream has
 #define PC_FEAT_W_EXT_TRIGGER         0x0001       //0x1533+

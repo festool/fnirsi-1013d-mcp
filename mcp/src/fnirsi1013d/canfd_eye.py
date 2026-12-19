@@ -1,6 +1,6 @@
 """CAN / CAN FD eye diagram and mask test: Python reference of the firmware engine, synthetic traffic, PNG rendering.
 
-Protocol 1.35 (phase P4, docs/plans/canfd-eye-design.md). ``EyeEngine`` follows ``firmware/scope/eye_core.c`` integer
+Caps bit 30 CANFD_EYE (phase P4, protocol row 79, no minor of its own; docs/plans/canfd-eye-design.md). ``EyeEngine`` follows ``firmware/scope/eye_core.c`` integer
 step by integer step (edges, run-length phase classes, per-run clock fit, 2-UI fold, mask, counters, statistics), so the
 same captures give the same map, column statistics and counters (mcp/tests/test_canfd_eye.py runs both). The
 simulator answers the EYE_* commands with it; the MCP tools decode the wire bodies (``EyeConfig``, ``EyeResult``) and
@@ -81,7 +81,7 @@ VERDICT_NAMES = ("none", "pass", "fail")
 WARN_NAMES = {W_FEW_SPU: "few_samples_per_ui", W_CLIPPED: "clipped", W_NO_EDGES: "no_edges",
               W_RATE: "rate_mismatch_fixed_clock_used", W_CH_OFF: "channel_off", W_OVERFLOW: "edge_overflow"}
 
-#: CFG mask bits (protocol 1.35, design section 7.1)
+#: CFG mask bits (design section 7.1)
 M_RATES, M_PHASE, M_PROBE, M_CLOCK, M_LEVELS, M_RANGE = 1 << 0, 1 << 1, 1 << 2, 1 << 3, 1 << 4, 1 << 5
 M_SAMPLE_POINT, M_MASK, M_LIMITS, M_PERSIST, M_CRITERION, M_SP_TOL, M_DEFAULTS = (1 << 6, 1 << 7, 1 << 8, 1 << 9,
                                                                                     1 << 10, 1 << 11, 1 << 12)
@@ -284,7 +284,7 @@ MASK_FIELDS: dict[int, tuple[str, ...]] = {
 
 #: EYE_SET_CFG E_BAD_ARG details: 0 / 4 the header, else the CFG body offset of the first bad field (eye_cfg_check)
 CFG_ERRORS: dict[int, str] = {
-    0: "an unknown mask bit (1.35 accepts 0x1FFF)", 4: "effects must be 0 in a request",
+    0: "an unknown mask bit (0x1FFF are accepted)", 4: "effects must be 0 in a request",
     8: "nominal_bps must be 10,000 .. 2,000,000", 12: "data_bps must be 0 or nominal_bps .. 10,000,000",
     16: "phase 'data' needs a data bit rate above the nominal one", 17: "probe must be diff, ch1 or ch2",
     18: "clock must be recovered or fixed", 19: "sync_edge must be both, rising or falling",

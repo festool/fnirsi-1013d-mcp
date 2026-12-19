@@ -197,8 +197,8 @@ test-arm: $(ARM_OUT)/fft_cli $(OUT)/fft_cli
 test: all
 	$(OUT)/test_protocol
 	$(OUT)/test_rx_ring
-	$(OUT)/test_session
-	$(OUT)/test_session_debug
+	$(OUT)/test_session $(VECTORS)
+	$(OUT)/test_session_debug $(VECTORS)
 	$(OUT)/test_spec_fmt
 	$(OUT)/test_adc_cal
 	$(OUT)/test_acal_track

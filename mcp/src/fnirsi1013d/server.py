@@ -646,8 +646,45 @@ def _view_need(tool: str, s: Scope, what: str) -> None:
                         f"firmware speaks 1.{s.info.proto_minor}. {what}")
 
 
+#: protocol 1.34 SET_DISPLAY effects the agent must hear about (scope_display, scope_cursors)
+DISPLAY_EFFECT_CAVEATS = {
+    "LEVEL_CHANGED": "the trigger level moved to the 50 % point (settings_seq steps): re-read the trigger "
+                     "(scope_get_config) before relying on it",
+    "PRETRIGGER_CHANGED": "the pretrigger (trigger position in the record) changed (settings_seq steps): captures "
+                          "from now on use it",
+    "HPOS_CLAMPED": "the record position was limited to the record (the view cannot leave the captured samples)",
+    "AVERAGE_NOT_APPLIED": "UI Average is on but does not run now (trigger mode Single, Sample Peak, or two records do "
+                           "not fit the 40 ms budget): the screen shows single records",
+}
 
-#: protocol 1.35 (scope_canfd_eye_*): what the eye's warnings mean for the person
+
+def _display_caveats(d: P.Display) -> list[str]:
+    return [DISPLAY_EFFECT_CAVEATS[n] for n in P.display_effect_names(d.effects) if n in DISPLAY_EFFECT_CAVEATS]
+
+
+def _display_need(tool: str, s: Scope, what: str) -> None:
+    if not s.has_display:
+        raise ToolError(f"{tool}: needs protocol 1.{P.DISPLAY_MINOR} (caps UI_DISPLAY, the ui-control firmware); "
+                        f"this firmware speaks 1.{s.info.proto_minor}. {what}")
+
+
+def _display_device_error(tool: str, e: DeviceError) -> ToolError | None:
+    why = P.display_error_text(e.status, e.detail)
+    return ToolError(f"{tool}: {why} ({e})") if why else None
+
+
+def _set_display(tool: str, s: Scope, trig50: bool = False, **fields: Any) -> P.Display:
+    try:
+        return s.set_display(trig50=trig50, **fields) if fields or trig50 else s.get_display()
+    except DeviceError as e:
+        err = _display_device_error(tool, e)
+        if err is not None:
+            raise err from e
+        raise
+
+
+
+#: the CAN FD eye (caps bit 30, scope_canfd_eye_*): what the eye's warnings mean for the person
 EYE_WARN_TEXT = {
     "few_samples_per_ui": "fewer than 10 samples per bit: use a faster time base (scope_set_timebase) so the eye has "
                           "detail",
@@ -3009,6 +3046,266 @@ def build_server(cfg: ServerConfig | None = None) -> tuple[FastMCP, Session]:
             return out
         return await run("scope_spectrum_settings", 1 if change else 0, args, go)
 
+    @register(1, title="Grid, trace style, brightness, UI Average, 50 % trigger")
+    async def scope_display(
+        grid: Annotated[bool | None, Field(description="the grid on / off (CTRL page Grid)")] = None,
+        trace_style: Annotated[Literal["linear", "dots", "bars"] | None, Field(
+            description="how the trace is drawn (CTRL page Trace style); greyed in X-Y and with Sample Peak")] = None,
+        grid_brightness: Annotated[int | None, Field(ge=0, le=100, description="grid brightness, %")] = None,
+        screen_brightness: Annotated[int | None, Field(
+            ge=0, le=100, description="backlight, % (0 is dark but allowed, as the slider allows it)")] = None,
+        ui_average: Annotated[bool | None, Field(
+            description="the ACQ menu's Average box: the screen shows the mean of several RUN records (not in roll, "
+                        "not with Sample Peak; not applied in trigger mode Single). The screen only: host captures "
+                        "are never averaged by it")] = None,
+        always_50: Annotated[bool | None, Field(
+            description="the trigger menu's Always 50 %: the scope keeps the level at the signal's middle")] = None,
+        trigger_50: Annotated[bool, Field(
+            description="set the trigger level to the 50 % point once (CTRL page 50 % TRIG); needs RUN, the Scope "
+                        "view, source CH1 / CH2, and in roll a trigger mode other than Auto")] = False,
+        trigger_position: Annotated[Literal["25%", "50%", "75%"] | None, Field(
+            description="the trigger menu's Position presets: the pretrigger at 25 % / 50 % of the record, or the "
+                        "record less 1000 samples ('75%')")] = None,
+    ) -> dict[str, Any]:
+        """The scope screen's look and the trigger helpers the person sets by touch (protocol 1.34, caps UI_DISPLAY):
+        grid, trace style, grid and screen brightness, the UI's Average, Always 50 %, the one-shot 50 % level and the
+        trigger position presets. Without arguments it only reads. Grid, style, brightness and Average change only the
+        screen; trigger_50, trigger_position and always_50 change the trigger (settings_seq steps). Returns `display`
+        (grid, trace_style, brightness, ui_average with whether it runs, trigger always_50 / position_preset /
+        pretrigger, state), `applied`, `effects` (LEVEL_CHANGED, PRETRIGGER_CHANGED, AVERAGE_NOT_APPLIED) and caveats.
+        The person can change all of it at any time (last writer wins). Tell them what you changed and why."""
+        args = {k: v for k, v in dict(grid=grid, trace_style=trace_style, grid_brightness=grid_brightness,
+                                      screen_brightness=screen_brightness, ui_average=ui_average,
+                                      always_50=always_50, trigger_position=trigger_position).items()
+                if v is not None}
+        if trigger_50:
+            args["trigger_50"] = True
+        change = bool(args)
+
+        def go() -> dict[str, Any]:
+            notes = sess.ensure_control()
+            s = sess.get_scope()
+            _display_need("scope_display", s, "Set it at the scope (CTRL page, ACQ menu, trigger menu, Settings)")
+            f: dict[str, Any] = {}
+            if grid is not None:
+                f["grid"] = int(grid)
+            if trace_style is not None:
+                f["trace_style"] = P.TRACE_STYLE_NAMES.index(trace_style)
+            if grid_brightness is not None:
+                f["grid_brightness"] = grid_brightness
+            if screen_brightness is not None:
+                f["screen_brightness"] = screen_brightness
+            if ui_average is not None:
+                f["ui_average"] = int(ui_average)
+            if always_50 is not None:
+                f["always50"] = int(always_50)
+            if trigger_position is not None:
+                f["trig_position"] = P.TRIG_POSITION_NAMES.index(trigger_position)
+            d = _set_display("scope_display", s, trigger_50, **f)
+            desc = d.describe()
+            view = {k: desc[k] for k in ("grid", "trace_style", "grid_brightness_pct", "screen_brightness_pct",
+                                         "ui_average", "trigger", "state", "channels_on")}
+            applied: dict[str, Any] = {}
+            for arg, val in (("grid", desc["grid"]), ("trace_style", desc["trace_style"]),
+                             ("grid_brightness", d.grid_brightness), ("screen_brightness", d.screen_brightness),
+                             ("ui_average", desc["ui_average"]["on"]), ("always_50", desc["trigger"]["always_50"]),
+                             ("trigger_position", desc["trigger"]["position_preset"])):
+                if arg in args:
+                    applied[arg] = val
+            caveats = list(notes) + _display_caveats(d)
+            out: dict[str, Any] = {"ok": True, "display": view, "applied": applied,
+                                   "effects": P.display_effect_names(d.effects), "caveats": caveats}
+            if trigger_50 or trigger_position is not None or always_50 is not None:
+                if trigger_50:
+                    applied["trigger_50"] = True
+                out["trigger"] = _trigger_summary(s)
+            if screen_brightness == 0:
+                caveats.append("screen brightness 0: the backlight is (nearly) off; the person may not see the screen")
+            if change:
+                caveats.append("the scope's screen was changed: tell the person what and why")
+            return out
+        return await run("scope_display", 1 if change else 0, args, go)
+
+    @register(1, title="Cursors and record position")
+    async def scope_cursors(
+        time_cursors: Annotated[bool | None, Field(description="the two vertical time cursors on / off")] = None,
+        volt_cursors: Annotated[bool | None, Field(description="the two horizontal volt cursors on / off")] = None,
+        move_together: Annotated[bool | None, Field(
+            description="the Settings screen's cursor lock: a drag moves both cursors of a pair")] = None,
+        t1: Annotated[int | None, Field(ge=P.DISP_T_MIN, le=P.DISP_T_MAX, description=(
+            "time cursor 1, screen column 3..726 (50 px per division from column 3; t1 < t2)"))] = None,
+        t2: Annotated[int | None, Field(ge=P.DISP_T_MIN, le=P.DISP_T_MAX, description="time cursor 2")] = None,
+        v1: Annotated[int | None, Field(ge=P.DISP_V_MIN, le=P.DISP_V_MAX, description=(
+            "volt cursor 1, screen row 49..449 (50 px per division, row 49 the top; v1 < v2)"))] = None,
+        v2: Annotated[int | None, Field(ge=P.DISP_V_MIN, le=P.DISP_V_MAX, description="volt cursor 2")] = None,
+        record_position: Annotated[int | None, Field(
+            description="the trigger point's screen column (the sideways drag / record slider): which part of the "
+                        "record the screen shows; limited to the record (not in roll or X-Y)")] = None,
+    ) -> dict[str, Any]:
+        """The cursors and the record position, as the person sets them by touch (protocol 1.34, caps UI_DISPLAY): the
+        time and volt cursor switches and positions (screen pixels: the scope shows the readouts), the cursor lock, and
+        where in the record the screen looks (the record slider). Without arguments it only reads. A pair with one
+        value keeps the other cursor where it is. Returns `cursors`, `record_position`, `applied`, `effects`
+        (HPOS_CLAMPED) and caveats. The screen only: captures are unchanged. Tell the person what you changed."""
+        args = {k: v for k, v in dict(time_cursors=time_cursors, volt_cursors=volt_cursors,
+                                      move_together=move_together, t1=t1, t2=t2, v1=v1, v2=v2,
+                                      record_position=record_position).items() if v is not None}
+        change = bool(args)
+
+        def go() -> dict[str, Any]:
+            notes = sess.ensure_control()
+            s = sess.get_scope()
+            _display_need("scope_cursors", s, "Set them at the scope (right bar T / V CURSOR, drags)")
+            f: dict[str, Any] = {}
+            for arg, key in (("time_cursors", "tcursor"), ("volt_cursors", "vcursor"), ("move_together", "cursor_lock")):
+                if args.get(arg) is not None:
+                    f[key] = int(args[arg])
+            for k in ("t1", "t2", "v1", "v2"):
+                if args.get(k) is not None:
+                    f[k] = args[k]
+            if record_position is not None:
+                f["h_position"] = record_position
+            d = _set_display("scope_cursors", s, **f)
+            desc = d.describe()
+            applied = {k: (desc["cursors"][{"time_cursors": "time_on", "volt_cursors": "volt_on",
+                                            "move_together": "move_together"}.get(k, k + "_px")]
+                           if k != "record_position" else d.h_position) for k in args}
+            caveats = list(notes) + _display_caveats(d)
+            if d.state & P.DISP_S_SPECTRUM or d.state & P.DISP_S_BODE:
+                caveats.append("a Spectrum / Frequency response view shows: the Scope view's cursors are not on the "
+                               "screen now")
+            if change:
+                caveats.append("the scope's screen was changed: tell the person what and why")
+            return {"ok": True, "cursors": desc["cursors"], "record_position": d.h_position, "applied": applied,
+                    "effects": P.display_effect_names(d.effects), "caveats": caveats}
+        return await run("scope_cursors", 1 if change else 0, args, go)
+
+    @register(1, title="Reference traces and MATH")
+    async def scope_ref_math(
+        copy_to_ref: Annotated[list[int] | None, Field(
+            description="REF slots 1..8 to fill with the channel's current trace and show (REF1..4 copy CH1, "
+                        "REF5..8 copy CH2; the channel must be on)")] = None,
+        show_refs: Annotated[list[int] | None, Field(
+            description="the REF slots 1..8 shown, all others hidden (the channel menus' REF toggles); [] hides "
+                        "all")] = None,
+        clear_refs: Annotated[Literal["ch1", "ch2", "all"] | None, Field(
+            description="CLEAR ALL in a channel menu's REF page: empty and hide REF1..4 (ch1), REF5..8 (ch2) or "
+                        "both")] = None,
+        math: Annotated[Literal["off", "a+b", "a-b", "a*b", "a/b"] | None, Field(
+            description="the MATH trace")] = None,
+        math_a: Annotated[Literal["ch1", "ch2", "ref1", "ref2"] | None, Field(description="MATH source A")] = None,
+        math_b: Annotated[Literal["ch1", "ch2", "ref1", "ref2"] | None, Field(description="MATH source B")] = None,
+    ) -> dict[str, Any]:
+        """Reference traces and the MATH trace, as in the channel menus' REF and MATH pages (protocol 1.34, caps
+        UI_DISPLAY). Without arguments it only reads. Order within one call: clear, copy, show, then MATH. REF slots are
+        screen memories (not saved to the SD card by this tool); copying takes what the screen holds now. Returns
+        `ref_on`, `math`, `applied` and caveats. Tell the person what you changed and why."""
+        args = {k: v for k, v in dict(copy_to_ref=copy_to_ref, show_refs=show_refs, clear_refs=clear_refs, math=math,
+                                      math_a=math_a, math_b=math_b).items() if v is not None}
+        change = bool(args)
+
+        def bits(slots: list[int], what: str) -> int:
+            m = 0
+            for n in slots:
+                if not 1 <= int(n) <= 8:
+                    raise ValueError(f"{what}: REF slots are 1..8, not {n}")
+                m |= 1 << (int(n) - 1)
+            return m
+
+        def go() -> dict[str, Any]:
+            notes = sess.ensure_control()
+            s = sess.get_scope()
+            _display_need("scope_ref_math", s, "Use the channel menus' REF and MATH pages at the scope")
+            f: dict[str, Any] = {}
+            if clear_refs is not None:
+                f["ref_clear"] = {"ch1": 1, "ch2": 2, "all": 3}[clear_refs]
+            if copy_to_ref is not None:
+                f["ref_copy"] = bits(copy_to_ref, "copy_to_ref")
+            if show_refs is not None:
+                f["ref_on"] = bits(show_refs, "show_refs")
+            if math is not None:
+                f["math_mode"] = P.MATH_MODE_NAMES.index(math)
+            if math_a is not None:
+                f["math_a"] = P.MATH_SOURCE_NAMES.index(math_a)
+            if math_b is not None:
+                f["math_b"] = P.MATH_SOURCE_NAMES.index(math_b)
+            d = _set_display("scope_ref_math", s, **f)
+            desc = d.describe()
+            applied: dict[str, Any] = {}
+            if "clear_refs" in args:
+                applied["clear_refs"] = clear_refs
+            if "copy_to_ref" in args or "show_refs" in args:
+                applied["ref_on"] = desc["ref_on"]
+            for k, key in (("math", "mode"), ("math_a", "a"), ("math_b", "b")):
+                if k in args:
+                    applied[k] = desc["math"][key]
+            caveats = list(notes)
+            if copy_to_ref is not None and copy_to_ref and d.state & P.DISP_S_RUN == 0:
+                caveats.append("the scope is stopped: the REF copy holds the last trace on the screen")
+            if change:
+                caveats.append("the scope's screen was changed: tell the person what and why")
+            return {"ok": True, "ref_on": desc["ref_on"], "math": desc["math"], "channels_on": desc["channels_on"],
+                    "applied": applied, "caveats": caveats}
+        return await run("scope_ref_math", 1 if change else 0, args, go)
+
+    @register(1, title="Spectrum and Frequency response measurement cards")
+    async def scope_cards(
+        spectrum_ch1: Annotated[list[str] | None, Field(
+            description="the Spectrum view's CH1 cards in order: Peak, Level, THD, Noise; [] for none")] = None,
+        spectrum_ch2: Annotated[list[str] | None, Field(description="the Spectrum view's CH2 cards, likewise")] = None,
+        spectrum_view: Annotated[list[str] | None, Field(
+            description="the Spectrum view's own cards: RBW, Span, Center, Time, Capture")] = None,
+        frequency_response: Annotated[list[str] | None, Field(
+            description="the Frequency response (Bode) view's cards: Level, -3dB, BW, Peak, Q, Ph45, Ph90, Ph180, "
+                        "Sweep, Thru")] = None,
+        ch1_source: Annotated[Literal["CH1", "REF1", "REF2", "REF3", "REF4"] | None, Field(
+            description="what the Scope view's CH1 measurement cards measure")] = None,
+        ch2_source: Annotated[Literal["CH2", "REF5", "REF6", "REF7", "REF8"] | None, Field(
+            description="what the Scope view's CH2 measurement cards measure")] = None,
+    ) -> dict[str, Any]:
+        """The measurement cards of the Spectrum and Frequency response views and the Scope cards' sources (protocol
+        1.34, caps UI_DISPLAY; the Scope view's card choice is scope_measures'). Without arguments it only reads. The
+        first cards are the ones that stay visible, so order by importance. Only the screen changes. Returns the
+        lists in order, the sources, `applied` and caveats. Tell the person what you changed and why."""
+        args = {k: v for k, v in dict(spectrum_ch1=spectrum_ch1, spectrum_ch2=spectrum_ch2,
+                                      spectrum_view=spectrum_view, frequency_response=frequency_response,
+                                      ch1_source=ch1_source, ch2_source=ch2_source).items() if v is not None}
+        change = bool(args)
+
+        def go() -> dict[str, Any]:
+            notes = sess.ensure_control()
+            s = sess.get_scope()
+            _display_need("scope_cards", s, "Use the MEASURES menu in the Spectrum / Frequency response view")
+            try:
+                kw: dict[str, Any] = {}
+                for arg, key, table in (("spectrum_ch1", "spec_ch1", P.SPEC_CH_CARD_NAMES),
+                                        ("spectrum_ch2", "spec_ch2", P.SPEC_CH_CARD_NAMES),
+                                        ("spectrum_view", "spec_view", P.SPEC_VIEW_CARD_NAMES),
+                                        ("frequency_response", "bode", P.BODE_CARD_NAMES)):
+                    if args.get(arg) is not None:
+                        kw[key] = P.card_ranks(args[arg], table)
+                if ch1_source is not None or ch2_source is not None:
+                    cur = s.get_cards()
+                    a = cur.source1 if ch1_source is None else (0 if ch1_source == "CH1" else int(ch1_source[3:]))
+                    b = cur.source2 if ch2_source is None else (0 if ch2_source == "CH2" else int(ch2_source[3:]) - 4)
+                    kw["sources"] = (a, b)
+                c = s.set_cards(**kw) if kw else s.get_cards()
+            except DeviceError as e:
+                raise ToolError(f"scope_cards: {e}") from e
+            desc = c.describe()
+            applied: dict[str, Any] = {}
+            for arg, val in (("spectrum_ch1", desc["spectrum"]["ch1"]), ("spectrum_ch2", desc["spectrum"]["ch2"]),
+                             ("spectrum_view", desc["spectrum"]["view"]),
+                             ("frequency_response", desc["frequency_response"]),
+                             ("ch1_source", desc["scope_sources"]["ch1"]), ("ch2_source", desc["scope_sources"]["ch2"])):
+                if arg in args:
+                    applied[arg] = val
+            caveats = list(notes)
+            if change:
+                caveats.append("the measurement cards on the scope's screen were changed: tell the person which and why")
+            return {"ok": True, **desc, "applied": applied, "caveats": caveats}
+        return await run("scope_cards", 1 if change else 0, args, go)
+
     @register(1, title="Wait for an event")
     async def scope_wait_for_event(
         ctx: Context,
@@ -3195,13 +3492,13 @@ def build_server(cfg: ServerConfig | None = None) -> tuple[FastMCP, Session]:
         sess.audit(tool, 1, args, "ok", {"file": out["file"], "waited_s": out["waited_s"]})
         return out
 
-    # ---- protocol 1.35 (caps CANFD_EYE): the CAN / CAN FD eye diagram and mask test ------------------------------
+    # ---- caps bit 30 CANFD_EYE (canfd-p4, row 79): the CAN / CAN FD eye diagram and mask test -------------------
 
     def _eye_scope(tool: str) -> Scope:
         s = sess.get_scope()
         if not s.has_eye:
-            raise ToolError(f"{tool}: this firmware does not report caps CANFD_EYE (protocol 1.{P.EYE_MINOR}, the "
-                            f"canfd-p4 build); it speaks 1.{s.info.proto_minor}. No eye diagram on this scope")
+            raise ToolError(f"{tool}: this firmware does not report caps bit 30 CANFD_EYE (the CAN FD eye, built from "
+                            f"protocol 1.36 on); it speaks 1.{s.info.proto_minor}. No eye diagram on this scope")
         return s
 
     def _eye_device_error(tool: str, e: DeviceError) -> ToolError | None:
@@ -3268,7 +3565,7 @@ def build_server(cfg: ServerConfig | None = None) -> tuple[FastMCP, Session]:
             description="share of samples in the band a column may have and still count as usable for the "
                         "sample-point window, ppm (0 .. 50,000)", ge=0, le=50_000)] = None,
     ) -> dict[str, Any]:
-        """The CAN / CAN FD eye diagram's settings on the scope (protocol 1.35, caps CANFD_EYE): bit rates, the phase
+        """The CAN / CAN FD eye diagram's settings on the scope (caps bit 30 CANFD_EYE): bit rates, the phase
         folded, probe mode, clock, threshold / hysteresis / band, vertical range, sample point, the keep-out mask and
         its margin, limit lines, persistence, the pass / fail criterion and the test length. Without arguments it only
         reads. Changing the rates, phase, probe, clock, levels or range clears the map and the counters; the sample
@@ -3399,7 +3696,7 @@ def build_server(cfg: ServerConfig | None = None) -> tuple[FastMCP, Session]:
                         "pause; pause: keep the picture, fold nothing; reset: clear map, counters and statistics; "
                         "exit: back to the Scope view (the data stays readable); status: read only")],
     ) -> dict[str, Any]:
-        """Run the CAN / CAN FD eye diagram on the scope (protocol 1.35, caps CANFD_EYE). The eye accumulates in real
+        """Run the CAN / CAN FD eye diagram on the scope (caps bit 30 CANFD_EYE). The eye accumulates in real
         time while the scope runs (RUN): every capture is folded into the density map and tested against the mask;
         the screen shows the map, the mask and the live counters (waveforms tested / failed, bits, hits, PASS / FAIL).
         Returns the result as scope_canfd_eye_result. Set the scope up first: CH1 on CANH and CH2 on CANL (diff) at
@@ -3433,7 +3730,7 @@ def build_server(cfg: ServerConfig | None = None) -> tuple[FastMCP, Session]:
         columns: Annotated[bool, Field(description="also return the per-column statistics across the UI (182 "
                                                    "columns: lowest high / highest low sample, band share)")] = False,
     ) -> dict[str, Any]:
-        """The eye's numbers (protocol 1.35, caps CANFD_EYE): state, PASS / FAIL, waveforms tested / failed, bits
+        """The eye's numbers (caps bit 30 CANFD_EYE): state, PASS / FAIL, waveforms tested / failed, bits
         tested / failed, mask and limit hits, eye height and width, TIE RMS / peak-to-peak, bit-rate deviation of the
         recovered clock, the usable sample-point window and a recommended sample point, samples per UI and warnings.
         Counters are cumulative since the last reset. Read-only."""
@@ -3455,7 +3752,7 @@ def build_server(cfg: ServerConfig | None = None) -> tuple[FastMCP, Session]:
 
     @register(0, title="CAN FD eye: image", read_only=True)
     async def scope_canfd_eye_image() -> CallToolResult:
-        """The eye's density map as a PNG (protocol 1.35, caps CANFD_EYE): time in UI (two bits, the sample point
+        """The eye's density map as a PNG (caps bit 30 CANFD_EYE): time in UI (two bits, the sample point
         marked), voltage in mV, the mask outline, threshold and band, the usable sample-point window, plus the numbers
         of scope_canfd_eye_result as text. About 146 KB over USB in 3 requests. Read-only."""
         tool = "scope_canfd_eye_image"
@@ -5603,6 +5900,91 @@ def build_server(cfg: ServerConfig | None = None) -> tuple[FastMCP, Session]:
             out["applied"] = {"points": len(res.points), "f_first": plans[0].f_actual, "f_last": plans[-1].f_actual}
             return out
         return await run("scope_bode_sweep", 3, args, go)
+
+    @register(3, title="Restart the scope", destructive=True)
+    async def scope_reboot(
+        save_settings: Annotated[bool, Field(description="save the scope's settings to the card first, as at "
+                                             "power-off (default true)")] = True,
+        delay_ms: Annotated[int, Field(ge=0, le=5000, description="ms between the answer and the restart")] = 0,
+        wait: Annotated[bool, Field(description="wait for the scope to come back and report its firmware")] = True,
+        timeout_s: Annotated[float, Field(gt=0, le=120, description="how long to wait for it")] = 30.0,
+        set_boot_mode: Annotated[Literal["open_firmware", "menu_then_open_firmware"] | None, Field(
+            description="PERSISTENT, opt-in: change the card's boot-mode byte (sector 710 byte 31) before the "
+            "restart: open_firmware = 0 (no boot menu at any later power-on either), menu_then_open_firmware = 4 "
+            "(the boot menu with the open firmware preselected; it starts it by itself after a few seconds). "
+            "Needs its own boot_mode_token. Leave unset to keep the card as it is")] = None,
+        confirm_token: Annotated[str | None, Field(description="token from the confirmation response")] = None,
+        boot_mode_token: Annotated[str | None, Field(description="token from the boot-mode confirmation "
+                                                     "(only with set_boot_mode)")] = None,
+    ) -> dict[str, Any]:
+        """Restart the scope (REBOOT, protocol 1.36): a watchdog reset, after which the card's boot chain starts again,
+        so the image on the card at sector 750 runs (e.g. after writing a new one with fnirsi1013d-sd /
+        fnirsi1013d-flash --persist-only). The card's boot-mode byte decides: 0 starts the open firmware at once; 4
+        (the usual card) shows the boot menu with the open firmware preselected, which starts it by itself when its
+        countdown ends (a few seconds; nobody needs to touch the scope); 1 / 2 / 3 (or 5..7) lead to the stock
+        firmware, FEL or the updater, and the USB port does not come back. The call reads that byte first and says
+        where the restart leads. It refuses when sector 750 holds no valid image. The USB port drops; with
+        wait=true the tool waits for the scope and reports the new firmware version and build. Needs a confirmation
+        token; changing the boot-mode byte (set_boot_mode) is a separate, persistent step with its own token."""
+        from . import reboot as RB
+        args = {"save_settings": save_settings, "delay_ms": delay_ms, "wait": wait, "timeout_s": timeout_s,
+                "set_boot_mode": set_boot_mode}
+
+        def go() -> dict[str, Any]:
+            s = sess.get_scope()
+            if not s.has_reboot:
+                raise ToolError(f"scope_reboot: firmware {s.info.fw_version_str} (protocol 1.{s.info.proto_minor}) "
+                                "has no REBOOT (protocol 1.36, caps REBOOT)")
+            mode = RB.read_boot_mode(s)
+            new_mode = {"open_firmware": 0, "menu_then_open_firmware": 4}.get(set_boot_mode or "")
+            path = P.boot_path(new_mode if new_mode is not None else mode)
+            problem = RB.image_problem(s) if path.reaches_open_firmware else None
+            if problem:
+                raise ToolError(f"scope_reboot: {problem}; not restarting (write a valid image first)")
+            need_boot = new_mode is not None and new_mode != mode
+            summary = (f"restart the scope (fw {s.info.fw_version_str} now); next boot: {path.text}; settings "
+                       f"{'saved first' if save_settings else 'not saved'}; the USB port drops")
+            boot_summary = (f"PERSISTENT card change: boot-mode byte (SD sector 710 byte 31) {mode} -> {new_mode} "
+                            f"({P.boot_path(new_mode).text}); this applies to every later power-on too. Sector 710 "
+                            "is backed up first") if need_boot else ""
+
+            def valid(tool: str, tok: str | None) -> bool:
+                e = sess.tokens.get(tok) if tok else None
+                return bool(e) and e[0] == sess._args_hash(tool, args) and e[1] >= time.monotonic()
+
+            if not valid("scope_reboot", confirm_token) or (need_boot
+                                                             and not valid("scope_reboot:boot_mode", boot_mode_token)):
+                req = sess.confirm("scope_reboot", args, None, summary)
+                assert req is not None
+                if need_boot:
+                    breq = sess.confirm("scope_reboot:boot_mode", args, None, boot_summary)
+                    assert breq is not None
+                    req.update({"boot_mode_token": breq["token"], "boot_mode_summary": boot_summary,
+                                "how_to_confirm": f"Repeat the same scope_reboot call with confirm_token="
+                                f"'{req['token']}' and boot_mode_token='{breq['token']}' and identical arguments."})
+                if confirm_token or boot_mode_token:
+                    req["reason"] = "a token is expired, unknown or for different arguments"
+                return req
+            sess.confirm("scope_reboot", args, confirm_token, summary)
+            if need_boot:
+                sess.confirm("scope_reboot:boot_mode", args, boot_mode_token, boot_summary)
+            notes = []
+            if new_mode is not None and new_mode != mode:
+                RB.set_boot_mode(s, new_mode, Path(cfg.data_dir) / "backups", say=notes.append)
+            res = RB.reboot_and_wait(s, cfg.port, save=save_settings, delay_ms=delay_ms, wait=wait,
+                                     timeout_s=timeout_s, say=notes.append, force=True,
+                                     connect=lambda url: Scope.connect(url, max_response=cfg.max_response))
+            sess.drop_connection()
+            out = {"ok": True, **res.as_dict(), "log": notes}
+            cav = list(res.notes)
+            if wait and res.boot.reaches_open_firmware and not res.changed:
+                cav.append("the scope came back with the same firmware version and build as before")
+            if not res.boot.reaches_open_firmware:
+                cav.append("the USB port will not come back: the card's boot chain leads away from the open firmware")
+            out["caveats"] = cav
+            out["applied"] = {"rebooted": True, "boot_mode": res.boot.mode}
+            return out
+        return await run("scope_reboot", 3, args, go)
 
     # ---- tier 4: raw ---------------------------------------------------------------------------------------
 

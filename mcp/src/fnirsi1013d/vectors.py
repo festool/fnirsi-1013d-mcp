@@ -148,6 +148,8 @@ def build_host_vectors() -> list[dict[str, Any]]:
     v += build_host_vectors_1_31()
     v += build_host_vectors_1_32()
     v += build_host_vectors_1_33()
+    v += build_host_vectors_1_34()
+    v += build_host_vectors_1_36()
     return v
 
 
@@ -162,6 +164,38 @@ def build_host_vectors_1_30() -> list[dict[str, Any]]:
                                                        bytes([P.CAPINFO_REQ_KEPT, 0, 0, 0])).encode(),
                   "1.30 GET_CAPTURE_INFO of the host's kept single: request byte 0 = 1 (KEPT), 1..3 zero"))
     return v
+
+
+def build_host_vectors_1_34() -> list[dict[str, Any]]:
+    """Protocol 1.34 (row 77): GET/SET_DISPLAY and GET/SET_CARDS (caps UI_DISPLAY). The firmware's host tests read these
+    (firmware/scope/host_tests/test_session.c test_display_vectors) and compare the boot bodies byte for byte."""
+    R = P.FLAG_RESPONSE
+    want = P.Display.unpack(bytes(P.Display.size()))
+    want.mask, want.grid = int(P.DisplayMask.GRID), 0
+    boot = P.Display(mask=P.DISPLAY_M_ALL, state=P.DISP_S_RUN | P.DISP_S_TRACE_OK | P.DISP_S_AVG_OK, ch_enabled=3)
+    err = P.error_payload(P.DISP_ST_TRIG50, "50 % not available (STOP, Spectrum, EXT, roll Auto)")
+    cards = P.Cards(mask=P.CARDS_M_ALL)
+    return [_vec("host_req_get_display", _f(P.Cmd.GET_DISPLAY, 79).encode(),
+                 "1.34 GET_DISPLAY 0x010A: no payload; grid, trace style, brightness, UI Average, 50 % trigger, "
+                 "cursors, record position, REF / MATH"),
+            _vec("host_req_set_display_grid", _f(P.Cmd.SET_DISPLAY, 80, want.pack()).encode(),
+                 "1.34 SET_DISPLAY 0x010B: 64 bytes, mask 0x00000001 (GRID), effects 0, grid 0 (off); every other "
+                 "field 0 and ignored"),
+            _vec("host_resp_display_1_34", _f(P.Cmd.GET_DISPLAY, 79, boot.pack(), flags=R).encode(),
+                 "1.34 the DISPLAY body after boot: mask 0x0007FFFF, effects 0, grid on, linear, grid 25 %, screen "
+                 "20 %, UI Average off, Always 50 % off, position preset 50 %, cursors off and locked at t 183 / 547, "
+                 "v 167 / 328, record position 0, no REF, MATH off with A CH1 B CH2, state RUN | TRACE_OK | AVG_OK, "
+                 "both channels on, pretrigger 1500 of 3000, source CH1, mode auto"),
+            _vec("host_resp_set_display_e_state_trig50", _f(P.Cmd.SET_DISPLAY, 81, err, status=P.Status.E_STATE,
+                                                            flags=R).encode(),
+                 "1.34 SET_DISPLAY refused: E_STATE detail 4, the 50 % level asked while stopped (also a Spectrum "
+                 "view, source EXT, or roll with Auto)"),
+            _vec("host_req_get_cards", _f(P.Cmd.GET_CARDS, 82).encode(),
+                 "1.34 GET_CARDS 0x010C: no payload; the Spectrum / Frequency response cards, the Scope's sources"),
+            _vec("host_resp_cards_1_34", _f(P.Cmd.GET_CARDS, 82, cards.pack(), flags=R).encode(),
+                 "1.34 the CARDS body after boot: mask 0x1F, lengths 4 / 5 / 10, spectrum CH1 Peak Level THD, CH2 Peak "
+                 "Level, view RBW Time Capture, Frequency response -3dB Peak Q Level, sources CH1 / CH2, not "
+                 "expanded")]
 
 
 def build_host_vectors_1_33() -> list[dict[str, Any]]:
@@ -186,6 +220,20 @@ def build_host_vectors_1_33() -> list[dict[str, Any]]:
                                                        flags=R).encode(),
                  "1.33 SET_VIEW refused: E_STATE detail 1, the Frequency response view is open and the request has "
                  "no MODE")]
+
+
+def build_host_vectors_1_36() -> list[dict[str, Any]]:
+    """Protocol 1.36 (row 78; 1.35 is reserved for canfd-p4): REBOOT 0x0F03 (caps REBOOT)."""
+    R = P.FLAG_RESPONSE
+    err = P.error_payload(P.REBOOT_D_MAGIC, "magic")
+    return [_vec("host_req_reboot_save", _f(P.Cmd.REBOOT, 83, P.RebootReq(delay_ms=250).pack()).encode(),
+                 "1.36 REBOOT 0x0F03: magic 0x544F4F42 ('BOOT'), flags 1 (SAVE), reserved 0, delay_ms 250"),
+            _vec("host_resp_reboot_menu", _f(P.Cmd.REBOOT, 83, P.RebootResp(4, 3, 250).pack(), flags=R).encode(),
+                 "1.36 REBOOT answered before the reset: boot-mode byte 4 (the boot menu, the open firmware "
+                 "preselected), flags 3 (settings will be saved, sector 710 read), delay 250, reserved 0"),
+            _vec("host_resp_reboot_e_bad_arg_magic", _f(P.Cmd.REBOOT, 84, err, status=P.Status.E_BAD_ARG,
+                                                        flags=R).encode(),
+                 "1.36 REBOOT refused: E_BAD_ARG detail 0, the magic is not 'BOOT' (ENTER_FEL's is refused too)")]
 
 
 def build_host_vectors_1_32() -> list[dict[str, Any]]:

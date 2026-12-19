@@ -692,17 +692,101 @@ class Scope:
             self.invalidate()  # the Frequency response view gave its settings back
         return out
 
-    # ---- protocol 1.35 (caps CANFD_EYE): the CAN / CAN FD eye diagram and mask test --------------------------------
+    #: SET_DISPLAY keyword -> mask bit (``set_display``); t1/t2 and v1/v2 go in pairs
+    _DISPLAY_FIELDS: dict[str, P.DisplayMask] = {
+        "grid": P.DisplayMask.GRID, "trace_style": P.DisplayMask.TRACE,
+        "grid_brightness": P.DisplayMask.GRID_BRIGHT, "screen_brightness": P.DisplayMask.SCREEN_BRIGHT,
+        "ui_average": P.DisplayMask.AVERAGE, "always50": P.DisplayMask.ALWAYS50,
+        "trig_position": P.DisplayMask.TRIG_POSITION, "tcursor": P.DisplayMask.TCURSOR,
+        "vcursor": P.DisplayMask.VCURSOR, "cursor_lock": P.DisplayMask.CURSOR_LOCK,
+        "t1": P.DisplayMask.TCURSOR_POS, "t2": P.DisplayMask.TCURSOR_POS,
+        "v1": P.DisplayMask.VCURSOR_POS, "v2": P.DisplayMask.VCURSOR_POS, "h_position": P.DisplayMask.HPOS,
+        "ref_clear": P.DisplayMask.REF_CLEAR, "ref_copy": P.DisplayMask.REF_COPY, "ref_on": P.DisplayMask.REF_ENABLE,
+        "math_mode": P.DisplayMask.MATH_MODE, "math_a": P.DisplayMask.MATH_SOURCES,
+        "math_b": P.DisplayMask.MATH_SOURCES,
+    }
+
+    @property
+    def has_display(self) -> bool:
+        """Protocol 1.34 (caps UI_DISPLAY): GET/SET_DISPLAY and GET/SET_CARDS."""
+        return self.shared and self.info.proto_minor >= P.DISPLAY_MINOR and bool(self.info.caps & P.Caps.UI_DISPLAY)
+
+    def _need_display(self, what: str) -> None:
+        if not self.has_display:
+            raise ScopeError(f"{what} needs protocol 1.{P.DISPLAY_MINOR} with caps UI_DISPLAY (this firmware speaks "
+                             f"1.{self.info.proto_minor})")
+
+    def get_display(self) -> P.Display:
+        """GET_DISPLAY (protocol 1.34): grid, trace style, brightness, UI Average, the trigger's 50 % settings, cursors,
+        record position, REF and MATH (``P.Display``; ``describe()`` names them)."""
+        self._need_display("GET_DISPLAY")
+        return P.Display.unpack(self._req(P.Cmd.GET_DISPLAY))
+
+    def set_display(self, *, trig50: bool = False, **fields: int | None) -> P.Display:
+        """SET_DISPLAY (protocol 1.34): the given ``P.Display`` fields, each under its mask bit (pairs t1 / t2, v1 / v2 and
+        math_a / math_b share one: missing halves are taken from the scope's current values), and the 50 % action
+        ``trig50``. No field = a read. DeviceError E_BAD_ARG / E_STATE: ``P.display_error_text``; nothing changed then."""
+        self._need_display("SET_DISPLAY")
+        mask = 0
+        given: dict[str, int] = {}
+        for k, val in fields.items():
+            if k not in self._DISPLAY_FIELDS:
+                raise ValueError(f"set_display: unknown field {k!r}")
+            if val is None:
+                continue
+            given[k] = int(val)
+            mask |= self._DISPLAY_FIELDS[k]
+        if trig50:
+            mask |= P.DisplayMask.TRIG50
+        pairs = (("t1", "t2"), ("v1", "v2"), ("math_a", "math_b"))
+        cur = None
+        for a, b in pairs:
+            if (a in given) != (b in given):
+                if cur is None:
+                    cur = P.Display.unpack(self._req(P.Cmd.GET_DISPLAY))
+                given.setdefault(a, getattr(cur, a))
+                given.setdefault(b, getattr(cur, b))
+        d = P.Display(mask=mask, **given)
+        out = P.Display.unpack(self._req(P.Cmd.SET_DISPLAY, d.pack()))
+        if mask & (P.DisplayMask.TRIG50 | P.DisplayMask.TRIG_POSITION | P.DisplayMask.ALWAYS50):
+            self.invalidate()  # the trigger's level / pretrigger moved
+        return out
+
+    def get_cards(self) -> P.Cards:
+        """GET_CARDS (protocol 1.34): the Spectrum and Frequency response card lists, the Scope's measure sources."""
+        self._need_display("GET_CARDS")
+        return P.Cards.unpack(self._req(P.Cmd.GET_CARDS))
+
+    def set_cards(self, *, spec_ch1: list[int] | None = None, spec_ch2: list[int] | None = None,
+                  spec_view: list[int] | None = None, bode: list[int] | None = None,
+                  sources: tuple[int, int] | None = None) -> P.Cards:
+        """SET_CARDS (protocol 1.34): the given rank lists (renumbered by the firmware) and the sources."""
+        self._need_display("SET_CARDS")
+        c = self.get_cards()
+        mask = 0
+        for name, val, bit in (("spec_ch1", spec_ch1, P.CARDS_M_SPEC_CH1), ("spec_ch2", spec_ch2, P.CARDS_M_SPEC_CH2),
+                               ("spec_view", spec_view, P.CARDS_M_SPEC_VIEW), ("bode", bode, P.CARDS_M_BODE)):
+            if val is not None:
+                setattr(c, name, list(val))
+                mask |= bit
+        if sources is not None:
+            c.source1, c.source2 = int(sources[0]), int(sources[1])
+            mask |= P.CARDS_M_SOURCES
+        c.mask, c.expanded = mask, 0
+        return P.Cards.unpack(self._req(P.Cmd.SET_CARDS, c.pack()))
+
+    # ---- caps bit 30 CANFD_EYE (canfd-p4, row 79): the CAN / CAN FD eye diagram and mask test ---------------------
 
     @property
     def has_eye(self) -> bool:
-        """Caps bit 30 CANFD_EYE (EYE_* 0x0600..0x0604). Gated on the bit alone: the canfd-p4 firmware answers 1.33."""
+        """Caps bit 30 CANFD_EYE (EYE_* 0x0600..0x0604). Gated on the bit alone: the eye has no protocol minor of its
+        own (1.35 is reserved and unused; builds with it speak 1.36 or later)."""
         return self.shared and bool(self.info.caps & P.Caps.CANFD_EYE)
 
     def _need_eye(self, what: str) -> None:
         if not self.has_eye:
-            raise ScopeError(f"{what} needs caps CANFD_EYE (protocol 1.{P.EYE_MINOR}, the canfd-p4 firmware); this "
-                             f"firmware speaks 1.{self.info.proto_minor} without it")
+            raise ScopeError(f"{what} needs caps bit 30 CANFD_EYE (the CAN FD eye firmware); this firmware speaks "
+                             f"1.{self.info.proto_minor} without it")
 
     def eye_get_cfg(self) -> EYE.EyeConfig:
         """EYE_GET_CFG: the eye's configuration (``canfd_eye.EyeConfig``; mask = the accepted mask bits)."""
@@ -1521,6 +1605,25 @@ class Scope:
 
     def enter_fel(self) -> None:
         self._req(P.Cmd.ENTER_FEL, P.U32Req(P.ENTER_FEL_MAGIC).pack())
+
+    @property
+    def has_reboot(self) -> bool:
+        """REBOOT (protocol 1.36, cap REBOOT)."""
+        return self.info.proto_minor >= P.REBOOT_MINOR and bool(self.info.caps & P.Caps.REBOOT)
+
+    def reboot(self, save: bool = True, delay_ms: int = 0) -> P.RebootResp:
+        """REBOOT: the scope answers, then resets itself with the watchdog; the card's boot chain decides what starts
+        (``P.boot_path(resp.boot_mode_known)``). ``save``: the power-off settings save first. The link goes away: close
+        this Scope and reconnect (``fnirsi1013d.reboot.wait_for_scope``). Resends keep the seq, so the firmware's
+        duplicate cache answers them without a second reset; no link recovery (#RESET) in between."""
+        if not self.has_reboot:
+            raise DeviceError(P.Cmd.REBOOT, P.Status.E_UNSUPPORTED, 0, "REBOOT needs protocol 1.36 with caps REBOOT")
+        if not 0 <= delay_ms <= P.REBOOT_DELAY_MAX_MS:
+            raise ValueError(f"delay_ms {delay_ms} outside 0..{P.REBOOT_DELAY_MAX_MS}")
+        req = P.RebootReq(flags=P.REBOOT_F_SAVE if save else 0, delay_ms=delay_ms).pack()
+        with self.lock, self.t._lock:
+            # resends with the same seq only (Transport.request would add a link recovery and a new-seq try)
+            return P.RebootResp.unpack(self.t._request(P.Cmd.REBOOT, req, None, retries=2).payload)
 
     def acquire_avg_device(self, n: int, channels: Iterable[int | str], start: int, count: int,
                            per_capture_timeout_ms: int = 1000, require_trigger: bool = True,

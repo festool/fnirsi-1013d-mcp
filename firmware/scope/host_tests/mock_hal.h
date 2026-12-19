@@ -107,6 +107,16 @@ typedef struct
   pc_hw_view view;
   uint32_t view_sets;
   uint32_t view_mask;
+  //1.34 (UI_DISPLAY): the display settings (state, ch_on, trig_source / trig_mode, pretrigger, avg_state are derived
+  //from the rest of the mock), the cards; display_sets / cards_sets count the HAL calls, display_mask the last mask,
+  //ref_copies the REF slots copied, trig50s the 50 % actions run
+  pc_hw_display disp;
+  uint32_t display_sets;
+  uint32_t display_mask;
+  uint32_t ref_copies;
+  uint32_t trig50s;
+  pc_hw_cards cards;
+  uint32_t cards_sets;
   int      autoset_rc;            //what it answers (PC_AUTOSET_*; 0 = it ran: the UI at 50 ns/div, 200 MSa/s)
   int      last_run_set;
   int      indicator;             //last pc_hal_indicator state
@@ -162,6 +172,10 @@ typedef struct
   pc_hw_life life;
   uint32_t   life_clears;
   uint32_t   restart_tests;         //pc_hal_restart_test calls
+  uint32_t   reboots;               //1.36 pc_hal_reboot calls
+  uint32_t   reboot_save;           //  its save argument (last call)
+  uint32_t   reboot_delay;          //  its delay_ms (last call)
+  int        reboot_no_save;        //  1: pc_hal_reboot_save_ok answers 0 (a viewer open)
   int        prov_state;
   uint8_t    prov_raw[ACAL_PROV_BYTES];
   char      *report;                //last report text written (NUL-terminated)

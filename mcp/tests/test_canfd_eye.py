@@ -1,4 +1,4 @@
-"""CAN FD eye (protocol 1.35, phase P4): the Python reference against the firmware engine (eye_core.c via eye_cli),
+"""CAN FD eye (caps bit 30, phase P4): the Python reference against the firmware engine (eye_core.c via eye_cli),
 the wire bodies, the synthetic traffic and the PNG."""
 
 from __future__ import annotations
