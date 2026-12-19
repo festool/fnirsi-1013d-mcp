@@ -1047,6 +1047,15 @@ class Device:
         #: protocol 1.32: the Scope's measurement cards (GET_MEASURES / SET_MEASURES); the defaults Freq, Vpp, Vavg
         self.measures = P.Measures(ch1=P.Measures.ranks(["Freq", "Vpp", "Vavg"]),
                                    ch2=P.Measures.ranks(["Freq", "Vpp", "Vavg"]))
+        #: protocol 1.34 (GET_DISPLAY / SET_DISPLAY, GET_CARDS / SET_CARDS): the display settings as the touch UI keeps
+        #: them, defaults as the firmware's scope_reset_config_data (docs/plans/ui-control-p2.md section 6); ``disp``
+        #: holds the plain fields (mask, effects, the read-only and derived bytes are filled by ``display()``),
+        #: ``always50`` the trigger menu's Always 50 % (in settings_seq), ``ref_copies`` the REF slots copied (bitmap)
+        self.disp = P.Display()
+        self.always50 = 0
+        self.ref_copies = 0
+        self.trig50s = 0
+        self.cards = P.Cards()
         #: protocol 1.20: the Bode view and sweep engine; ``_internal`` is set while the engine's own requests run
         self.bode = SimBode(self)
         self._internal = False
@@ -1153,6 +1162,8 @@ class Device:
             c |= P.Caps.LOGGER
         if self.view_on:  # 1.33: GET_VIEW / SET_VIEW, the roll time bases (no FPGA dependency)
             c |= P.Caps.UI_CONTROL
+        if self.display_on:  # 1.34: GET/SET_DISPLAY, GET/SET_CARDS (no FPGA dependency)
+            c |= P.Caps.UI_DISPLAY
         return int(c) & ~self.cfg.caps_clear
 
     @property
@@ -1165,6 +1176,11 @@ class Device:
     def view_on(self) -> bool:
         """Protocol 1.33 (row 76): the firmware knows GET_VIEW / SET_VIEW and SET_TIMEBASE's roll indices."""
         return not self.cfg.legacy and (self.cfg.proto_minor is None or self.cfg.proto_minor >= P.VIEW_MINOR)
+
+    @property
+    def display_on(self) -> bool:
+        """Protocol 1.34 (row 77): the firmware knows GET/SET_DISPLAY and GET/SET_CARDS."""
+        return not self.cfg.legacy and (self.cfg.proto_minor is None or self.cfg.proto_minor >= P.DISPLAY_MINOR)
 
     @property
     def d27_on(self) -> bool:
@@ -2191,9 +2207,10 @@ class Device:
         s = s or self.settings
         ch = tuple((c.enable, c.range, c.coupling, c.dcoffset, c.invert, c.probe_index) for c in s.channels)
         tr = s.trigger
-        return ch, s.divider, (tr.source, tr.edge, tr.level, tr.mode, tr.pretrigger_samples, tr.total_samples,
+        return ch, s.divider, (tr.source, tr.edge, None if self.always50 else tr.level, tr.mode, tr.pretrigger_samples, tr.total_samples,
                                tr.holdoff, tr.auto_timeout, tr.ttype, tr.longer, tr.n, tr.h), s.decim, s.peak, \
-            s.long_mode, s.tpd_index if s.long_mode else None  # 1.33: roll and its time base are in the fingerprint
+            s.long_mode, s.tpd_index if s.long_mode else None, \
+            self.always50  # 1.33: roll and its time base; 1.34: Always 50 % (pc_hal_settings_fingerprint)
 
     def _bump_if_changed(self, before: tuple) -> None:
         if self.settings_key() != before:
@@ -2660,6 +2677,9 @@ class Device:
                 return self._done(req, self._err(req, P.Status.E_UNKNOWN_CMD, 0, f"cmd 0x{req.cmd:04X}"))
             if cmd in (P.Cmd.GET_VIEW, P.Cmd.SET_VIEW) and not self.view_on:
                 # firmware before protocol 1.33 does not know them
+                return self._done(req, self._err(req, P.Status.E_UNKNOWN_CMD, 0, f"cmd 0x{req.cmd:04X}"))
+            if cmd in (P.Cmd.GET_DISPLAY, P.Cmd.SET_DISPLAY, P.Cmd.GET_CARDS, P.Cmd.SET_CARDS) and not self.display_on:
+                # firmware before protocol 1.34 does not know them
                 return self._done(req, self._err(req, P.Status.E_UNKNOWN_CMD, 0, f"cmd 0x{req.cmd:04X}"))
             if not self.shared and cmd in (P.Cmd.SET_ACQ_STATE, P.Cmd.GET_CAPTURE_INFO, P.Cmd.READ_SPECTRUM,
                                            P.Cmd.FFT_BENCH, P.Cmd.GET_DECIM, P.Cmd.SET_DECIM, P.Cmd.GET_COUNTER,
@@ -3919,6 +3939,213 @@ class Device:
             self.bode.close()  # fw 0.2.105 (fw-relay): RUN is the scope's acquisition, never a Bode sweep
         self._set_run_state(r.state)
         return self._ok(req, self.status_bytes())
+
+    # --- protocol 1.34: GET/SET_DISPLAY, GET/SET_CARDS (row 77; docs/plans/ui-control-p2.md) -----------------------
+
+    @staticmethod
+    def _trig_preset(i: int, n: int) -> int:
+        """The trigger menu's Position buttons: 25 %, 50 %, the record less 1000 samples (pc_trig_preset)."""
+        return n // 4 if i == 0 else n // 2 if i == 1 else n - 1000
+
+    def _hpos_limits(self) -> tuple[int, int] | None:
+        """tbv_pos_limits for the UI's time base and rate (acq_view_clamp_pos); None where the firmware does not clamp
+        (roll, a rate past the table's 18 short ones, a time base outside 11..34)."""
+        s, tr = self.settings, self.settings.trigger
+        tpd, sr = self.ui_tb
+        if s.long_mode or sr >= len(P.SAMPLE_RATE_DIVIDERS) or not 11 <= tpd <= 34:
+            return None
+        fs = P.BASE_CLOCK_HZ // (P.SAMPLE_RATE_DIVIDERS[sr] + 1)
+        fpd = round(1 / P.TIME_PER_DIV[tpd])
+        total, trig = tr.total_samples, tr.pretrigger_samples
+        if total < 2:
+            return 0, 0
+        num = 50 * fpd
+        hi = (trig * num) // fs - (7 - 3)
+        v = (724 * fs) // num + 1
+        lo = ((trig - total + v) * num) // fs + 1 - (7 - 3)
+        return min(lo, hi), hi
+
+    def display(self, effects: int = 0) -> P.Display:
+        """The DISPLAY body (protocol 1.34) as it stands (pc_hal_display_get)."""
+        s, tr, d = self.settings, self.settings.trigger, self.disp
+        peak = bool(s.peak) and not s.long_mode
+        st, l2 = self.ui_average_state()
+        pos = next((i for i in range(3) if tr.pretrigger_samples == self._trig_preset(i, tr.total_samples)),
+                   P.DISP_TRIG_POS_NONE)
+        state = (P.DISP_S_RUN if self.run_state == P.RunState.RUN else 0) | (P.DISP_S_ROLL if s.long_mode else 0) | \
+            (P.DISP_S_XY if self.xy else 0) | (P.DISP_S_PEAK if peak else 0) | \
+            (P.DISP_S_BODE if self.bode.shown else 0) | (P.DISP_S_SPECTRUM if self.spec_active else 0) | \
+            (P.DISP_S_TRACE_OK if not self.xy and not peak else 0) | \
+            (P.DISP_S_AVG_OK if not s.long_mode and not peak else 0)
+        return replace(d, mask=P.DISPLAY_M_ALL, effects=effects, ui_average=int(bool(self.ui_average)), average_state=st, average_log2n=l2 if st else 0,
+                       always50=self.always50, trig_position=pos, ref_clear=0, ref_copy=0, state=state,
+                       ch_enabled=(1 if s.channels[0].enable else 0) | (2 if s.channels[1].enable else 0),
+                       pretrigger=tr.pretrigger_samples, samplecount=tr.total_samples, trigger_source=tr.source,
+                       trigger_mode=tr.mode)
+
+    def _cmd_get_display(self, req: P.Frame) -> P.Frame:
+        """GET_DISPLAY (protocol 1.34): the DISPLAY body, effects 0."""
+        return self._ok(req, self.display().pack())
+
+    def _cmd_set_display(self, req: P.Frame) -> P.Frame:
+        """SET_DISPLAY (protocol 1.34; pc_cmds.c h_set_display, pc_hal_scope.c pc_hal_display_set): arguments in field
+        order, then E_STATE 0..7, then the fields in ascending mask bit order; answers the body with the effects."""
+        M, E = P.DisplayMask, P.DisplayEffects
+        if self._req_len != P.Display.size():
+            raise _DevErr(P.Status.E_BAD_LEN, 0, "64 bytes")
+        b = req.payload
+        w = P.Display.unpack(b)
+        mask = w.mask
+        if mask & ~P.DISPLAY_M_ALL:
+            raise _DevErr(P.Status.E_BAD_ARG, 0, "mask bits 0..18")
+        if w.effects:
+            raise _DevErr(P.Status.E_BAD_ARG, 4, "effects must be 0")
+        for bit, off, lim in ((M.GRID, 8, 1), (M.TRACE, 9, 2), (M.GRID_BRIGHT, 10, 100), (M.SCREEN_BRIGHT, 11, 100),
+                              (M.AVERAGE, 12, 1), (M.ALWAYS50, 15, 1), (M.TRIG_POSITION, 16, 2), (M.TCURSOR, 17, 1),
+                              (M.VCURSOR, 18, 1), (M.CURSOR_LOCK, 19, 1)):
+            if mask & bit and b[off] > lim:
+                raise _DevErr(P.Status.E_BAD_ARG, off, "value out of range")
+        if mask & M.TCURSOR_POS and (w.t1 < P.DISP_T_MIN or w.t2 > P.DISP_T_MAX or w.t1 >= w.t2):
+            raise _DevErr(P.Status.E_BAD_ARG, 20, "time cursors 3 <= t1 < t2 <= 726")
+        if mask & M.VCURSOR_POS and (w.v1 < P.DISP_V_MIN or w.v2 > P.DISP_V_MAX or w.v1 >= w.v2):
+            raise _DevErr(P.Status.E_BAD_ARG, 24, "volt cursors 49 <= v1 < v2 <= 449")
+        if mask & M.REF_CLEAR and w.ref_clear & ~0x03:
+            raise _DevErr(P.Status.E_BAD_ARG, 32, "ref_clear bits 0..1")
+        if mask & M.MATH_MODE and w.math_mode > 4:
+            raise _DevErr(P.Status.E_BAD_ARG, 35, "math mode 0..4")
+        if mask & M.MATH_SOURCES:
+            if w.math_a > 3:
+                raise _DevErr(P.Status.E_BAD_ARG, 36, "math A 0..3")
+            if w.math_b > 3:
+                raise _DevErr(P.Status.E_BAD_ARG, 37, "math B 0..3")
+        cur = self.display()
+        pending = self.acq_state in (P.AcqState.ARMED, P.AcqState.TRIGGERED)
+        if pending and mask & (M.TRIG50 | M.TRIG_POSITION):
+            raise _DevErr(P.Status.E_STATE, P.DISP_ST_HOST, "host capture pending")
+        if cur.state & P.DISP_S_BODE and mask & (M.TRIG50 | M.TRIG_POSITION | M.HPOS):
+            raise _DevErr(P.Status.E_STATE, P.DISP_ST_BODE, "Frequency response open: close it first")
+        if mask & M.TRACE and not cur.state & P.DISP_S_TRACE_OK:
+            raise _DevErr(P.Status.E_STATE, P.DISP_ST_TRACE, "Trace style not available (X-Y, Sample Peak)")
+        if mask & M.AVERAGE and not cur.state & P.DISP_S_AVG_OK:
+            raise _DevErr(P.Status.E_STATE, P.DISP_ST_AVG, "Average not available (roll, Sample Peak)")
+        if mask & M.TRIG50 and (not cur.state & P.DISP_S_RUN or cur.state & P.DISP_S_SPECTRUM or
+                                cur.trigger_source > 1 or (cur.state & P.DISP_S_ROLL and cur.trigger_mode == 0)):
+            raise _DevErr(P.Status.E_STATE, P.DISP_ST_TRIG50, "50 % not available (STOP, Spectrum, EXT, roll Auto)")
+        if mask & M.HPOS and cur.state & (P.DISP_S_ROLL | P.DISP_S_XY):
+            raise _DevErr(P.Status.E_STATE, P.DISP_ST_HPOS, "record position not in roll / X-Y")
+        if mask & M.TRIG_POSITION and w.trig_position == 2 and cur.samplecount <= 1000:
+            raise _DevErr(P.Status.E_STATE, P.DISP_ST_RECORD, "record too short for 75 %")
+        if mask & M.REF_COPY and ((w.ref_copy & 0x0F and not cur.ch_enabled & 1) or
+                                  (w.ref_copy & 0xF0 and not cur.ch_enabled & 2)):
+            raise _DevErr(P.Status.E_STATE, P.DISP_ST_CH_OFF, "channel off")
+
+        d, tr = self.disp, self.settings.trigger
+        level0, pre0, e = tr.level, tr.pretrigger_samples, 0
+        for bit, name in ((M.GRID, "grid"), (M.TRACE, "trace_style"), (M.GRID_BRIGHT, "grid_brightness"),
+                          (M.SCREEN_BRIGHT, "screen_brightness")):
+            if mask & bit:
+                setattr(d, name, getattr(w, name))
+        if mask & M.AVERAGE:
+            self.ui_average = bool(w.ui_average)
+        if mask & M.ALWAYS50:
+            self.always50 = w.always50
+        if mask & M.TRIG50:
+            # scope_do_50_percent_trigger_setup: the level to the middle of the trigger channel's signal; the model
+            # takes the ADC's middle code (the real level depends on the signal)
+            tr.level = 128
+            self.trig50s += 1
+        if mask & M.TRIG_POSITION:
+            tr.pretrigger_samples = self._trig_preset(w.trig_position, tr.total_samples)
+        for bit, name in ((M.TCURSOR, "tcursor"), (M.VCURSOR, "vcursor"), (M.CURSOR_LOCK, "cursor_lock")):
+            if mask & bit:
+                setattr(d, name, getattr(w, name))
+        if mask & M.TCURSOR_POS:
+            d.t1, d.t2 = w.t1, w.t2
+        if mask & M.VCURSOR_POS:
+            d.v1, d.v2 = w.v1, w.v2
+        if mask & M.HPOS:
+            lim = self._hpos_limits()
+            d.h_position = w.h_position if lim is None else min(max(w.h_position, lim[0]), lim[1])
+            if d.h_position != w.h_position:
+                e |= E.HPOS_CLAMPED
+        if mask & M.REF_CLEAR:
+            for i in range(8):
+                if w.ref_clear & (1 << (i // 4)):
+                    d.ref_on &= ~(1 << i) & 0xFF
+                    self.ref_copies &= ~(1 << i) & 0xFF
+        if mask & M.REF_COPY:
+            for i in range(8):
+                if w.ref_copy & (1 << i):
+                    d.ref_on |= 1 << i
+                    self.ref_copies |= 1 << i
+        if mask & M.REF_ENABLE:
+            d.ref_on = w.ref_on
+        if mask & M.MATH_MODE:
+            d.math_mode = w.math_mode
+        if mask & M.MATH_SOURCES:
+            d.math_a, d.math_b = w.math_a, w.math_b
+        if tr.level != level0:
+            e |= E.LEVEL_CHANGED
+        if tr.pretrigger_samples != pre0:
+            e |= E.PRETRIGGER_CHANGED
+        if self.ui_average and not self.ui_average_state()[0]:
+            e |= E.AVERAGE_NOT_APPLIED
+        return self._ok(req, self.display(e).pack())
+
+    def ui_set_display_fields(self, **fields: int) -> None:
+        """Test hook (1.34): the person changes display fields at the scope (P.Display names: grid, trace_style,
+        tcursor, ref_on, math_mode, ...; always50; ui_average)."""
+        with self.lock:
+            before = self.settings_key()
+            for k, v in fields.items():
+                if k == "always50":
+                    self.always50 = int(v)
+                elif k == "ui_average":
+                    self.ui_average = bool(v)
+                else:
+                    setattr(self.disp, k, v)
+            self._bump_if_changed(before)
+
+    def _cards_ok(self, req: P.Frame) -> P.Frame:
+        c = self.cards
+        return self._ok(req, replace(c, mask=P.CARDS_M_ALL, spec_ch_items=4, spec_view_items=5, bode_items=10,
+                                     expanded=1 if self.measures.flags & P.MEAS_F_EXPANDED else 0).pack())
+
+    def _cmd_get_cards(self, req: P.Frame) -> P.Frame:
+        """GET_CARDS (protocol 1.34)."""
+        return self._cards_ok(req)
+
+    def _cmd_set_cards(self, req: P.Frame) -> P.Frame:
+        """SET_CARDS (protocol 1.34; pc_cmds.c h_set_cards): every rank and source checked whatever the mask, then the
+        masked lists renumbered 1..k (ties by item index); the screen only, no settings_seq step."""
+        if self._req_len != P.Cards.size():
+            raise _DevErr(P.Status.E_BAD_LEN, 0, "32 bytes")
+        b = req.payload
+        if b[0] & ~P.CARDS_M_ALL:
+            raise _DevErr(P.Status.E_BAD_ARG, 0, "mask bits 0..4")
+        if b[1] != 4:
+            raise _DevErr(P.Status.E_BAD_ARG, 1, "4 items per spectrum channel")
+        if b[2] != 5:
+            raise _DevErr(P.Status.E_BAD_ARG, 2, "5 spectrum view items")
+        if b[3] != 10:
+            raise _DevErr(P.Status.E_BAD_ARG, 3, "10 Frequency response items")
+        for i in range(4, 27):
+            if b[i] > (4 if i < 12 else 5 if i < 17 else 10):
+                raise _DevErr(P.Status.E_BAD_ARG, i, "rank above the list's length")
+        if b[27] > 4 or b[28] > 4:
+            raise _DevErr(P.Status.E_BAD_ARG, 27 if b[27] > 4 else 28, "source 0..4")
+        r, c = P.Cards.unpack(b), self.cards
+        if r.mask & P.CARDS_M_SPEC_CH1:
+            c.spec_ch1 = P.normalise_ranks(r.spec_ch1)
+        if r.mask & P.CARDS_M_SPEC_CH2:
+            c.spec_ch2 = P.normalise_ranks(r.spec_ch2)
+        if r.mask & P.CARDS_M_SPEC_VIEW:
+            c.spec_view = P.normalise_ranks(r.spec_view)
+        if r.mask & P.CARDS_M_BODE:
+            c.bode = P.normalise_ranks(r.bode)
+        if r.mask & P.CARDS_M_SOURCES:
+            c.source1, c.source2 = r.source1, r.source2
+        return self._cards_ok(req)
 
     def _measures_ok(self, req: P.Frame) -> P.Frame:
         m = self.measures

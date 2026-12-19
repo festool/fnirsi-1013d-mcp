@@ -691,6 +691,89 @@ class Scope:
             self.invalidate()  # the Frequency response view gave its settings back
         return out
 
+    #: SET_DISPLAY keyword -> mask bit (``set_display``); t1/t2 and v1/v2 go in pairs
+    _DISPLAY_FIELDS: dict[str, P.DisplayMask] = {
+        "grid": P.DisplayMask.GRID, "trace_style": P.DisplayMask.TRACE,
+        "grid_brightness": P.DisplayMask.GRID_BRIGHT, "screen_brightness": P.DisplayMask.SCREEN_BRIGHT,
+        "ui_average": P.DisplayMask.AVERAGE, "always50": P.DisplayMask.ALWAYS50,
+        "trig_position": P.DisplayMask.TRIG_POSITION, "tcursor": P.DisplayMask.TCURSOR,
+        "vcursor": P.DisplayMask.VCURSOR, "cursor_lock": P.DisplayMask.CURSOR_LOCK,
+        "t1": P.DisplayMask.TCURSOR_POS, "t2": P.DisplayMask.TCURSOR_POS,
+        "v1": P.DisplayMask.VCURSOR_POS, "v2": P.DisplayMask.VCURSOR_POS, "h_position": P.DisplayMask.HPOS,
+        "ref_clear": P.DisplayMask.REF_CLEAR, "ref_copy": P.DisplayMask.REF_COPY, "ref_on": P.DisplayMask.REF_ENABLE,
+        "math_mode": P.DisplayMask.MATH_MODE, "math_a": P.DisplayMask.MATH_SOURCES,
+        "math_b": P.DisplayMask.MATH_SOURCES,
+    }
+
+    @property
+    def has_display(self) -> bool:
+        """Protocol 1.34 (caps UI_DISPLAY): GET/SET_DISPLAY and GET/SET_CARDS."""
+        return self.shared and self.info.proto_minor >= P.DISPLAY_MINOR and bool(self.info.caps & P.Caps.UI_DISPLAY)
+
+    def _need_display(self, what: str) -> None:
+        if not self.has_display:
+            raise ScopeError(f"{what} needs protocol 1.{P.DISPLAY_MINOR} with caps UI_DISPLAY (this firmware speaks "
+                             f"1.{self.info.proto_minor})")
+
+    def get_display(self) -> P.Display:
+        """GET_DISPLAY (protocol 1.34): grid, trace style, brightness, UI Average, the trigger's 50 % settings, cursors,
+        record position, REF and MATH (``P.Display``; ``describe()`` names them)."""
+        self._need_display("GET_DISPLAY")
+        return P.Display.unpack(self._req(P.Cmd.GET_DISPLAY))
+
+    def set_display(self, *, trig50: bool = False, **fields: int | None) -> P.Display:
+        """SET_DISPLAY (protocol 1.34): the given ``P.Display`` fields, each under its mask bit (pairs t1 / t2, v1 / v2 and
+        math_a / math_b share one: missing halves are taken from the scope's current values), and the 50 % action
+        ``trig50``. No field = a read. DeviceError E_BAD_ARG / E_STATE: ``P.display_error_text``; nothing changed then."""
+        self._need_display("SET_DISPLAY")
+        mask = 0
+        given: dict[str, int] = {}
+        for k, val in fields.items():
+            if k not in self._DISPLAY_FIELDS:
+                raise ValueError(f"set_display: unknown field {k!r}")
+            if val is None:
+                continue
+            given[k] = int(val)
+            mask |= self._DISPLAY_FIELDS[k]
+        if trig50:
+            mask |= P.DisplayMask.TRIG50
+        pairs = (("t1", "t2"), ("v1", "v2"), ("math_a", "math_b"))
+        cur = None
+        for a, b in pairs:
+            if (a in given) != (b in given):
+                if cur is None:
+                    cur = P.Display.unpack(self._req(P.Cmd.GET_DISPLAY))
+                given.setdefault(a, getattr(cur, a))
+                given.setdefault(b, getattr(cur, b))
+        d = P.Display(mask=mask, **given)
+        out = P.Display.unpack(self._req(P.Cmd.SET_DISPLAY, d.pack()))
+        if mask & (P.DisplayMask.TRIG50 | P.DisplayMask.TRIG_POSITION | P.DisplayMask.ALWAYS50):
+            self.invalidate()  # the trigger's level / pretrigger moved
+        return out
+
+    def get_cards(self) -> P.Cards:
+        """GET_CARDS (protocol 1.34): the Spectrum and Frequency response card lists, the Scope's measure sources."""
+        self._need_display("GET_CARDS")
+        return P.Cards.unpack(self._req(P.Cmd.GET_CARDS))
+
+    def set_cards(self, *, spec_ch1: list[int] | None = None, spec_ch2: list[int] | None = None,
+                  spec_view: list[int] | None = None, bode: list[int] | None = None,
+                  sources: tuple[int, int] | None = None) -> P.Cards:
+        """SET_CARDS (protocol 1.34): the given rank lists (renumbered by the firmware) and the sources."""
+        self._need_display("SET_CARDS")
+        c = self.get_cards()
+        mask = 0
+        for name, val, bit in (("spec_ch1", spec_ch1, P.CARDS_M_SPEC_CH1), ("spec_ch2", spec_ch2, P.CARDS_M_SPEC_CH2),
+                               ("spec_view", spec_view, P.CARDS_M_SPEC_VIEW), ("bode", bode, P.CARDS_M_BODE)):
+            if val is not None:
+                setattr(c, name, list(val))
+                mask |= bit
+        if sources is not None:
+            c.source1, c.source2 = int(sources[0]), int(sources[1])
+            mask |= P.CARDS_M_SOURCES
+        c.mask, c.expanded = mask, 0
+        return P.Cards.unpack(self._req(P.Cmd.SET_CARDS, c.pack()))
+
     def capture_info(self, kept: bool = False) -> P.CaptureInfo:
         """GET_CAPTURE_INFO: the settings the latest finished capture (any origin) was taken with. ``kept`` (protocol
         1.30): the host's kept single capture instead (DeviceError E_STATE detail ``P.STATE_NO_KEPT`` when none)."""

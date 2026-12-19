@@ -26,7 +26,8 @@ ALL_TOOLS = {
     "scope_raw_fpga", "scope_health", "scope_save_report", "scope_capture_segments",
     "scope_enter_fel", "scope_report", "scope_cal_probe", "scope_decode", "scope_export_csv", "scope_mask_test",
     "scope_dvm", "scope_counter", "scope_sweep", "scope_log", "scope_log_status", "scope_log_stop", "scope_wait_for_event",
-    "scope_auto_set", "scope_measures", "scope_view", "scope_spectrum_settings",
+    "scope_auto_set", "scope_measures", "scope_view", "scope_spectrum_settings", "scope_display", "scope_cursors",
+    "scope_ref_math", "scope_cards",
 }
 
 

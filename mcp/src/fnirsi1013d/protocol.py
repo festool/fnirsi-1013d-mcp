@@ -70,7 +70,11 @@ PROTO_MAJOR = 1
 #: 1.33 (ui-control-p1, row 76): GET_VIEW 0x0108 / SET_VIEW 0x0109, the view as the touch UI sets it (display mode, roll,
 #: X-Y, the phosphor switch / persistence / palette, the spectrum's Analyse / Display settings, span and centre): ``View``,
 #: caps bit 28 ``UI_CONTROL``; SET_TIMEBASE mode 0 takes the roll time bases 0..8 (9 / 10 stay E_UNSUPPORTED detail 4)
-PROTO_MINOR = 33
+#: 1.34 (ui-control-p2, row 77): GET_DISPLAY 0x010A / SET_DISPLAY 0x010B (grid, trace style, brightness, UI Average,
+#: Always 50 % / the 50 % level / the Position presets, cursors, record position, REF, MATH): ``Display``; GET_CARDS
+#: 0x010C / SET_CARDS 0x010D (the Spectrum and Frequency response cards, the Scope's measure sources): ``Cards``; caps
+#: bit 29 ``UI_DISPLAY``
+PROTO_MINOR = 34
 #: 1.30: the first protocol minor with the kept host capture
 KEPT_MINOR = 30
 #: 1.32: the first protocol minor with GET_MEASURES / SET_MEASURES
@@ -92,6 +96,8 @@ MEAS_ROW_PLACES = 6
 AUTOSET_MINOR = 31
 #: 1.33: the first protocol minor with GET_VIEW / SET_VIEW and the roll time bases of SET_TIMEBASE (caps UI_CONTROL)
 VIEW_MINOR = 33
+#: 1.34: the first protocol minor with GET/SET_DISPLAY and GET/SET_CARDS (caps UI_DISPLAY)
+DISPLAY_MINOR = 34
 #: AUTO_SET E_STATE details (pc_hal.h PC_AUTOSET_*): the roll time bases, a Spectrum view, the waveform viewer
 AUTOSET_E_ROLL = 1
 AUTOSET_E_VIEW = 2
@@ -171,6 +177,11 @@ class Cmd(enum.IntEnum):
     #: protocol 1.33 (cap UI_CONTROL): the view as the touch UI sets it (64-byte ``View`` body)
     GET_VIEW = 0x0108
     SET_VIEW = 0x0109
+    #: protocol 1.34 (cap UI_DISPLAY): display settings (64-byte ``Display``), the Spectrum / Bode cards (32-byte ``Cards``)
+    GET_DISPLAY = 0x010A
+    SET_DISPLAY = 0x010B
+    GET_CARDS = 0x010C
+    SET_CARDS = 0x010D
     #: protocol 1.31 (fw 0.3.5): AUTO SET as the Scope view's button
     AUTO_SET = 0x021B
     GET_GEN = 0x0300
@@ -318,6 +329,8 @@ class Caps(enum.IntFlag):
     #: bit 27 reserved (PATTERN_TRIGGER of the 1.27 drafts, cut)
     #: protocol 1.33 (row 76): GET_VIEW / SET_VIEW and SET_TIMEBASE's roll time bases 0..8; set on every 1.33 build
     UI_CONTROL = 1 << 28
+    #: protocol 1.34 (row 77): GET/SET_DISPLAY, GET/SET_CARDS; set on every 1.34 build
+    UI_DISPLAY = 1 << 29
 
 
 class Features(enum.IntFlag):
@@ -390,6 +403,10 @@ CMD_CAP: dict[Cmd, Caps] = {
     Cmd.LOG_STOP: Caps.LOGGER,
     Cmd.GET_VIEW: Caps.UI_CONTROL,
     Cmd.SET_VIEW: Caps.UI_CONTROL,
+    Cmd.GET_DISPLAY: Caps.UI_DISPLAY,
+    Cmd.SET_DISPLAY: Caps.UI_DISPLAY,
+    Cmd.GET_CARDS: Caps.UI_DISPLAY,
+    Cmd.SET_CARDS: Caps.UI_DISPLAY,
 }
 
 
@@ -2331,6 +2348,253 @@ class View(Payload):
         }
 
 
+class DisplayMask(enum.IntFlag):
+    """SET_DISPLAY request bytes 0..3 (protocol 1.34, row 77): which fields to apply, in ascending bit order. TRIG50,
+    REF_CLEAR and REF_COPY are actions (REF_CLEAR / REF_COPY take their byte as the argument)."""
+
+    GRID = 1 << 0
+    TRACE = 1 << 1
+    GRID_BRIGHT = 1 << 2
+    SCREEN_BRIGHT = 1 << 3
+    AVERAGE = 1 << 4
+    ALWAYS50 = 1 << 5
+    TRIG50 = 1 << 6
+    TRIG_POSITION = 1 << 7
+    TCURSOR = 1 << 8
+    VCURSOR = 1 << 9
+    CURSOR_LOCK = 1 << 10
+    TCURSOR_POS = 1 << 11
+    VCURSOR_POS = 1 << 12
+    HPOS = 1 << 13
+    REF_CLEAR = 1 << 14
+    REF_COPY = 1 << 15
+    REF_ENABLE = 1 << 16
+    MATH_MODE = 1 << 17
+    MATH_SOURCES = 1 << 18
+
+
+#: the mask bits a 1.34 firmware accepts (DISPLAY body bytes 0..3 of every response)
+DISPLAY_M_ALL = 0x0007FFFF
+
+
+class DisplayEffects(enum.IntFlag):
+    """SET_DISPLAY response bytes 4..7 (protocol 1.34)."""
+
+    LEVEL_CHANGED = 1 << 0  #: the 50 % action moved the trigger level (settings_seq steps unless Always 50 % is on)
+    PRETRIGGER_CHANGED = 1 << 1  #: a Position preset changed the pretrigger (settings_seq steps)
+    HPOS_CLAMPED = 1 << 2  #: the record position was clamped to the record
+    AVERAGE_NOT_APPLIED = 1 << 3  #: UI Average is on but does not run now (e.g. trigger mode Single)
+
+
+def display_effect_names(effects: int) -> list[str]:
+    return [f.name for f in DisplayEffects if effects & f and f.name]
+
+
+#: DISPLAY state bits (byte 38)
+DISP_S_RUN, DISP_S_ROLL, DISP_S_XY, DISP_S_PEAK = 0x01, 0x02, 0x04, 0x08
+DISP_S_BODE, DISP_S_SPECTRUM, DISP_S_TRACE_OK, DISP_S_AVG_OK = 0x10, 0x20, 0x40, 0x80
+#: trig_position read when the pretrigger is none of the presets
+DISP_TRIG_POS_NONE = 0xFF
+#: cursor limits (screen pixels; the firmware's drag limits)
+DISP_T_MIN, DISP_T_MAX, DISP_V_MIN, DISP_V_MAX = 3, 726, 49, 449
+#: SET_DISPLAY E_STATE details (pc_cmds.h PC_DISP_ST_*)
+DISP_ST_HOST, DISP_ST_BODE, DISP_ST_TRACE, DISP_ST_AVG, DISP_ST_TRIG50, DISP_ST_HPOS, DISP_ST_CH_OFF, \
+    DISP_ST_RECORD = 0, 1, 2, 3, 4, 5, 6, 7
+TRACE_STYLE_NAMES = ("linear", "dots", "bars")
+TRIG_POSITION_NAMES = ("25%", "50%", "75%")
+MATH_MODE_NAMES = ("off", "a+b", "a-b", "a*b", "a/b")
+MATH_SOURCE_NAMES = ("ch1", "ch2", "ref1", "ref2")
+
+#: SET_DISPLAY errors (row 77) as what to do about them, by (status, detail)
+DISPLAY_ERRORS: dict[tuple[int, int], str] = {
+    (Status.E_BAD_LEN, 0): "SET_DISPLAY request is not 64 bytes (host bug)",
+    (Status.E_BAD_ARG, 0): "the mask has a bit this firmware does not accept",
+    (Status.E_BAD_ARG, 4): "effects (bytes 4..7) must be 0 in a request (host bug)",
+    (Status.E_BAD_ARG, 8): "grid must be off or on",
+    (Status.E_BAD_ARG, 9): "trace style must be linear, dots or bars",
+    (Status.E_BAD_ARG, 10): "grid brightness must be 0..100 %",
+    (Status.E_BAD_ARG, 11): "screen brightness must be 0..100 %",
+    (Status.E_BAD_ARG, 12): "UI Average must be off or on",
+    (Status.E_BAD_ARG, 15): "Always 50 % must be off or on",
+    (Status.E_BAD_ARG, 16): "the trigger position preset must be 25 %, 50 % or 75 %",
+    (Status.E_BAD_ARG, 17): "time cursors must be off or on",
+    (Status.E_BAD_ARG, 18): "volt cursors must be off or on",
+    (Status.E_BAD_ARG, 19): "cursor lock must be off or on",
+    (Status.E_BAD_ARG, 20): "time cursors: 3 <= t1 < t2 <= 726 (screen x pixels)",
+    (Status.E_BAD_ARG, 24): "volt cursors: 49 <= v1 < v2 <= 449 (screen y pixels)",
+    (Status.E_BAD_ARG, 32): "ref_clear takes bit 0 (REF1..4) and bit 1 (REF5..8) only",
+    (Status.E_BAD_ARG, 35): "MATH must be off, a+b, a-b, a*b or a/b",
+    (Status.E_BAD_ARG, 36): "MATH source A must be ch1, ch2, ref1 or ref2",
+    (Status.E_BAD_ARG, 37): "MATH source B must be ch1, ch2, ref1 or ref2",
+    (Status.E_STATE, DISP_ST_HOST): "a host single capture is armed or triggered: the 50 % level and the position "
+                                    "presets wait until it is done or stopped",
+    (Status.E_STATE, DISP_ST_BODE): "the Frequency response view is open (it gives the trigger and time base back when "
+                                    "it closes): scope_view(mode='scope') first",
+    (Status.E_STATE, DISP_ST_TRACE): "trace style is greyed at the scope: X-Y is on or Sample Peak is applied",
+    (Status.E_STATE, DISP_ST_AVG): "the Average box is greyed at the scope: roll mode or Sample Peak",
+    (Status.E_STATE, DISP_ST_TRIG50): "the 50 % level needs RUN, the Scope view (not a Spectrum view), trigger source "
+                                      "CH1 / CH2, and in roll a trigger mode other than Auto",
+    (Status.E_STATE, DISP_ST_HPOS): "the record position does not exist in roll mode or X-Y",
+    (Status.E_STATE, DISP_ST_CH_OFF): "REF copy from a channel that is off (REF1..4 copy CH1, REF5..8 copy CH2): "
+                                      "scope_set_channel enabled=true first",
+    (Status.E_STATE, DISP_ST_RECORD): "the 75 % preset needs a record of more than 1000 samples",
+    (Status.E_STATE, 9): "the streaming logger runs: scope_log_stop first",
+    (Status.E_UNSUPPORTED, 0): "this firmware does not report caps UI_DISPLAY (protocol 1.34 needed)",
+    (Status.E_UNSUPPORTED, 1): "the scope does not run the FPGA bitstream this firmware is built for",
+}
+
+
+def display_error_text(status: int, detail: int, text: str = "") -> str | None:
+    """The actionable meaning of a GET/SET_DISPLAY error, or None for a generic one."""
+    return DISPLAY_ERRORS.get((int(status), int(detail)))
+
+
+@dataclass
+class Display(Payload):
+    """GET_DISPLAY response, SET_DISPLAY request and response (protocol 1.34, row 77, 64 bytes). ``mask``: request the
+    fields to apply (``DisplayMask``), response ``DISPLAY_M_ALL``; ``effects``: request 0, SET response
+    ``DisplayEffects``. Layout: docs/plans/ui-control-p2.md section 2."""
+
+    FIELDS = [("mask", "I"), ("effects", "I"), ("grid", "B"), ("trace_style", "B"), ("grid_brightness", "B"),
+              ("screen_brightness", "B"), ("ui_average", "B"), ("average_state", "B"), ("average_log2n", "B"),
+              ("always50", "B"), ("trig_position", "B"), ("tcursor", "B"), ("vcursor", "B"), ("cursor_lock", "B"),
+              ("t1", "H"), ("t2", "H"), ("v1", "H"), ("v2", "H"), ("h_position", "i"), ("ref_clear", "B"),
+              ("ref_copy", "B"), ("ref_on", "B"), ("math_mode", "B"), ("math_a", "B"), ("math_b", "B"),
+              ("state", "B"), ("ch_enabled", "B"), ("pretrigger", "H"), ("samplecount", "H"),
+              ("trigger_source", "B"), ("trigger_mode", "B"), ("_r", "18x")]
+    mask: int = 0
+    effects: int = 0
+    grid: int = 1
+    trace_style: int = 0
+    grid_brightness: int = 25
+    screen_brightness: int = 20
+    ui_average: int = 0
+    average_state: int = 0
+    average_log2n: int = 0
+    always50: int = 0
+    trig_position: int = 1
+    tcursor: int = 0
+    vcursor: int = 0
+    cursor_lock: int = 1
+    t1: int = 183
+    t2: int = 547
+    v1: int = 167
+    v2: int = 328
+    h_position: int = 0
+    ref_clear: int = 0
+    ref_copy: int = 0
+    ref_on: int = 0
+    math_mode: int = 0
+    math_a: int = 0
+    math_b: int = 1
+    state: int = 0
+    ch_enabled: int = 0
+    pretrigger: int = 1500
+    samplecount: int = 3000
+    trigger_source: int = 0
+    trigger_mode: int = 0
+
+    def describe(self) -> dict[str, Any]:
+        """The display settings in names (what the MCP tools return)."""
+        def pick(names: tuple, i: int) -> Any:
+            return names[i] if i < len(names) else i
+
+        st = self.state
+        return {
+            "grid": bool(self.grid), "trace_style": pick(TRACE_STYLE_NAMES, self.trace_style),
+            "grid_brightness_pct": self.grid_brightness, "screen_brightness_pct": self.screen_brightness,
+            "ui_average": {"on": bool(self.ui_average),
+                           "applied": ("no", "software", "hardware")[self.average_state]
+                           if self.average_state < 3 else self.average_state,
+                           "records_log2": self.average_log2n, "available": bool(st & DISP_S_AVG_OK)},
+            "trigger": {"always_50": bool(self.always50),
+                        "position_preset": None if self.trig_position == DISP_TRIG_POS_NONE
+                        else pick(TRIG_POSITION_NAMES, self.trig_position),
+                        "pretrigger_samples": self.pretrigger, "record_samples": self.samplecount,
+                        "source": pick(("ch1", "ch2", "ext"), self.trigger_source),
+                        "mode": pick(("auto", "normal", "single"), self.trigger_mode)},
+            "cursors": {"time_on": bool(self.tcursor), "volt_on": bool(self.vcursor),
+                        "move_together": bool(self.cursor_lock), "t1_px": self.t1, "t2_px": self.t2,
+                        "v1_px": self.v1, "v2_px": self.v2},
+            "record_position": self.h_position,
+            "ref_on": [f"REF{i + 1}" for i in range(8) if self.ref_on & (1 << i)],
+            "math": {"mode": pick(MATH_MODE_NAMES, self.math_mode), "a": pick(MATH_SOURCE_NAMES, self.math_a),
+                     "b": pick(MATH_SOURCE_NAMES, self.math_b)},
+            "state": {"run": bool(st & DISP_S_RUN), "roll": bool(st & DISP_S_ROLL), "xy": bool(st & DISP_S_XY),
+                      "sample_peak": bool(st & DISP_S_PEAK), "frequency_response_open": bool(st & DISP_S_BODE),
+                      "spectrum_shown": bool(st & DISP_S_SPECTRUM),
+                      "trace_style_available": bool(st & DISP_S_TRACE_OK)},
+            "channels_on": [n for b, n in ((1, "CH1"), (2, "CH2")) if self.ch_enabled & b],
+        }
+
+
+#: GET_CARDS / SET_CARDS (protocol 1.34): item names per list (firmware ui_ms_sp_names, bu_ms_names)
+SPEC_CH_CARD_NAMES = ("Peak", "Level", "THD", "Noise")
+SPEC_VIEW_CARD_NAMES = ("RBW", "Span", "Center", "Time", "Capture")
+BODE_CARD_NAMES = ("Level", "-3dB", "BW", "Peak", "Q", "Ph45", "Ph90", "Ph180", "Sweep", "Thru")
+CARDS_M_SPEC_CH1, CARDS_M_SPEC_CH2, CARDS_M_SPEC_VIEW, CARDS_M_BODE, CARDS_M_SOURCES = 0x01, 0x02, 0x04, 0x08, 0x10
+CARDS_M_ALL = 0x1F
+
+
+def card_ranks(names: Iterable[str], table: tuple[str, ...]) -> list[int]:
+    """Rank list for card names in display order (case-insensitive; ValueError on unknown or repeated names)."""
+    low = [n.lower() for n in table]
+    out = [0] * len(table)
+    for k, name in enumerate(names):
+        key = str(name).strip().lower()
+        if key not in low:
+            raise ValueError(f"unknown card {name!r}: one of {', '.join(table)}")
+        if out[low.index(key)]:
+            raise ValueError(f"card {name!r} given twice")
+        out[low.index(key)] = k + 1
+    return out
+
+
+def card_names(ranks: Iterable[int], table: tuple[str, ...]) -> list[str]:
+    r = list(ranks)
+    return [table[i] for i in sorted((i for i in range(len(table)) if r[i]), key=lambda i: (r[i], i))]
+
+
+def normalise_ranks(ranks: Iterable[int]) -> list[int]:
+    """ui_ms_normalise: ranks 1..k in rank order, ties by item index."""
+    r = list(ranks)
+    out = [0] * len(r)
+    for k, i in enumerate(sorted((i for i in range(len(r)) if r[i]), key=lambda i: (r[i], i))):
+        out[i] = k + 1
+    return out
+
+
+@dataclass
+class Cards(Payload):
+    """GET_CARDS response, SET_CARDS request and response (protocol 1.34, 32 bytes): mask (request: ``CARDS_M_*``;
+    response ``CARDS_M_ALL``), the list lengths 4 / 5 / 10, the ranks of the spectrum's CH1 / CH2 / view lists and the
+    Frequency response list, the Scope's measure sources (0 the channel, 1..4 REF1..4 / REF5..8), expanded (RO)."""
+
+    FIELDS = [("mask", "B"), ("spec_ch_items", "B"), ("spec_view_items", "B"), ("bode_items", "B"),
+              ("spec_ch1", "4B"), ("spec_ch2", "4B"), ("spec_view", "5B"), ("bode", "10B"),
+              ("source1", "B"), ("source2", "B"), ("expanded", "B"), ("_r", "2x")]
+    mask: int = 0
+    spec_ch_items: int = 4
+    spec_view_items: int = 5
+    bode_items: int = 10
+    spec_ch1: list[int] = field(default_factory=lambda: [1, 2, 3, 0])
+    spec_ch2: list[int] = field(default_factory=lambda: [1, 2, 0, 0])
+    spec_view: list[int] = field(default_factory=lambda: [1, 0, 0, 2, 3])
+    bode: list[int] = field(default_factory=lambda: [4, 1, 0, 2, 3, 0, 0, 0, 0, 0])
+    source1: int = 0
+    source2: int = 0
+    expanded: int = 0
+
+    def describe(self) -> dict[str, Any]:
+        return {"spectrum": {"ch1": card_names(self.spec_ch1, SPEC_CH_CARD_NAMES),
+                             "ch2": card_names(self.spec_ch2, SPEC_CH_CARD_NAMES),
+                             "view": card_names(self.spec_view, SPEC_VIEW_CARD_NAMES)},
+                "frequency_response": card_names(self.bode, BODE_CARD_NAMES),
+                "scope_sources": {"ch1": "CH1" if not self.source1 else f"REF{self.source1}",
+                                  "ch2": "CH2" if not self.source2 else f"REF{self.source2 + 4}"},
+                "expanded": bool(self.expanded)}
+
+
 @dataclass
 class U32Req(Payload):
     """ARM (reserved), WAIT (timeout_ms), ENTER_FEL (magic)."""
@@ -3589,7 +3853,8 @@ LOG_ALLOWED = frozenset({
     Cmd.GET_EVENT_LOG, Cmd.GET_HEALTH, Cmd.GET_CAPTURE_INFO, Cmd.SD_STAGE, Cmd.READ_SCREEN, Cmd.GET_CHANNEL,
     Cmd.GET_TIMEBASE, Cmd.GET_TRIGGER, Cmd.GET_DECIM, Cmd.GET_SEQ, Cmd.GET_GEN, Cmd.GET_CAL, Cmd.READ_BODE,
     Cmd.GET_COUNTER, Cmd.LOG_READ, Cmd.LOG_STOP,
-    Cmd.GET_VIEW})  # 1.33: F_MODAL (memory reads only), allowed while logging
+    Cmd.GET_VIEW,  # 1.33: F_MODAL (memory reads only), allowed while logging
+    Cmd.GET_DISPLAY, Cmd.GET_CARDS})  # 1.34: F_MODAL as well
 #: LOG_START E_STATE details (row 67): 0 a host capture is armed, 10 not in the Scope view (fw-roll: a rolling UI no
 #: longer refuses with detail 2, it stops as for a host capture)
 LOG_S_ARMED, LOG_S_VIEW = 0, 10
@@ -4952,6 +5217,7 @@ REQUEST_SIZES: dict[Cmd, int] = {
     Cmd.LOG_START: LogStartReq.size(), Cmd.LOG_READ: LogReadReq.size(), Cmd.LOG_STOP: 0, Cmd.AUTO_SET: 0,
     Cmd.GET_MEASURES: 0, Cmd.SET_MEASURES: Measures.size(),
     Cmd.GET_VIEW: 0, Cmd.SET_VIEW: View.size(),
+    Cmd.GET_DISPLAY: 0, Cmd.SET_DISPLAY: Display.size(), Cmd.GET_CARDS: 0, Cmd.SET_CARDS: Cards.size(),
 }
 
 
