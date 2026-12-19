@@ -249,7 +249,7 @@ static char *ev_pct(char *p, uint32 pm)
 #define EV_GRID_BIT     0x00484848
 #define EV_GUIDE        0x00285A5A      //the decision-criteria guides (dotted, teal)
 #define EV_GUIDE_TEXT   0x00609C9C
-#define EV_THRESHOLD    0x00345470
+#define EV_THRESHOLD    0x00505050      //grey, dotted
 
 static void ev_draw_grid(void)
 {
