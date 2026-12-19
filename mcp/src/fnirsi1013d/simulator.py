@@ -3248,7 +3248,25 @@ class Device:
             return e.add_capture(idle[0], idle[1], ps, luts[0], luts[1])
         a, b, l1, l2 = EYE.synth_capture(self.eye_signal, self.eye_rng, n=n, sample_ps=ps, scale1=sc[0], scale2=sc[1],
                                          start="any")
-        return e.add_capture(a, b, ps, l1, l2)
+        folded = e.add_capture(a, b, ps, l1, l2)
+        if e.auto_trig_new:  # canfd-render auto setup (eye_view.c ev_fold): the trigger level between the two levels
+            e.auto_trig_new = 0
+            s.trigger = replace(s.trigger, level=e.auto_trig_code)
+        return folded
+
+    def _eye_auto_preset(self) -> None:
+        """canfd-render auto setup (pc_cmds.c pc_eye_auto_preset): a pending host single abandoned, filter off, the
+        longest record with a short pretrigger, Auto trigger on the probe's channel at its dominant edge (CANL falls),
+        500 ns/div at 200 MS/s, RUN."""
+        s, ch2 = self.settings, self.eye.cfg.probe == EYE.PROBE_CH2
+        s.peak, s.decim = 0, 0
+        s.trigger = replace(s.trigger, source=1 if ch2 else 0, edge=1 if ch2 else 0, mode=0,
+                            pretrigger_samples=EYE.PRESET_PRE, total_samples=EYE.PRESET_TOTAL)
+        sr = P.TIME_PER_DIV_SAMPLE_RATE[EYE.PRESET_TIMEBASE]
+        s.divider, s.tpd_index, s.sr_index, s.long_mode = P.SAMPLE_RATE_DIVIDERS[sr], EYE.PRESET_TIMEBASE, sr, 0
+        self.ui_tb = (EYE.PRESET_TIMEBASE, sr)
+        self.tb_reported_divider = None
+        self._set_run_state(P.RunState.RUN)
 
     def _eye_cfg_body(self, effects: int = 0) -> bytes:
         return replace(self.eye.cfg, mask=EYE.M_ALL, effects=effects).pack()
@@ -3289,6 +3307,12 @@ class Device:
                 if self.settings.long_mode:
                     self._roll_off()
                 e.state = EYE.ST_RUNNING
+                # canfd-render auto setup (pc_eye_ctrl): the preset and the status, unless flags bit 1 turns it off
+                if e.cfg.flags & EYE.FLAG_AUTO_OFF:
+                    e.cfg.auto_status = 0
+                else:
+                    self._eye_auto_preset()
+                    e.cfg.auto_status = EYE.AUTO_PRESET | EYE.AUTO_MEASURING
             elif e.state == EYE.ST_PAUSED:
                 e.state = EYE.ST_RUNNING
         elif action == EYE.A_PAUSE:

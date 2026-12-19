@@ -18,8 +18,15 @@ from fnirsi1013d import protocol as P
 from fnirsi1013d.scope import DeviceError, Scope, ScopeError
 
 
+def auto_off(s: Scope) -> None:
+    """Auto setup off (CFG flags bit 1 under PERSIST): a start keeps the settings the test made."""
+    c = s.eye_get_cfg()
+    s.eye_set_cfg(dataclasses.replace(c, mask=E.M_PERSIST, effects=0, flags=c.flags | E.FLAG_AUTO_OFF))
+
+
 def setup_bus(s: Scope, ui_index: int = 26) -> None:
-    """CH1 / CH2 at 1 V/div (40 mV per code), 20 ns per sample, a 16,000-sample record."""
+    """CH1 / CH2 at 1 V/div (40 mV per code), 20 ns per sample, a 16,000-sample record; auto setup off."""
+    auto_off(s)
     for ch in (0, 1):
         s.set_channel(ch, range_index=2, enable=True)
     s.set_timebase(ui_index=ui_index)
@@ -164,6 +171,7 @@ def test_data_phase_glitches_fail_and_stop(sim, scope):
 
 
 def test_warnings_and_view_rules(sim, scope):
+    auto_off(scope)
     for ch in (0, 1):
         scope.set_channel(ch, range_index=2)
     scope.set_timebase(ui_index=22)  # 500 ns per sample: 4 samples per nominal bit
@@ -224,6 +232,9 @@ async def test_tools(sim_factory, tmp_path):
         await c.call("scope_set_trigger", total_samples=16000)
         r = await c.call("scope_canfd_eye_config")
         assert r["config"]["nominal_bps"] == 500_000 and r["effects"] == [] and r["applied"] is None
+        assert r["config"]["auto_setup"] == "on"
+        r = await c.call("scope_canfd_eye_config", auto_setup=False)
+        assert r["config"]["auto_setup"] == "off" and r["effects"] == []
         assert any("unverified" in x for x in r["caveats"])
         r = await c.call("scope_canfd_eye_config", nominal_bps=500_000, data_bps=2_000_000, mask="rect",
                          mask_half_width_pct=10, sample_point_pct=75, criterion="waveforms", test_waveforms=6)
@@ -237,6 +248,7 @@ async def test_tools(sim_factory, tmp_path):
         assert "the band's upper edge" in await c.fails("scope_canfd_eye_config", band_mv=[900, 500])
         r = await c.call("scope_canfd_eye_control", action="start")
         assert r["result"]["state"] == "running" and r["applied"] == {"action": "start"}
+        assert r["auto_setup"] == {"enabled": False, "status": {"bits": [], "text": ""}, "changed": {}}
         for _ in range(3):
             r = await c.call("scope_canfd_eye_result")
         res = r["result"]
@@ -263,3 +275,97 @@ async def test_tools_without_cap(sim_factory, tmp_path):
     async with client_for(sim_factory(canfd_eye=False), tmp_path) as c:
         assert "CANFD_EYE" in await c.fails("scope_canfd_eye_result")
         assert "CANFD_EYE" in await c.fails("scope_canfd_eye_control", action="start")
+
+
+# --- canfd-render auto setup ------------------------------------------------------------------------------------------
+
+
+def test_auto_setup_preset_and_levels(sim, scope):
+    """Start from off with auto setup on (the default): the preset on the simulated scope, then the levels from the
+    bus and the trigger level; a resume changes nothing; off leaves the settings."""
+    for ch in (0, 1):
+        scope.set_channel(ch, range_index=2, enable=True)
+    scope.set_timebase(ui_index=22)
+    scope.set_trigger(total_samples=4000, pretrigger_samples=200, mode=1, source=1, edge=1)
+    scope.set_decim("cic2")
+    scope.stop()
+    c = scope.eye_get_cfg()
+    assert not c.flags & E.FLAG_AUTO_OFF and c.auto_status == 0
+    scope.eye_set_cfg(dataclasses.replace(c, mask=E.M_LEVELS, threshold_mv=1500, band_lo_mv=1400, band_hi_mv=1600))
+    r = scope.eye_ctrl(E.A_START)
+    assert r.state == E.ST_RUNNING
+    t, tb = scope.get_trigger(cached=False), scope.get_timebase(cached=False)
+    assert (t.source, t.edge, t.mode, t.pretrigger_samples, t.total_samples) == (0, 0, 0, E.PRESET_PRE,
+                                                                                 E.PRESET_TOTAL)
+    assert tb.timeperdiv_index == E.PRESET_TIMEBASE and tb.sample_rate_hz == 200_000_000
+    assert scope.get_decim().filter == 0 and scope.status().run_state == P.RunState.RUN
+    c = scope.eye_get_cfg()
+    # the start's poll already folded captures: the levels are measured (0 / 2 V differential in the model)
+    assert c.auto_status == E.AUTO_PRESET | E.AUTO_LEVELS | E.AUTO_TRIGGER, E.auto_status_describe(c.auto_status)
+    assert 850 <= c.threshold_mv <= 1150 and 150 <= c.hysteresis_mv <= 250
+    assert c.band_lo_mv < c.threshold_mv < c.band_hi_mv
+    # the trigger level: CH1 (CANH) midway between its recessive and dominant codes, written once
+    lvl = scope.get_trigger(cached=False).level
+    assert lvl == sim.device.eye.auto_trig_code and sim.device.eye.auto_trig_new == 0
+    luts = E.code_mv_lut(sim.device.uv_q8(0), sim.device.zero_q8(0))
+    assert 2800 <= luts[lvl] <= 3200, int(luts[lvl])     # CANH 2.5 V recessive, 3.5 V dominant
+    for _ in range(4):
+        r = scope.eye_result()
+    assert r.wfm_tested > 0 and r.verdict == E.V_PASS
+    # resume: the preset is not applied again
+    scope.eye_ctrl(E.A_PAUSE)
+    scope.set_trigger(total_samples=8000)
+    scope.eye_ctrl(E.A_START)
+    assert scope.get_trigger(cached=False).total_samples == 8000
+    # off: a start from off keeps the settings; status 0
+    scope.eye_ctrl(E.A_EXIT)
+    auto_off(scope)
+    scope.eye_ctrl(E.A_START)
+    assert scope.get_trigger(cached=False).total_samples == 8000 and scope.eye_get_cfg().auto_status == 0
+
+
+def test_auto_setup_cancel_by_hand(sim, scope):
+    """Levels set by hand while measuring end it (CANCELLED); the status is never taken from a request."""
+    sim.device.eye_set_signal(dominant_v=2.0)
+    for ch in (0, 1):
+        scope.set_channel(ch, range_index=2, enable=True)
+    c = scope.eye_get_cfg()
+    c.auto_status = E.AUTO_PRESET | E.AUTO_MEASURING
+    sim.device.eye.cfg = c                                # as right after a start, before a capture folded
+    out = scope.eye_set_cfg(dataclasses.replace(c, mask=E.M_LEVELS, auto_status=0x7F, threshold_mv=800,
+                                                band_lo_mv=600, band_hi_mv=1000))
+    assert out.auto_status == E.AUTO_PRESET | E.AUTO_CANCELLED and out.threshold_mv == 800
+    with pytest.raises(DeviceError) as e:
+        scope.eye_set_cfg(dataclasses.replace(c, mask=E.M_PERSIST, flags=4))
+    assert (e.value.status, e.value.detail) == (P.Status.E_BAD_ARG, 53)
+
+
+@pytest.mark.anyio
+async def test_tools_auto_setup_and_capture_keeps_run(sim_factory, tmp_path):
+    srv = sim_factory()
+    async with client_for(srv, tmp_path) as c:
+        await c.call("scope_set_channel", channel="CH1", volts_per_div=1.0)
+        await c.call("scope_set_channel", channel="CH2", volts_per_div=1.0, enabled=True)
+        await c.call("scope_set_trigger", total_samples=4000)
+        r = await c.call("scope_canfd_eye_control", action="start")
+        a = r["auto_setup"]
+        assert a["enabled"] and "preset" in a["status"]["bits"]
+        assert a["changed"]["total_samples"] == [4000, E.PRESET_TOTAL]
+        assert a["changed"]["sample_rate_hz"][1] == 200_000_000
+        assert any(x.startswith("auto setup changed the acquisition") for x in r["caveats"])
+        assert r["config"]["auto_setup"] == "on" and "levels" in r["config"]["auto_status"]["bits"]
+        # a host single while the eye view shows: RUN comes back (the eye keeps folding)
+        r = await c.call("scope_capture", channels=["CH1"])
+        assert any("RUN was restored" in x for x in r["caveats"])
+        assert not any("now in STOP" in x for x in r["caveats"])
+        assert (await c.call("scope_status"))["run_state"] == "RUN"
+        n = (await c.call("scope_canfd_eye_result"))["result"]["captures"]
+        assert (await c.call("scope_canfd_eye_result"))["result"]["captures"] > n
+        # resume and status do not report a preset
+        await c.call("scope_canfd_eye_control", action="pause")
+        r = await c.call("scope_canfd_eye_control", action="resume")
+        assert "auto_setup" not in r
+        # outside the eye view a capture leaves STOP as before
+        await c.call("scope_canfd_eye_control", action="exit")
+        r = await c.call("scope_capture", channels=["CH1"])
+        assert any("now in STOP" in x for x in r["caveats"])

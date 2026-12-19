@@ -720,6 +720,14 @@ def _eye_result_dict(r: Any, cfg: Any) -> dict[str, Any]:
         caveats.append("the eye view is not shown on the scope: scope_canfd_eye_control(action='start')")
     elif d["state"] == "done":
         caveats.append("the test ended (test_waveforms reached or stop_on_fail): reset to run again")
+    st = cfg.auto_status
+    if st & EYE.AUTO_NO_SIGNAL:
+        caveats.append("auto setup: " + EYE.auto_status_text(st) + " (check the probes on CANH / CANL, that the bus "
+                       "has traffic, and the channel scales; or set threshold_mv / band_mv by hand)")
+    if st & EYE.AUTO_MASK_WARN:
+        caveats.append("auto setup: the keep-out mask does not fit the measured levels (its centre is more than a "
+                       "quarter swing off the threshold, or it is taller than the swing): set mask_centre_mv / "
+                       "mask_half_height_mv with scope_canfd_eye_config")
     if d["captures"] and not d["waveforms"]["tested"]:
         caveats.append("captures arrive but none had a usable bit run in the chosen phase: check bit rates, phase, "
                        "record length and the time base")
@@ -727,7 +735,10 @@ def _eye_result_dict(r: Any, cfg: Any) -> dict[str, Any]:
     return {"ok": True, "result": d, "config": {"nominal_bps": cfg.nominal_bps, "data_bps": cfg.data_bps,
                                                 "phase": EYE.PHASE_NAMES[cfg.phase] if cfg.phase < 2 else cfg.phase,
                                                 "probe": EYE.PROBE_NAMES[cfg.probe] if cfg.probe < 3 else cfg.probe,
-                                                "display": EYE.display_describe(cfg.display)},
+                                                "display": EYE.display_describe(cfg.display),
+                                                "threshold_mv": cfg.threshold_mv, "hysteresis_mv": cfg.hysteresis_mv,
+                                                "auto_setup": "off" if cfg.flags & EYE.FLAG_AUTO_OFF else "on",
+                                                "auto_status": EYE.auto_status_describe(cfg.auto_status)},
             "caveats": caveats}
 
 
@@ -2570,6 +2581,11 @@ def build_server(cfg: ServerConfig | None = None) -> tuple[FastMCP, Session]:
             s = sess.get_scope()
             chans = _channels_arg(channels, [CHANNEL_NAMES[c] for c in (0, 1) if s.get_channel(c).enable] or ["CH1"])
             restore: str | None = None
+            # canfd-render: the eye folds the scope's RUN captures; a host single leaves STOP, so RUN comes back after it
+            eye_run = False
+            if s.has_eye:
+                st0 = s.status()
+                eye_run = st0.display_mode == P.DisplayMode.CANFD_EYE and st0.run_state == P.RunState.RUN
             if peak:
                 if not s.profile().has(P.Caps.PEAK_DETECT):
                     raise ToolError("scope_capture(peak=true): no peak detect in this firmware's caps (PEAK_DETECT, "
@@ -2604,9 +2620,13 @@ def build_server(cfg: ServerConfig | None = None) -> tuple[FastMCP, Session]:
                     s.set_decim(restore)
                     notes.append(f"peak detect was switched on for this capture and the Filter set back to "
                                  f"'{restore}'")
+                if eye_run:
+                    s.set_acq_state(True)
+                    notes.append("the CAN FD eye view is shown: RUN was restored after this capture so the eye keeps "
+                                 "folding (the capture itself was folded into it too)")
             out = _capture_result(sess, cap, "peak" if cap.peak else "capture", window=w,
                                   preview_points=preview_points)
-            if s.shared:
+            if s.shared and not eye_run:
                 notes.append("the scope screen shows this capture and the scope is now in STOP; "
                              "scope_acquisition_control(action='run') resumes its own acquisition")
             out["caveats"] = notes + out["caveats"]
@@ -3542,11 +3562,40 @@ def build_server(cfg: ServerConfig | None = None) -> tuple[FastMCP, Session]:
 
     def _eye_device_error(tool: str, e: DeviceError) -> ToolError | None:
         if e.status == P.Status.E_BAD_ARG and e.cmd == P.Cmd.EYE_SET_CFG:
-            return ToolError(f"{tool}: {EYE.cfg_error_text(e.detail)} (nothing was changed; {e})")
+            hint = "; a firmware before 0.4.5 (canfd-render) has no auto_setup switch" if e.detail == 53 else ""
+            return ToolError(f"{tool}: {EYE.cfg_error_text(e.detail)} (nothing was changed{hint}; {e})")
         if e.status == P.Status.E_STATE and e.cmd == P.Cmd.EYE_CTRL:
             return ToolError(f"{tool}: a host single capture is pending and start would switch roll off: stop it "
                              f"first (scope_acquisition_control action='stop') ({e})")
         return None
+
+    def _eye_auto_changes(s: Scope, cfg: Any, before: tuple, notes: list[str]) -> dict[str, Any]:
+        """What a start from off changed (the auto setup's preset): GET_TRIGGER / GET_TIMEBASE / GET_DECIM /
+        GET_STATUS before and after."""
+        on = not cfg.flags & EYE.FLAG_AUTO_OFF
+        t0, tb0, d0, st0 = before
+        t1, tb1, d1, st1 = s.get_trigger(cached=False), s.get_timebase(cached=False), s.get_decim(), s.status()
+        ch: dict[str, Any] = {}
+        for k, f in (("trigger_source", lambda t: CHANNEL_NAMES[t.source] if t.source < 2 else t.source),
+                     ("trigger_edge", lambda t: ("rising", "falling")[t.edge & 1]),
+                     ("trigger_mode", lambda t: P.TRIG_MODES[t.mode] if t.mode < 3 else t.mode),
+                     ("pretrigger_samples", lambda t: t.pretrigger_samples),
+                     ("total_samples", lambda t: t.total_samples)):
+            if f(t0) != f(t1):
+                ch[k] = [f(t0), f(t1)]
+        if tb0.sample_rate_hz != tb1.sample_rate_hz or tb0.timeperdiv_index != tb1.timeperdiv_index:
+            ch["sample_rate_hz"] = [tb0.sample_rate_hz, tb1.sample_rate_hz]
+        if d0.filter_setting != d1.filter_setting:
+            ch["filter"] = [d0.filter_setting, d1.filter_setting]
+        if st0.run_state != st1.run_state:
+            ch["run_state"] = [P.RunState(st0.run_state).name, P.RunState(st1.run_state).name]
+        if on and not cfg.auto_status & EYE.AUTO_PRESET:
+            notes.append("auto setup is on but the scope reports no preset (CFG byte 63 = 0): its firmware predates "
+                         "Auto setup (0.4.5, canfd-render); set the acquisition by hand")
+        elif on and ch:
+            notes.append("auto setup changed the acquisition: " + ", ".join(f"{k} {v[0]} -> {v[1]}"
+                                                                            for k, v in ch.items()))
+        return {"enabled": on, "status": EYE.auto_status_describe(cfg.auto_status), "changed": ch}
 
     @register(1, title="CAN FD eye: configuration")
     async def scope_canfd_eye_config(
@@ -3620,6 +3669,12 @@ def build_server(cfg: ServerConfig | None = None) -> tuple[FastMCP, Session]:
         guides: Annotated[bool | None, Field(
             description="graded: draw the decision guides (Dom / Th / Rec levels, mask extent, sample point; on by "
                         "default)")] = None,
+        auto_setup: Annotated[bool | None, Field(
+            description="Auto setup at the next start from off (on by default; CFG flags bit 1 = off): the "
+                        "acquisition preset (filter off, 16,382-sample record, pretrigger 1,500, Auto trigger on "
+                        "the probe's channel and dominant edge, 500 ns/div at 200 MS/s, RUN), then threshold, "
+                        "hysteresis, band and range from the measured recessive / dominant levels and the trigger "
+                        "level midway. Off: start uses the settings as they are. Changing it clears nothing")] = None,
     ) -> dict[str, Any]:
         """The CAN / CAN FD eye diagram's settings on the scope (caps bit 30 CANFD_EYE): bit rates, the phase
         folded, probe mode, clock, threshold / hysteresis / band, vertical range, sample point, the keep-out mask and
@@ -3627,7 +3682,9 @@ def build_server(cfg: ServerConfig | None = None) -> tuple[FastMCP, Session]:
         reads. Changing the rates, phase, probe, clock, levels or range clears the map and the counters; the sample
         point, mask, limits and criterion clear the counters only. Every voltage default is a user-configurable
         default whose source is unverified (no ISO 11898 text was checked); the mask is a user keep-out region, not a
-        standard compliance mask. Start the eye with scope_canfd_eye_control."""
+        standard compliance mask. Auto setup (auto_setup, on by default) sets the acquisition and the levels at the
+        next start from off; setting levels, range, probe or defaults by hand while it measures ends it. Start the eye
+        with scope_canfd_eye_control."""
         given = {k: v for k, v in {
             "nominal_bps": nominal_bps, "data_bps": data_bps, "phase": phase, "probe": probe, "clock": clock,
             "sync_edge": sync_edge, "threshold_mv": threshold_mv, "hysteresis_mv": hysteresis_mv, "band_mv": band_mv,
@@ -3638,7 +3695,8 @@ def build_server(cfg: ServerConfig | None = None) -> tuple[FastMCP, Session]:
             "persistence": persistence, "criterion": criterion, "fail_limit": fail_limit,
             "stop_on_fail": stop_on_fail, "test_waveforms": test_waveforms,
             "sp_tolerance_ppm": sp_tolerance_ppm, "render": render, "palette": palette,
-            "intensity": intensity, "interp": interp, "guides": guides}.items() if v is not None}
+            "intensity": intensity, "interp": interp, "guides": guides, "auto_setup": auto_setup}.items()
+            if v is not None}
         if defaults:
             given["defaults"] = True
         if limits_off:
@@ -3725,6 +3783,9 @@ def build_server(cfg: ServerConfig | None = None) -> tuple[FastMCP, Session]:
                         d = (d & ~EYE.DISP_NOGUIDES) | (0 if guides else EYE.DISP_NOGUIDES)
                     req.display = d
                     m |= EYE.M_PERSIST
+                if auto_setup is not None:
+                    req.flags = (req.flags & ~EYE.FLAG_AUTO_OFF) | (0 if auto_setup else EYE.FLAG_AUTO_OFF)
+                    m |= EYE.M_PERSIST
                 if criterion is not None or fail_limit is not None or stop_on_fail is not None or \
                         test_waveforms is not None:
                     req.criterion = EYE.CRITERION_NAMES.index(criterion) if criterion is not None else req.criterion
@@ -3776,7 +3837,11 @@ def build_server(cfg: ServerConfig | None = None) -> tuple[FastMCP, Session]:
         the screen shows the map, the mask and the live counters (waveforms tested / failed, bits, hits, PASS / FAIL).
         Returns the result as scope_canfd_eye_result. Set the scope up first: CH1 on CANH and CH2 on CANL (diff) at
         about 0.5-1 V/div, a fast time base (see suggested_sample_rate of scope_canfd_eye_config) and a long record
-        (scope_set_trigger total_samples near 16,000) so a capture holds frames with idle around them. Tell the
+        (scope_set_trigger total_samples near 16,000) so a capture holds frames with idle around them. With Auto
+        setup on (the default; scope_canfd_eye_config auto_setup) a start from off does that itself: filter off,
+        16,382 samples, Auto trigger on the probe's channel, 500 ns/div at 200 MS/s, RUN; the captures after it
+        measure the recessive / dominant levels and set threshold, hysteresis, band, range and the trigger level
+        (auto_setup.changed lists what the start changed; result.config.auto_status what was measured). Tell the
         person what changed on their screen."""
         a = {"status": EYE.A_STATUS, "start": EYE.A_START, "resume": EYE.A_START, "pause": EYE.A_PAUSE,
              "reset": EYE.A_RESET, "exit": EYE.A_EXIT}[action]
@@ -3785,6 +3850,9 @@ def build_server(cfg: ServerConfig | None = None) -> tuple[FastMCP, Session]:
         def go() -> dict[str, Any]:
             notes = sess.ensure_control() if a != EYE.A_STATUS else []
             s = _eye_scope(tool)
+            before = None
+            if a == EYE.A_START and s.eye_result().state == EYE.ST_OFF:
+                before = (s.get_trigger(cached=False), s.get_timebase(cached=False), s.get_decim(), s.status())
             try:
                 r = s.eye_ctrl(a)
             except DeviceError as e:
@@ -3794,7 +3862,10 @@ def build_server(cfg: ServerConfig | None = None) -> tuple[FastMCP, Session]:
                 raise
             if a == EYE.A_START:
                 s.invalidate()  # start may have switched roll off or closed the Frequency response view
-            out = _eye_result_dict(r, s.eye_get_cfg())
+            cfg = s.eye_get_cfg()
+            out = _eye_result_dict(r, cfg)
+            if before is not None:
+                out["auto_setup"] = _eye_auto_changes(s, cfg, before, notes)
             out["caveats"] = notes + out["caveats"]
             out["applied"] = {"action": action}
             return out
