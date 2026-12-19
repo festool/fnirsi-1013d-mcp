@@ -1,0 +1,227 @@
+//----------------------------------------------------------------------------------------------------------------------------------
+// eye_core.h - CAN / CAN FD eye diagram and mask test engine (phase P4, docs/plans/canfd-eye-design.md).
+//
+// Integer only, no globals, no hardware: builds for the scope and on the host (host_tests/test_eye.c, eye_cli.c). The
+// Python reference mcp/src/fnirsi1013d/canfd_eye.py implements the same arithmetic step by step and must give the same
+// map, column statistics and counters for the same input (mcp/tests/test_canfd_eye.py runs both).
+//
+// Per capture (eye_add_capture): codes -> mV through a table per channel, edges by a hysteresis comparator with the
+// threshold crossing interpolated (Q16 samples), segments between bus-idle gaps, bit-rate phases told apart by run
+// lengths (no frame decoder), a constant-frequency clock fitted per run, every sample of a run of the phase shown folded
+// into a 2-UI map, tested against the mask and the limit lines and added to per-phase-column statistics.
+//----------------------------------------------------------------------------------------------------------------------------------
+
+#ifndef EYE_CORE_H
+#define EYE_CORE_H
+
+#include <stdint.h>
+
+//Map geometry: 182 phase columns per UI, 2 UI shown (-0.5 .. 1.5 UI), 200 rows (row 0 = v_max)
+#define EYE_UI_COLS        182
+#define EYE_W              (2 * EYE_UI_COLS)
+#define EYE_H              200
+#define EYE_HALF_COLS      (EYE_UI_COLS / 2)
+
+#define EYE_MAX_SAMPLES    16384
+#define EYE_MAX_EDGES      2048
+#define EYE_MIN_RUN_EDGES  3
+#define EYE_IDLE_BITS      8          //an interval longer than 8 nominal bits ends a segment (bus idle)
+#define EYE_KMAX_N         10         //longest run (bits) compatible with the nominal rate
+#define EYE_KMAX_D         5          //longest run compatible with the data rate
+#define EYE_TOL_DIV        5          //compatible: |d - k T| <= T / 5
+#define EYE_FIT_LIM_DIV    64         //recovered T within T / 64 of the configured one, else the fixed T
+#define EYE_MIN_T_SAMPLES  4          //runs with fewer samples per UI are not folded
+#define EYE_FEW_SPU        10         //warn below 10 samples per UI
+
+//Memory the caller provides (bytes)
+#define EYE_MEM_MAP        (EYE_W * EYE_H * 2)
+#define EYE_MEM_WORK       (EYE_MAX_SAMPLES * 2)
+#define EYE_MEM_EDGES      (EYE_MAX_EDGES * 8)
+#define EYE_MEM_COLS       (EYE_UI_COLS * 12)
+
+//Configuration values (protocol 1.35 CFG body, docs/plans/canfd-eye-design.md section 7.1)
+#define EYE_PHASE_NOMINAL  0
+#define EYE_PHASE_DATA     1
+#define EYE_PROBE_DIFF     0
+#define EYE_PROBE_CH1      1
+#define EYE_PROBE_CH2      2
+#define EYE_CLOCK_RECOVERED 0
+#define EYE_CLOCK_FIXED    1
+#define EYE_SYNC_BOTH      0
+#define EYE_SYNC_RISING    1
+#define EYE_SYNC_FALLING   2
+#define EYE_MASK_OFF       0
+#define EYE_MASK_RECT      1
+#define EYE_MASK_HEX       2
+#define EYE_PERSIST_INF    0
+#define EYE_CRIT_HITS      0
+#define EYE_CRIT_WAVEFORMS 1
+#define EYE_FLAG_STOP_ON_FAIL 0x01
+#define EYE_LIMIT_HI_OFF   32767
+#define EYE_LIMIT_LO_OFF   (-32768)
+
+//States, verdicts, warnings (RESULT body bytes 0, 1, 3)
+#define EYE_ST_OFF         0
+#define EYE_ST_RUNNING     1
+#define EYE_ST_PAUSED      2
+#define EYE_ST_DONE        3
+#define EYE_V_NONE         0
+#define EYE_V_PASS         1
+#define EYE_V_FAIL         2
+#define EYE_W_FEW_SPU      0x01
+#define EYE_W_CLIPPED      0x02
+#define EYE_W_NO_EDGES     0x04
+#define EYE_W_RATE         0x08
+#define EYE_W_CH_OFF       0x10
+#define EYE_W_OVERFLOW     0x20
+
+//Interval classes (eye_classify)
+#define EYE_C_NEITHER      0
+#define EYE_C_N_ONLY       1
+#define EYE_C_D_ONLY       2
+#define EYE_C_BOTH         3
+
+typedef struct
+{
+  uint32_t nominal_bps;
+  uint32_t data_bps;
+  uint8_t  phase;
+  uint8_t  probe;
+  uint8_t  clock;
+  uint8_t  sync_edge;
+  int16_t  threshold_mv;
+  uint16_t hysteresis_mv;
+  int16_t  band_lo_mv;
+  int16_t  band_hi_mv;
+  int16_t  v_min_mv;
+  int16_t  v_max_mv;
+  uint16_t sp_nominal_pm;
+  uint16_t sp_data_pm;
+  uint8_t  mask_shape;
+  uint8_t  persist;
+  uint16_t mask_hw_pm;
+  uint16_t mask_corner_pm;
+  int16_t  mask_vc_mv;
+  uint16_t mask_hh_mv;
+  int16_t  mask_margin_pct;
+  int16_t  limit_hi_mv;
+  int16_t  limit_lo_mv;
+  uint8_t  criterion;
+  uint8_t  flags;
+  uint16_t fail_limit;
+  uint32_t test_waveforms;
+  uint16_t sp_tol_ppm;
+} eye_cfg;
+
+typedef struct
+{
+  int32_t  t;                       //crossing time, Q16 samples
+  uint8_t  pol;                     //1 rising (to the high state), 0 falling
+  uint8_t  cls;                     //class of the interval to the next edge (EYE_C_*)
+  uint16_t pad;
+} eye_edge;
+
+typedef struct
+{
+  int16_t  min_hi;                  //lowest sample at or above the threshold (32767: none)
+  int16_t  max_lo;                  //highest sample below it (-32768: none)
+  uint32_t band;                    //samples inside the indeterminate band
+  uint32_t total;
+} eye_col;
+
+typedef struct
+{
+  uint16_t *map;                    //EYE_W x EYE_H, row-major (map[row * EYE_W + x])
+  int16_t  *work;                   //EYE_MAX_SAMPLES mV
+  eye_edge *edges;                  //EYE_MAX_EDGES
+  eye_col  *cols;                   //EYE_UI_COLS
+
+  eye_cfg  cfg;
+
+  uint8_t  state, verdict, warn, last_warn;
+  uint32_t captures, wfm_tested, wfm_failed, uis_tested, uis_failed, mask_hits, limit_hits;
+  uint64_t samples;
+  uint32_t edges_used, runs, seq, map_max;
+  uint32_t sample_ps, t_shown_q16;
+  uint32_t nedges;                  //edges of the last capture
+
+  //TIE (ps) and the recovered rate (ppm) since the reset
+  int64_t  tie_sum;
+  uint64_t tie_sq;
+  int32_t  tie_min, tie_max;
+  uint32_t tie_n;
+  int64_t  ppm_sum;
+  uint32_t ppm_n;
+
+  //Per capture
+  uint32_t cap_uis, cap_hits;
+} eye_state;
+
+typedef struct
+{
+  uint8_t  state, verdict, phase, warn;
+  uint32_t captures, wfm_tested, wfm_failed, uis_tested, uis_failed, mask_hits, limit_hits;
+  uint64_t samples;
+  uint32_t edges_used, runs, sample_ps, ui_ps;
+  int32_t  rate_ppm;
+  uint32_t tie_rms_ps, tie_pp_ps;
+  int16_t  eye_height_mv;
+  uint16_t eye_width_pm, sp_lo_pm, sp_hi_pm, sp_rec_pm, sp_cfg_pm, centre_pm, spu_x10;
+  uint16_t map_w, map_h;
+  uint32_t map_max, seq;
+} eye_result;
+
+#define EYE_CFG_LEN        64
+#define EYE_RESULT_LEN     96
+#define EYE_PM_NONE        0xFFFF
+#define EYE_HEIGHT_NONE    (-32768)
+
+//Integer helpers shared with the Python reference (b > 0): rounding half away from zero, floor
+int64_t  eye_div_round(int64_t a, int64_t b);
+int64_t  eye_floor_div(int64_t a, int64_t b);
+uint64_t eye_isqrt64(uint64_t v);
+
+//Bit period in Q16 samples: 10^12 x 2^16 / (bps x sample_ps), floor
+uint32_t eye_bit_q16(uint32_t bps, uint32_t sample_ps);
+
+//Configuration: defaults per probe mode, the check (-1 = valid, else the CFG body offset of the first bad field), the
+//wire format (64 bytes; mask and effects at 0..7 are the caller's)
+void     eye_cfg_defaults(eye_cfg *c, uint8_t probe);
+int      eye_cfg_check(const eye_cfg *c);
+void     eye_cfg_pack(const eye_cfg *c, uint8_t *p);
+void     eye_cfg_unpack(eye_cfg *c, const uint8_t *p);
+uint16_t eye_cfg_sp_pm(const eye_cfg *c);                   //the sample point of the phase shown
+
+//State: buffers given by the caller, configuration, clearing
+void     eye_init(eye_state *s, uint16_t *map, int16_t *work, eye_edge *edges, eye_col *cols);
+void     eye_set_cfg(eye_state *s, const eye_cfg *c);       //no clearing: the caller decides (eye_clear_*)
+void     eye_clear_map(eye_state *s);
+void     eye_clear_counts(eye_state *s);                    //counters, verdict, statistics, TIE
+
+//One capture: CH1 and CH2 codes (n samples each; the probe mode picks), the sample period, code -> mV tables. Returns
+//the samples folded. Does nothing unless the state is EYE_ST_RUNNING.
+uint32_t eye_add_capture(eye_state *s, const uint8_t *ch1, const uint8_t *ch2, uint32_t n, uint32_t sample_ps,
+                         const int16_t *lut1, const int16_t *lut2);
+
+//Building blocks (exported for the tests)
+uint32_t eye_edges(const int16_t *v, uint32_t n, int16_t thr, uint16_t hyst, eye_edge *e, uint32_t max, int *overflow);
+int      eye_compatible(int32_t d, int32_t t, int32_t kmax);
+uint8_t  eye_classify(int32_t d, uint32_t tn, uint32_t td);
+int      eye_mask_inside(int32_t dx_q16, int32_t dy_mv, int32_t w_q16, int32_t c_q16, int32_t h_mv);
+
+//Results computed from the counters and the column statistics
+void     eye_result_get(const eye_state *s, eye_result *r);
+void     eye_result_pack(const eye_result *r, uint8_t *p);
+
+//Mask outline for drawing: up to 6 vertices in map coordinates x Q4 (x 0 .. EYE_W x 16, y 0 .. EYE_H x 16), the
+//vertices of the copy centred in the shown UI (0 .. 1 UI). Returns the vertex count (0: no mask).
+uint32_t eye_mask_outline(const eye_state *s, int32_t *x_q4, int32_t *y_q4);
+//Row of a voltage (Q4, may lie outside the map)
+int32_t  eye_row_q4(const eye_state *s, int32_t mv);
+
+//Display: decay every cell by k16 (65536 = none) with a dither seed; paint 2 x 2 pixel blocks through a 256-entry
+//palette (entry 0 = empty cell) with square-root brightness of count / map_max
+void     eye_decay(eye_state *s, uint32_t k16, uint32_t seed);
+void     eye_render(const eye_state *s, uint16_t *dst, uint32_t stride, const uint16_t *pal);
+
+#endif

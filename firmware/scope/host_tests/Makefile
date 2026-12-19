@@ -16,7 +16,7 @@ CMDS_SRCS  := $(SRC)/pc_cmds.c $(SRC)/gen_pat.c $(SRC)/enc_heal.c $(SRC)/cap_sta
 CMDS_DEPS  := $(CMDS_SRCS) $(PROTO_SRCS) $(SRC)/disp_rate.h $(SRC)/enc_heal.h $(SRC)/pc_cmds.h $(SRC)/pc_hal.h $(SRC)/pc_decim.h $(SRC)/pc_seq.h $(SRC)/adc_cal.h $(SRC)/acal_track.h $(SRC)/pc_protocol.h $(SRC)/pc_ident.h $(SRC)/pc_report.h $(SRC)/pc_life.h $(SRC)/gen_pat.h mock_hal.h test_util.h
 
 .PHONY: all test test-arm vectors clean
-all: $(OUT)/test_protocol $(OUT)/test_rx_ring $(OUT)/vector_check $(OUT)/decim_check $(OUT)/test_session $(OUT)/test_session_debug $(OUT)/fft_cli $(OUT)/test_spec_fmt $(OUT)/test_adc_cal $(OUT)/test_phosphor $(OUT)/test_mmu $(OUT)/test_usbw $(OUT)/test_acal_track $(OUT)/test_cal_wizard $(OUT)/test_enc_heal $(OUT)/test_cap_stage $(OUT)/test_cap_hw $(OUT)/test_diag $(OUT)/test_ui $(OUT)/test_touch_pick $(OUT)/test_tb_view $(OUT)/test_seq $(OUT)/seq_check $(OUT)/test_ui_diag $(OUT)/bode_cli $(OUT)/test_bode_sweep $(OUT)/test_fpga_bus $(OUT)/test_slider_ov $(OUT)/test_acq_view $(OUT)/test_sinc_view $(OUT)/test_spec_zoom $(OUT)/test_trig_ui $(OUT)/test_peak_bars $(OUT)/test_log $(OUT)/test_roll $(OUT)/test_settings
+all: $(OUT)/test_protocol $(OUT)/test_rx_ring $(OUT)/vector_check $(OUT)/decim_check $(OUT)/test_session $(OUT)/test_session_debug $(OUT)/fft_cli $(OUT)/test_spec_fmt $(OUT)/test_adc_cal $(OUT)/test_phosphor $(OUT)/test_mmu $(OUT)/test_usbw $(OUT)/test_acal_track $(OUT)/test_cal_wizard $(OUT)/test_enc_heal $(OUT)/test_cap_stage $(OUT)/test_cap_hw $(OUT)/test_diag $(OUT)/test_ui $(OUT)/test_touch_pick $(OUT)/test_tb_view $(OUT)/test_seq $(OUT)/seq_check $(OUT)/test_ui_diag $(OUT)/bode_cli $(OUT)/test_bode_sweep $(OUT)/test_fpga_bus $(OUT)/test_slider_ov $(OUT)/test_acq_view $(OUT)/test_sinc_view $(OUT)/test_spec_zoom $(OUT)/test_trig_ui $(OUT)/test_peak_bars $(OUT)/test_log $(OUT)/test_roll $(OUT)/test_settings $(OUT)/test_eye $(OUT)/eye_cli
 
 $(OUT):
 	mkdir -p $@
@@ -151,6 +151,14 @@ $(OUT)/test_roll: test_roll.c test_util.h $(ROLL_SRCS) fpga_model.h $(SRC)/fpga_
 $(OUT)/test_settings: test_settings.c test_util.h $(SRC)/settings_check.c $(SRC)/settings_check.h $(SRC)/adc_cal.c $(SRC)/adc_cal.h $(SRC)/gen_pat.c $(SRC)/gen_pat.h $(SRC)/pc_cmds.h | $(OUT)
 	$(CC) $(CFLAGS) -o $@ test_settings.c $(SRC)/settings_check.c $(SRC)/adc_cal.c $(SRC)/gen_pat.c
 
+# P4 (protocol 1.35): the CAN / CAN FD eye engine (eye_core.c); eye_cli is its filter for the Python reference check
+# (mcp/tests/test_canfd_eye.py builds it on its own when this one is not there)
+$(OUT)/test_eye: test_eye.c test_util.h $(SRC)/eye_core.c $(SRC)/eye_core.h | $(OUT)
+	$(CC) $(CFLAGS) -o $@ test_eye.c $(SRC)/eye_core.c -lm
+
+$(OUT)/eye_cli: eye_cli.c $(SRC)/eye_core.c $(SRC)/eye_core.h | $(OUT)
+	$(CC) $(CFLAGS) -o $@ eye_cli.c $(SRC)/eye_core.c
+
 $(OUT)/test_phosphor: test_phosphor.c test_util.h $(SRC)/phos_map.c $(SRC)/phos_map.h | $(OUT)
 	$(CC) $(CFLAGS) -o $@ test_phosphor.c $(SRC)/phos_map.c
 
@@ -214,6 +222,7 @@ test: all
 	$(OUT)/test_roll
 	$(OUT)/test_seq
 	$(OUT)/test_phosphor
+	$(OUT)/test_eye
 	$(OUT)/test_mmu
 	$(OUT)/test_usbw
 	$(OUT)/test_diag

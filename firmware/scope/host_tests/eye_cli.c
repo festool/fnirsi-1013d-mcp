@@ -1,0 +1,98 @@
+// eye_cli.c - the eye engine (eye_core.c) as a filter for the Python reference check (mcp/tests/test_canfd_eye.py).
+//
+// stdin:  "EYE1", u32 n, u32 sample_ps, u32 captures, the 64-byte CFG body, lut1[256] i16, lut2[256] i16, then per capture
+//         ch1[n] and ch2[n] codes (all little-endian)
+// stdout: the 96-byte RESULT body, the map (EYE_W x EYE_H u16, row-major), the column statistics (EYE_UI_COLS x
+//         {i16 min_hi, i16 max_lo, u32 band, u32 total}), u32 edges of the last capture
+
+#include <stdio.h>
+#include <stdint.h>
+#include <string.h>
+
+#include "eye_core.h"
+
+static uint16_t map[EYE_W * EYE_H];
+static int16_t  work[EYE_MAX_SAMPLES];
+static eye_edge edges[EYE_MAX_EDGES];
+static eye_col  cols[EYE_UI_COLS];
+static uint8_t  ch1[EYE_MAX_SAMPLES], ch2[EYE_MAX_SAMPLES];
+
+static uint32_t rd32(const uint8_t *p) { return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24); }
+
+static int rd(void *p, size_t n) { return fread(p, 1, n, stdin) == n; }
+
+static void wr16(uint32_t v) { uint8_t b[2] = { (uint8_t)v, (uint8_t)(v >> 8) }; fwrite(b, 1, 2, stdout); }
+static void wr32(uint32_t v) { wr16(v); wr16(v >> 16); }
+
+int main(void)
+{
+  eye_state  s;
+  eye_cfg    c;
+  eye_result r;
+  uint8_t    hdr[16], cfg[EYE_CFG_LEN], lb[1024], out[EYE_RESULT_LEN];
+  int16_t    lut1[256], lut2[256];
+  uint32_t   n, ps, ncap, i;
+
+  if(!rd(hdr, 16) || memcmp(hdr, "EYE1", 4) || !rd(cfg, sizeof(cfg)) || !rd(lb, sizeof(lb)))
+  {
+    fprintf(stderr, "eye_cli: bad input\n");
+    return 2;
+  }
+
+  n    = rd32(hdr + 4);
+  ps   = rd32(hdr + 8);
+  ncap = rd32(hdr + 12);
+
+  if(n > EYE_MAX_SAMPLES)
+  {
+    fprintf(stderr, "eye_cli: n > %u\n", EYE_MAX_SAMPLES);
+    return 2;
+  }
+
+  for(i = 0; i < 256; i++)
+  {
+    lut1[i] = (int16_t)(lb[2 * i] | (lb[2 * i + 1] << 8));
+    lut2[i] = (int16_t)(lb[512 + 2 * i] | (lb[512 + 2 * i + 1] << 8));
+  }
+
+  eye_init(&s, map, work, edges, cols);
+  eye_cfg_unpack(&c, cfg);
+
+  if(eye_cfg_check(&c) >= 0)
+  {
+    fprintf(stderr, "eye_cli: CFG field at offset %d invalid\n", eye_cfg_check(&c));
+    return 2;
+  }
+
+  eye_set_cfg(&s, &c);
+  s.state = EYE_ST_RUNNING;
+
+  for(i = 0; i < ncap; i++)
+  {
+    if(!rd(ch1, n) || !rd(ch2, n))
+    {
+      fprintf(stderr, "eye_cli: short capture %u\n", i);
+      return 2;
+    }
+
+    eye_add_capture(&s, ch1, ch2, n, ps, lut1, lut2);
+  }
+
+  eye_result_get(&s, &r);
+  eye_result_pack(&r, out);
+  fwrite(out, 1, sizeof(out), stdout);
+
+  for(i = 0; i < EYE_W * EYE_H; i++)
+    wr16(map[i]);
+
+  for(i = 0; i < EYE_UI_COLS; i++)
+  {
+    wr16((uint16_t)cols[i].min_hi);
+    wr16((uint16_t)cols[i].max_lo);
+    wr32(cols[i].band);
+    wr32(cols[i].total);
+  }
+
+  wr32(s.nedges);
+  return 0;
+}

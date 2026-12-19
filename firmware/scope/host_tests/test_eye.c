@@ -1,0 +1,622 @@
+// test_eye.c - the CAN / CAN FD eye engine (eye_core.c), run natively: integer helpers, configuration check and wire
+// format, edges with hysteresis, interval classes for several data / nominal ratios, mask geometry, the whole capture
+// path on synthetic CAN FD-like frames (clean, glitch in the mask, rate offset, data phase, sync edges), pass / fail and
+// test length, result layout, decay and render.
+
+#include <stdio.h>
+#include <string.h>
+#include <stdint.h>
+#include <math.h>
+
+#include "eye_core.h"
+#include "test_util.h"
+
+static uint16_t map[EYE_W * EYE_H];
+static int16_t  work[EYE_MAX_SAMPLES];
+static eye_edge edges[EYE_MAX_EDGES];
+static eye_col  cols[EYE_UI_COLS];
+static eye_state st;
+
+static uint8_t  ch1[EYE_MAX_SAMPLES], ch2[EYE_MAX_SAMPLES];
+static int16_t  lut[256];
+static int16_t  v[EYE_MAX_SAMPLES];
+
+//----------------------------------------------------------------------------------------------------------------------------------
+// Synthetic signal: a bit list with a duration per bit (samples), linear edges, uniform noise; code = 128 + mV / 20
+
+static uint32_t lcg = 1;
+
+static double rnd_uniform(void)
+{
+  lcg = lcg * 1103515245u + 12345u;
+  return ((lcg >> 8) & 0xFFFF) / 65535.0 * 2.0 - 1.0;
+}
+
+typedef struct
+{
+  int    nbits;
+  uint8_t bit[2048];
+  double  dur[2048];       //samples
+} bitlist;
+
+static void bl_add(bitlist *b, int bit, double dur, int count)
+{
+  while(count-- > 0 && b->nbits < 2048)
+  {
+    b->bit[b->nbits] = (uint8_t)bit;
+    b->dur[b->nbits] = dur;
+    b->nbits++;
+  }
+}
+
+//Pseudo-random bits with stuffing (no run longer than 5)
+static void bl_random(bitlist *b, double dur, int count, uint32_t seed)
+{
+  int run = 0, last = -1;
+
+  lcg = seed;
+  while(count-- > 0)
+  {
+    int bit = (rnd_uniform() > 0) ? 1 : 0;
+
+    if((bit == last) && (run == 5))
+      bit ^= 1;
+
+    run  = (bit == last) ? run + 1 : 1;
+    last = bit;
+    bl_add(b, bit, dur, 1);
+  }
+}
+
+//One CAN FD-like frame: idle (recessive, 0), SOF (dominant, 1), nominal bits, data bits, nominal tail, idle
+static void bl_frame(bitlist *b, double tn, double td, int nom, int data, int tail, uint32_t seed)
+{
+  bl_add(b, 0, tn, 10);
+  bl_add(b, 1, tn, 1);
+  bl_random(b, tn, nom, seed);
+  if(data)
+    bl_random(b, td, data, seed * 7 + 1);
+  bl_random(b, tn, tail, seed * 13 + 5);
+  bl_add(b, 0, tn, 10);
+}
+
+//Render the bits from sample offset t_start: dominant 2000 mV, recessive 0 mV, linear edges of rise samples, noise
+//+-amp mV
+static void render(const bitlist *b, double t_start, uint32_t n, double rise, double amp, uint32_t seed)
+{
+  uint32_t i;
+  int      k = 0;
+  double   t_bit = 0, t_edge = -1e9, from = 0, to = 0;
+
+  lcg = seed;
+  for(i = 0; i < n; i++)
+  {
+    double t = t_start + i, lvl;
+    long   c;
+
+    while((k < b->nbits) && (t >= t_bit + b->dur[k]))
+    {
+      t_bit += b->dur[k];
+      k++;
+
+      if((k < b->nbits) && (b->bit[k] != b->bit[k - 1]))
+      {
+        t_edge = t_bit;
+        from   = b->bit[k - 1] * 2000.0;
+      }
+    }
+
+    to  = ((k < b->nbits) ? b->bit[k] : 0) * 2000.0;
+    lvl = (t - t_edge < rise) ? from + (to - from) * (t - t_edge) / rise : to;
+    lvl += amp * rnd_uniform();
+    v[i] = (int16_t)lvl;
+
+    c = lround(128 + lvl / 20.0);
+    ch1[i] = (uint8_t)((c < 1) ? 1 : (c > 254) ? 254 : c);
+    ch2[i] = 128;
+  }
+}
+
+static void lut_init(void)
+{
+  int c;
+
+  for(c = 0; c < 256; c++)
+    lut[c] = (int16_t)((c - 128) * 20);
+}
+
+static void start(const eye_cfg *c)
+{
+  eye_init(&st, map, work, edges, cols);
+  eye_set_cfg(&st, c);
+  st.state = EYE_ST_RUNNING;
+}
+
+//----------------------------------------------------------------------------------------------------------------------------------
+
+static void test_helpers(void)
+{
+  T_EQ(eye_div_round(7, 2), 4);
+  T_EQ(eye_div_round(-7, 2), -4);
+  T_EQ(eye_div_round(5, 3), 2);
+  T_EQ(eye_div_round(-5, 3), -2);
+  T_EQ(eye_floor_div(7, 2), 3);
+  T_EQ(eye_floor_div(-7, 2), -4);
+  T_EQ(eye_floor_div(-8, 2), -4);
+  T_EQ(eye_isqrt64(0), 0);
+  T_EQ(eye_isqrt64(99), 9);
+  T_EQ(eye_isqrt64(100), 10);
+  T_EQ(eye_isqrt64(1ull << 62), 1ull << 31);
+  T_EQ(eye_bit_q16(500000, 5000), 400u << 16);
+  T_EQ(eye_bit_q16(5000000, 5000), 40u << 16);
+  T_EQ(eye_bit_q16(2000000, 20000), 25u << 16);
+  T_EQ(eye_bit_q16(0, 5000), 0);
+}
+
+static void test_cfg(void)
+{
+  eye_cfg c, d;
+  uint8_t p[EYE_CFG_LEN];
+  int     pr;
+
+  for(pr = 0; pr < 3; pr++)
+  {
+    eye_cfg_defaults(&c, (uint8_t)pr);
+    T_EQ(eye_cfg_check(&c), -1);
+    T_EQ(c.probe, pr);
+    T_TRUE(c.band_lo_mv < c.threshold_mv && c.threshold_mv < c.band_hi_mv);
+  }
+
+  eye_cfg_defaults(&c, EYE_PROBE_DIFF);
+  T_EQ(c.threshold_mv, 700);
+  T_EQ(c.sp_nominal_pm, 800);
+  T_EQ(c.sp_data_pm, 750);
+
+  c.mask_margin_pct = -20;
+  c.test_waveforms  = 123456;
+  c.limit_lo_mv     = -500;
+  memset(p, 0xAA, sizeof(p));
+  eye_cfg_pack(&c, p);
+  T_EQ(p[8] | (p[9] << 8) | (p[10] << 16), 500000);
+  T_EQ(p[20] | (p[21] << 8), 700);
+  T_EQ(p[62], 0);
+  memset(&d, 0, sizeof(d));
+  eye_cfg_unpack(&d, p);
+  T_MEM(&c, &d, sizeof(c));
+
+  //Errors: the offset of the first bad field
+  eye_cfg_defaults(&c, 0); c.nominal_bps = 5000;                       T_EQ(eye_cfg_check(&c), 8);
+  eye_cfg_defaults(&c, 0); c.data_bps = 400000;                        T_EQ(eye_cfg_check(&c), 12);
+  eye_cfg_defaults(&c, 0); c.data_bps = 0; c.phase = 1;                T_EQ(eye_cfg_check(&c), 16);
+  eye_cfg_defaults(&c, 0); c.probe = 3;                                T_EQ(eye_cfg_check(&c), 17);
+  eye_cfg_defaults(&c, 0); c.sync_edge = 3;                            T_EQ(eye_cfg_check(&c), 19);
+  eye_cfg_defaults(&c, 0); c.band_hi_mv = 500;                         T_EQ(eye_cfg_check(&c), 26);
+  eye_cfg_defaults(&c, 0); c.v_max_mv = -900;                          T_EQ(eye_cfg_check(&c), 30);
+  eye_cfg_defaults(&c, 0); c.sp_data_pm = 990;                         T_EQ(eye_cfg_check(&c), 34);
+  eye_cfg_defaults(&c, 0); c.sp_nominal_pm = 900;                      T_EQ(eye_cfg_check(&c), 38);
+  eye_cfg_defaults(&c, 0); c.sp_nominal_pm = 900; c.mask_shape = 0;    T_EQ(eye_cfg_check(&c), -1);
+  eye_cfg_defaults(&c, 0); c.mask_corner_pm = 151;                     T_EQ(eye_cfg_check(&c), 40);
+  eye_cfg_defaults(&c, 0); c.mask_margin_pct = 101;                    T_EQ(eye_cfg_check(&c), 46);
+  eye_cfg_defaults(&c, 0); c.mask_margin_pct = 40;                     T_EQ(eye_cfg_check(&c), 38);
+  eye_cfg_defaults(&c, 0); c.limit_hi_mv = 0; c.limit_lo_mv = 0;       T_EQ(eye_cfg_check(&c), 48);
+  eye_cfg_defaults(&c, 0); c.criterion = 2;                            T_EQ(eye_cfg_check(&c), 52);
+  eye_cfg_defaults(&c, 0); c.flags = 2;                                T_EQ(eye_cfg_check(&c), 53);
+  eye_cfg_defaults(&c, 0); c.sp_tol_ppm = 50001;                        T_EQ(eye_cfg_check(&c), 60);
+}
+
+static void test_edges(void)
+{
+  int      i, ov;
+  uint32_t m;
+
+  //0 for 10 samples, a ramp of 100 mV per sample to 1000, flat, a ramp down: crossings at 15.0 and 41.5
+  for(i = 0; i < 60; i++)
+    v[i] = (i < 10) ? 0 : (i < 20) ? (int16_t)((i - 10) * 100) : (i < 35) ? 1000 : (i < 45) ? (int16_t)(1000 - (i - 35) * 110) : -100;
+
+  m = eye_edges(v, 60, 500, 100, edges, EYE_MAX_EDGES, &ov);
+  T_EQ(m, 2);
+  T_EQ(ov, 0);
+  T_EQ(edges[0].t, 15 << 16);
+  T_EQ(edges[0].pol, 1);
+  //1000 - 110 k = 500 at k = 4.545...: between samples 39 (560) and 40 (450): 39 + 60 / 110
+  T_EQ(edges[1].t, (39 << 16) + (60 << 16) / 110);
+  T_EQ(edges[1].pol, 0);
+
+  //A wiggle across the threshold inside the hysteresis is not an edge; the edge is the last crossing
+  for(i = 0; i < 40; i++)
+    v[i] = 0;
+  v[10] = 520; v[11] = 480; v[12] = 520; v[13] = 480; v[14] = 540; v[15] = 600; v[16] = 700;
+  for(i = 17; i < 40; i++)
+    v[i] = 800;
+  m = eye_edges(v, 40, 500, 200, edges, EYE_MAX_EDGES, &ov);
+  T_EQ(m, 1);
+  T_EQ(edges[0].t, (13 << 16) + (20 << 16) / 60);
+
+  //Starting inside the band: no edge until the state is known
+  for(i = 0; i < 20; i++)
+    v[i] = (i < 5) ? 500 : 900;
+  m = eye_edges(v, 20, 500, 200, edges, EYE_MAX_EDGES, &ov);
+  T_EQ(m, 0);
+
+  //Overflow
+  for(i = 0; i < 100; i++)
+    v[i] = (i & 2) ? 1000 : 0;
+  m = eye_edges(v, 100, 500, 100, edges, 10, &ov);
+  T_EQ(m, 10);
+  T_EQ(ov, 1);
+}
+
+static void test_classify(void)
+{
+  uint32_t tn = 400u << 16, td = 100u << 16;
+
+  //R = 4 (500 k / 2 M at 200 MSa/s)
+  T_EQ(eye_classify(100 << 16, tn, td), EYE_C_D_ONLY);
+  T_EQ(eye_classify(200 << 16, tn, td), EYE_C_D_ONLY);
+  T_EQ(eye_classify(300 << 16, tn, td), EYE_C_D_ONLY);
+  T_EQ(eye_classify(400 << 16, tn, td), EYE_C_BOTH);
+  T_EQ(eye_classify(500 << 16, tn, td), EYE_C_D_ONLY);
+  T_EQ(eye_classify(800 << 16, tn, td), EYE_C_N_ONLY);
+  T_EQ(eye_classify(2000 << 16, tn, td), EYE_C_N_ONLY);
+  T_EQ(eye_classify(4400 << 16, tn, td), EYE_C_NEITHER);
+  T_EQ(eye_classify(50 << 16, tn, td), EYE_C_NEITHER);
+  T_EQ(eye_classify(120 << 16, tn, td), EYE_C_D_ONLY);       //+20 % of Td: still compatible
+  T_EQ(eye_classify(125 << 16, tn, td), EYE_C_NEITHER);      //+25 %
+
+  //R = 2.5 (2 M / 5 M at 200 MSa/s: 100 / 40 samples)
+  tn = 100u << 16; td = 40u << 16;
+  T_EQ(eye_classify(40 << 16, tn, td), EYE_C_D_ONLY);
+  T_EQ(eye_classify(120 << 16, tn, td), EYE_C_BOTH);         //3 data bits = 1.2 nominal bits: residual exactly T / 5
+  T_EQ(eye_classify(300 << 16, tn, td), EYE_C_N_ONLY);
+
+  //R = 10 (500 k / 5 M at 200 MSa/s)
+  tn = 400u << 16; td = 40u << 16;
+  T_EQ(eye_classify(40 << 16, tn, td), EYE_C_D_ONLY);
+  T_EQ(eye_classify(200 << 16, tn, td), EYE_C_D_ONLY);
+  T_EQ(eye_classify(400 << 16, tn, td), EYE_C_N_ONLY);
+
+  //Classic CAN: no data rate
+  T_EQ(eye_classify(400 << 16, tn, 0), EYE_C_N_ONLY);
+  T_EQ(eye_classify(100 << 16, tn, 0), EYE_C_NEITHER);
+}
+
+static void test_mask(void)
+{
+  int32_t w = 9830, c = 3277, h = 300;    //0.15 UI, 0.05 UI, 300 mV
+
+  T_TRUE(eye_mask_inside(0, 0, w, c, h));
+  T_TRUE(eye_mask_inside(w, 0, w, c, h));
+  T_FALSE(eye_mask_inside(w + 1, 0, w, c, h));
+  T_TRUE(eye_mask_inside(w - c, h, w, c, h));
+  T_FALSE(eye_mask_inside(w - c + 1, h, w, c, h));
+  T_FALSE(eye_mask_inside(0, h + 1, w, c, h));
+  T_TRUE(eye_mask_inside(-(w - c / 2 - 1), -h / 2, w, c, h));
+  T_FALSE(eye_mask_inside(-(w - c / 2) - 20, -h / 2 - 10, w, c, h));
+  //Rectangle
+  T_TRUE(eye_mask_inside(w, h, w, 0, h));
+  T_FALSE(eye_mask_inside(w, h + 1, w, 0, h));
+}
+
+//----------------------------------------------------------------------------------------------------------------------------------
+
+static bitlist bl;
+
+static void make_frames(double tn, double td, uint32_t seed)
+{
+  memset(&bl, 0, sizeof(bl));
+  bl_frame(&bl, tn, td, 20, 48, 12, seed);
+  bl_frame(&bl, tn, td, 20, 48, 12, seed + 1);
+}
+
+static void test_clean_nominal(void)
+{
+  eye_cfg    c;
+  eye_result r;
+  uint32_t   folded;
+
+  lut_init();
+  eye_cfg_defaults(&c, EYE_PROBE_DIFF);
+  c.nominal_bps = 1000000;     //200 samples per bit at 5 ns
+  c.data_bps    = 4000000;     //50
+  start(&c);
+
+  make_frames(200.0, 50.0, 11);
+  render(&bl, 0, 16000, 6.0, 20.0, 3);
+  folded = eye_add_capture(&st, ch1, ch2, 16000, 5000, lut, lut);
+  eye_result_get(&st, &r);
+
+  T_TRUE(folded > 4000);
+  T_EQ(r.captures, 1);
+  T_EQ(r.wfm_tested, 1);
+  T_EQ(r.wfm_failed, 0);
+  T_EQ(r.mask_hits, 0);
+  T_EQ(r.verdict, EYE_V_PASS);
+  T_TRUE(r.runs >= 2);
+  T_TRUE(r.uis_tested >= 30);
+  T_EQ(r.spu_x10, 2000);
+  T_EQ(r.ui_ps, 1000000);
+  T_TRUE(r.eye_height_mv > 1800 && r.eye_height_mv < 2100);
+  T_TRUE(r.sp_lo_pm != EYE_PM_NONE && r.sp_lo_pm < 100);
+  T_TRUE(r.sp_hi_pm > 900);
+  T_EQ(r.sp_rec_pm, 800);
+  T_TRUE(r.tie_rms_ps > 3000 && r.tie_rms_ps < 6000);   //threshold at 35 % of a 6-sample ramp: +-0.9 samples
+  T_TRUE(r.rate_ppm > -2000 && r.rate_ppm < 2000);
+  T_TRUE(st.map_max > 0);
+  T_FALSE(r.warn & (EYE_W_FEW_SPU | EYE_W_NO_EDGES | EYE_W_RATE));
+  printf("  clean nominal: folded %u, runs %u, UIs %u, H %d mV, SP %u..%u, TIE %u ps rms, %d ppm\n", folded, r.runs,
+         r.uis_tested, r.eye_height_mv, r.sp_lo_pm, r.sp_hi_pm, r.tie_rms_ps, r.rate_ppm);
+
+  //The data phase of the same capture
+  c.phase = EYE_PHASE_DATA;
+  start(&c);
+  eye_add_capture(&st, ch1, ch2, 16000, 5000, lut, lut);
+  eye_result_get(&st, &r);
+  T_EQ(r.wfm_tested, 1);
+  T_EQ(r.mask_hits, 0);
+  T_EQ(r.spu_x10, 500);
+  T_TRUE(r.uis_tested >= 36 && r.uis_tested <= 60);
+  T_TRUE(r.sp_lo_pm < 250 && r.sp_hi_pm > 850);
+  T_EQ(r.sp_rec_pm, 750);
+  printf("  clean data: UIs %u, H %d mV, SP %u..%u, centre %u\n", r.uis_tested, r.eye_height_mv, r.sp_lo_pm, r.sp_hi_pm,
+         r.centre_pm);
+}
+
+static void test_glitch_and_verdicts(void)
+{
+  eye_cfg    c;
+  eye_result r;
+  int        i;
+
+  eye_cfg_defaults(&c, EYE_PROBE_DIFF);
+  c.nominal_bps = 1000000;
+  c.data_bps    = 4000000;
+  start(&c);
+
+  make_frames(200.0, 50.0, 21);
+  render(&bl, 0, 16000, 6.0, 20.0, 5);
+
+  //A 700 mV glitch of 20 samples at 80 % of a dominant nominal bit: find a dominant stretch in the head of frame 1
+  for(i = 0; i < 16000; i++)
+    if(ch1[i] > 200 && i > 3200)
+      break;
+  {
+    int k, at = i + 150;
+
+    for(k = at; k < at + 10; k++)
+      ch1[k] = (uint8_t)(128 + 700 / 20);
+  }
+
+  eye_add_capture(&st, ch1, ch2, 16000, 5000, lut, lut);
+  eye_result_get(&st, &r);
+  T_TRUE(r.mask_hits > 0);
+  T_EQ(r.wfm_failed, 1);
+  T_TRUE(r.uis_failed >= 1);
+  T_EQ(r.verdict, EYE_V_FAIL);
+  T_EQ(r.state, EYE_ST_RUNNING);
+
+  //A hit limit above the hits: PASS
+  c.fail_limit = (uint16_t)(r.mask_hits);
+  start(&c);
+  eye_add_capture(&st, ch1, ch2, 16000, 5000, lut, lut);
+  eye_result_get(&st, &r);
+  T_EQ(r.verdict, EYE_V_PASS);
+
+  //Failed waveforms criterion, stop on fail
+  c.criterion = EYE_CRIT_WAVEFORMS;
+  c.fail_limit = 0;
+  c.flags = EYE_FLAG_STOP_ON_FAIL;
+  start(&c);
+  eye_add_capture(&st, ch1, ch2, 16000, 5000, lut, lut);
+  eye_result_get(&st, &r);
+  T_EQ(r.verdict, EYE_V_FAIL);
+  T_EQ(r.state, EYE_ST_DONE);
+  T_EQ(eye_add_capture(&st, ch1, ch2, 16000, 5000, lut, lut), 0);
+  T_EQ(st.captures, 1);
+
+  //Reset brings a DONE run back
+  eye_clear_counts(&st);
+  T_EQ(st.state, EYE_ST_RUNNING);
+  T_EQ(st.verdict, EYE_V_NONE);
+
+  //Test length: DONE after two tested waveforms
+  c.flags = 0;
+  c.test_waveforms = 2;
+  c.criterion = EYE_CRIT_HITS;
+  c.fail_limit = 60000;
+  start(&c);
+  eye_add_capture(&st, ch1, ch2, 16000, 5000, lut, lut);
+  T_EQ(st.state, EYE_ST_RUNNING);
+  eye_add_capture(&st, ch1, ch2, 16000, 5000, lut, lut);
+  T_EQ(st.state, EYE_ST_DONE);
+  T_EQ(st.wfm_tested, 2);
+  T_EQ(st.verdict, EYE_V_PASS);
+
+  //Limit lines: everything above 1500 mV is a hit (the dominant level)
+  eye_cfg_defaults(&c, EYE_PROBE_DIFF);
+  c.nominal_bps = 1000000;
+  c.data_bps    = 4000000;
+  c.mask_shape  = EYE_MASK_OFF;
+  c.limit_hi_mv = 1500;
+  start(&c);
+  eye_add_capture(&st, ch1, ch2, 16000, 5000, lut, lut);
+  T_TRUE(st.limit_hits > 1000);
+  T_EQ(st.mask_hits, 0);
+  T_EQ(st.verdict, EYE_V_FAIL);
+}
+
+static void test_rate_offset_and_sync(void)
+{
+  eye_cfg    c;
+  eye_result r, rf;
+
+  //The transmitter runs 0.5 % slow: 201 samples per bit instead of 200
+  eye_cfg_defaults(&c, EYE_PROBE_DIFF);
+  c.nominal_bps = 1000000;
+  c.data_bps    = 4000000;
+  start(&c);
+  make_frames(201.0, 50.25, 31);
+  render(&bl, 0, 16000, 6.0, 10.0, 7);
+  eye_add_capture(&st, ch1, ch2, 16000, 5000, lut, lut);
+  eye_result_get(&st, &r);
+  T_TRUE(r.rate_ppm < -4000 && r.rate_ppm > -6000);
+  T_FALSE(r.warn & EYE_W_RATE);
+
+  //The fixed clock sees the drift as TIE
+  c.clock = EYE_CLOCK_FIXED;
+  start(&c);
+  eye_add_capture(&st, ch1, ch2, 16000, 5000, lut, lut);
+  eye_result_get(&st, &rf);
+  T_EQ(rf.rate_ppm, 0);
+  T_TRUE(rf.tie_pp_ps > 3 * r.tie_pp_ps);
+  printf("  0.5 %% slow: recovered %d ppm, TIE pp %u ps; fixed TIE pp %u ps\n", r.rate_ppm, r.tie_pp_ps, rf.tie_pp_ps);
+
+  //3 % off: beyond T / 64, the fixed T is used and the result says so
+  c.clock = EYE_CLOCK_RECOVERED;
+  start(&c);
+  make_frames(206.0, 51.5, 31);
+  render(&bl, 0, 16000, 6.0, 10.0, 7);
+  eye_add_capture(&st, ch1, ch2, 16000, 5000, lut, lut);
+  T_TRUE(st.warn & EYE_W_RATE);
+
+  //Rising edges only: fewer edges in the fit than with both
+  c.sync_edge = EYE_SYNC_BOTH;
+  start(&c);
+  make_frames(200.0, 50.0, 41);
+  render(&bl, 0, 16000, 6.0, 10.0, 9);
+  eye_add_capture(&st, ch1, ch2, 16000, 5000, lut, lut);
+  {
+    uint32_t both = st.edges_used;
+
+    c.sync_edge = EYE_SYNC_RISING;
+    start(&c);
+    eye_add_capture(&st, ch1, ch2, 16000, 5000, lut, lut);
+    T_TRUE(st.edges_used > both / 3 && st.edges_used < both * 2 / 3 + 2);
+    T_EQ(st.wfm_tested, 1);
+  }
+}
+
+static void test_partial_and_offsets(void)
+{
+  eye_cfg c;
+
+  eye_cfg_defaults(&c, EYE_PROBE_DIFF);
+  c.nominal_bps = 1000000;
+  c.data_bps    = 4000000;
+
+  //A capture that starts in the middle of a data phase and ends there: no nominal run (no idle on either side)
+  start(&c);
+  memset(&bl, 0, sizeof(bl));
+  bl_random(&bl, 50.0, 400, 77);
+  render(&bl, 0, 16000, 4.0, 10.0, 1);
+  eye_add_capture(&st, ch1, ch2, 16000, 5000, lut, lut);
+  T_EQ(st.wfm_tested, 0);
+  T_EQ(st.samples, 0);
+  T_EQ(st.verdict, EYE_V_NONE);
+
+  //The same as the data phase: folded
+  c.phase = EYE_PHASE_DATA;
+  start(&c);
+  eye_add_capture(&st, ch1, ch2, 16000, 5000, lut, lut);
+  T_EQ(st.wfm_tested, 1);
+  T_TRUE(st.uis_tested > 250);
+
+  //Single-ended CH2 picks CH2 and its table
+  eye_cfg_defaults(&c, EYE_PROBE_CH2);
+  c.nominal_bps = 1000000;
+  c.data_bps = 0;
+  c.threshold_mv = 1000;
+  c.band_lo_mv = 800;
+  c.band_hi_mv = 1200;
+  c.v_min_mv = -500;
+  c.v_max_mv = 2500;
+  c.mask_vc_mv = 1000;
+  start(&c);
+  make_frames(200.0, 200.0, 5);
+  render(&bl, 0, 16000, 6.0, 10.0, 3);
+  memcpy(ch2, ch1, sizeof(ch2));
+  memset(ch1, 128, sizeof(ch1));
+  eye_add_capture(&st, ch1, ch2, 16000, 5000, lut, lut);
+  T_EQ(st.wfm_tested, 1);
+  T_EQ(st.mask_hits, 0);
+}
+
+static void test_result_pack_draw(void)
+{
+  eye_result r;
+  uint8_t    p[EYE_RESULT_LEN];
+  int32_t    x[6], y[6];
+  uint32_t   nv;
+  static uint16_t fb[400 * 728];
+  uint16_t   pal[256];
+  int        i;
+
+  eye_result_get(&st, &r);
+  eye_result_pack(&r, p);
+  T_EQ(p[0], r.state);
+  T_EQ(p[84] | (p[85] << 8), EYE_W);
+  T_EQ(p[86] | (p[87] << 8), EYE_H);
+  T_EQ(p[8] | (p[9] << 8), r.wfm_tested & 0xFFFF);
+  T_EQ((uint32_t)(p[92] | (p[93] << 8) | (p[94] << 16) | ((uint32_t)p[95] << 24)), r.seq);
+
+  //Default hexagon at 80 % of a UI, 700 mV, 300 mV half height on -1000 .. 3000 mV
+  eye_cfg_defaults(&st.cfg, EYE_PROBE_DIFF);
+  nv = eye_mask_outline(&st, x, y);
+  T_EQ(nv, 6);
+  T_EQ(y[0], eye_row_q4(&st, 700));
+  T_EQ(eye_row_q4(&st, 3000), 0);
+  T_EQ(eye_row_q4(&st, -1000), EYE_H * 16);
+  T_EQ(eye_row_q4(&st, 700), (2300 * 200 * 16) / 4000);
+  //x of the centre: (0.8 + 0.5) UI x 182 columns
+  T_TRUE(x[0] < (int32_t)(1.3 * 182 * 16) && x[3] > (int32_t)(1.3 * 182 * 16));
+  T_EQ(x[3] - (int32_t)(1.3 * 182 * 16), (int32_t)(1.3 * 182 * 16) - x[0] + 0);
+  st.cfg.mask_shape = EYE_MASK_RECT;
+  T_EQ(eye_mask_outline(&st, x, y), 4);
+  st.cfg.mask_shape = EYE_MASK_OFF;
+  T_EQ(eye_mask_outline(&st, x, y), 0);
+
+  //Render: empty cells pal[0], the fullest cell pal[255]
+  for(i = 0; i < 256; i++)
+    pal[i] = (uint16_t)(i * 3);
+  memset(map, 0, sizeof(map));
+  map[0] = 10;
+  map[1] = 1;
+  st.map_max = 10;
+  eye_render(&st, fb, 728, pal);
+  T_EQ(fb[0], pal[255]);
+  T_EQ(fb[1], pal[255]);
+  T_EQ(fb[728], pal[255]);
+  T_EQ(fb[729], pal[255]);
+  T_TRUE(fb[2] > pal[0] && fb[2] < pal[255]);
+  T_EQ(fb[4], pal[0]);
+  T_EQ(fb[399 * 728 + 727], pal[0]);
+
+  //Decay: halves (dithered), map_max follows
+  for(i = 0; i < EYE_W * EYE_H; i++)
+    map[i] = 1000;
+  eye_decay(&st, 32768, 0);
+  T_TRUE(map[0] >= 500 && map[0] <= 501);
+  T_TRUE(st.map_max >= 500 && st.map_max <= 501);
+  eye_decay(&st, 65536, 0);
+  T_TRUE(map[0] >= 500 && map[0] <= 501);
+}
+
+int main(void)
+{
+  printf("test_eye: map %u B, work %u B, edges %u B, cols %u B, state %u B\n", (unsigned)EYE_MEM_MAP,
+         (unsigned)EYE_MEM_WORK, (unsigned)EYE_MEM_EDGES, (unsigned)EYE_MEM_COLS, (unsigned)sizeof(eye_state));
+  T_EQ(sizeof(eye_edge), 8);
+  T_EQ(sizeof(eye_col), 12);
+
+  test_helpers();
+  test_cfg();
+  test_edges();
+  test_classify();
+  test_mask();
+  test_clean_nominal();
+  test_glitch_and_verdicts();
+  test_rate_offset_and_sync();
+  test_partial_and_offsets();
+  test_result_pack_draw();
+
+  return t_report("test_eye");
+}

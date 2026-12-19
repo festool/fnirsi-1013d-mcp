@@ -1,0 +1,1098 @@
+//----------------------------------------------------------------------------------------------------------------------------------
+// eye_core.c - CAN / CAN FD eye diagram and mask test engine (see eye_core.h, docs/plans/canfd-eye-design.md section 4).
+// Pure C, host-tested (host_tests/test_eye.c); mcp/src/fnirsi1013d/canfd_eye.py mirrors every integer step.
+//----------------------------------------------------------------------------------------------------------------------------------
+
+#include "eye_core.h"
+
+#include <string.h>
+
+//----------------------------------------------------------------------------------------------------------------------------------
+// Integer helpers (b > 0)
+
+int64_t eye_div_round(int64_t a, int64_t b)
+{
+  return (a >= 0) ? (a + b / 2) / b : -((-a + b / 2) / b);
+}
+
+int64_t eye_floor_div(int64_t a, int64_t b)
+{
+  return (a >= 0) ? a / b : -((-a + b - 1) / b);
+}
+
+uint64_t eye_isqrt64(uint64_t v)
+{
+  uint64_t r = 0, bit = 1ull << 62;
+
+  while(bit > v)
+    bit >>= 2;
+
+  while(bit)
+  {
+    if(v >= r + bit)
+    {
+      v -= r + bit;
+      r  = (r >> 1) + bit;
+    }
+    else
+      r >>= 1;
+
+    bit >>= 2;
+  }
+
+  return r;
+}
+
+uint32_t eye_bit_q16(uint32_t bps, uint32_t sample_ps)
+{
+  uint64_t den = (uint64_t)bps * sample_ps, q;
+
+  if(!den)
+    return 0;
+
+  q = (1000000000000ull << 16) / den;
+
+  return (q > 0x7FFFFFFFull) ? 0x7FFFFFFFu : (uint32_t)q;
+}
+
+//----------------------------------------------------------------------------------------------------------------------------------
+// Configuration
+
+void eye_cfg_defaults(eye_cfg *c, uint8_t probe)
+{
+  memset(c, 0, sizeof(*c));
+
+  //[U] user-configurable defaults, source unverified (docs/plans/canfd-eye-design.md section 3)
+  c->nominal_bps    = 500000;
+  c->data_bps       = 2000000;
+  c->phase          = EYE_PHASE_NOMINAL;
+  c->probe          = (probe <= EYE_PROBE_CH2) ? probe : EYE_PROBE_DIFF;
+  c->clock          = EYE_CLOCK_RECOVERED;
+  c->sync_edge      = EYE_SYNC_BOTH;
+  c->sp_nominal_pm  = 800;
+  c->sp_data_pm     = 750;
+  c->mask_shape     = EYE_MASK_HEX;
+  c->persist        = EYE_PERSIST_INF;
+  c->mask_hw_pm     = 150;
+  c->mask_corner_pm = 50;
+  c->mask_margin_pct = 0;
+  c->limit_hi_mv    = EYE_LIMIT_HI_OFF;
+  c->limit_lo_mv    = EYE_LIMIT_LO_OFF;
+  c->criterion      = EYE_CRIT_HITS;
+  c->sp_tol_ppm     = 1000;
+
+  if(c->probe == EYE_PROBE_DIFF)
+  {
+    c->threshold_mv  = 700;
+    c->hysteresis_mv = 100;
+    c->band_lo_mv    = 500;
+    c->band_hi_mv    = 900;
+    c->v_min_mv      = -1000;
+    c->v_max_mv      = 3000;
+    c->mask_vc_mv    = 700;
+    c->mask_hh_mv    = 300;
+  }
+  else
+  {
+    //Single-ended from the differential values with a 2.5 V common mode: CANH = 2.5 V + Vdiff / 2, CANL = 2.5 V - Vdiff / 2
+    int32_t sgn = (c->probe == EYE_PROBE_CH1) ? 1 : -1;
+
+    c->threshold_mv  = (int16_t)(2500 + sgn * 350);
+    c->hysteresis_mv = 50;
+    c->band_lo_mv    = (int16_t)(2500 + ((sgn > 0) ? 250 : -450));
+    c->band_hi_mv    = (int16_t)(2500 + ((sgn > 0) ? 450 : -250));
+    c->v_min_mv      = (int16_t)((sgn > 0) ? 1500 : 500);
+    c->v_max_mv      = (int16_t)((sgn > 0) ? 4500 : 3500);
+    c->mask_vc_mv    = c->threshold_mv;
+    c->mask_hh_mv    = 150;
+  }
+}
+
+uint16_t eye_cfg_sp_pm(const eye_cfg *c)
+{
+  return (c->phase == EYE_PHASE_DATA) ? c->sp_data_pm : c->sp_nominal_pm;
+}
+
+int eye_cfg_check(const eye_cfg *c)
+{
+  int32_t w;
+
+  if((c->nominal_bps < 10000) || (c->nominal_bps > 2000000))
+    return 8;
+
+  if(c->data_bps && ((c->data_bps < c->nominal_bps) || (c->data_bps > 10000000)))
+    return 12;
+
+  if((c->phase > EYE_PHASE_DATA) || ((c->phase == EYE_PHASE_DATA) && (c->data_bps <= c->nominal_bps)))
+    return 16;
+
+  if(c->probe > EYE_PROBE_CH2)
+    return 17;
+
+  if(c->clock > EYE_CLOCK_FIXED)
+    return 18;
+
+  if(c->sync_edge > EYE_SYNC_FALLING)
+    return 19;
+
+  if(c->hysteresis_mv > 2000)
+    return 22;
+
+  if(c->band_hi_mv <= c->band_lo_mv)
+    return 26;
+
+  if((int32_t)c->v_max_mv - (int32_t)c->v_min_mv < 200)
+    return 30;
+
+  if((c->sp_nominal_pm < 100) || (c->sp_nominal_pm > 950))
+    return 32;
+
+  if((c->sp_data_pm < 100) || (c->sp_data_pm > 950))
+    return 34;
+
+  if(c->mask_shape > EYE_MASK_HEX)
+    return 36;
+
+  if(c->persist > 3)
+    return 37;
+
+  if((c->mask_hw_pm < 10) || (c->mask_hw_pm > 450))
+    return 38;
+
+  if(c->mask_corner_pm > c->mask_hw_pm)
+    return 40;
+
+  if((c->mask_hh_mv < 10) || (c->mask_hh_mv > 5000))
+    return 44;
+
+  if((c->mask_margin_pct < -50) || (c->mask_margin_pct > 100))
+    return 46;
+
+  //The mask (with its margin) must stay inside the UI at the sample point of the phase shown
+  w = (int32_t)c->mask_hw_pm * (100 + c->mask_margin_pct) / 100;
+  if((c->mask_shape != EYE_MASK_OFF) && (((int32_t)eye_cfg_sp_pm(c) - w < 0) || ((int32_t)eye_cfg_sp_pm(c) + w > 1000)))
+    return 38;
+
+  if(c->limit_hi_mv <= c->limit_lo_mv)
+    return 48;
+
+  if(c->criterion > EYE_CRIT_WAVEFORMS)
+    return 52;
+
+  if(c->flags & ~EYE_FLAG_STOP_ON_FAIL)
+    return 53;
+
+  if(c->sp_tol_ppm > 50000u)
+    return 60;
+
+  return -1;
+}
+
+static void put16(uint8_t *p, uint32_t v) { p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); }
+static void put32(uint8_t *p, uint32_t v) { put16(p, v); put16(p + 2, v >> 16); }
+static uint32_t get16(const uint8_t *p) { return (uint32_t)p[0] | ((uint32_t)p[1] << 8); }
+static uint32_t get32(const uint8_t *p) { return get16(p) | (get16(p + 2) << 16); }
+
+void eye_cfg_pack(const eye_cfg *c, uint8_t *p)
+{
+  memset(p + 8, 0, EYE_CFG_LEN - 8);
+  put32(p + 8, c->nominal_bps);
+  put32(p + 12, c->data_bps);
+  p[16] = c->phase;
+  p[17] = c->probe;
+  p[18] = c->clock;
+  p[19] = c->sync_edge;
+  put16(p + 20, (uint16_t)c->threshold_mv);
+  put16(p + 22, c->hysteresis_mv);
+  put16(p + 24, (uint16_t)c->band_lo_mv);
+  put16(p + 26, (uint16_t)c->band_hi_mv);
+  put16(p + 28, (uint16_t)c->v_min_mv);
+  put16(p + 30, (uint16_t)c->v_max_mv);
+  put16(p + 32, c->sp_nominal_pm);
+  put16(p + 34, c->sp_data_pm);
+  p[36] = c->mask_shape;
+  p[37] = c->persist;
+  put16(p + 38, c->mask_hw_pm);
+  put16(p + 40, c->mask_corner_pm);
+  put16(p + 42, (uint16_t)c->mask_vc_mv);
+  put16(p + 44, c->mask_hh_mv);
+  put16(p + 46, (uint16_t)c->mask_margin_pct);
+  put16(p + 48, (uint16_t)c->limit_hi_mv);
+  put16(p + 50, (uint16_t)c->limit_lo_mv);
+  p[52] = c->criterion;
+  p[53] = c->flags;
+  put16(p + 54, c->fail_limit);
+  put32(p + 56, c->test_waveforms);
+  put16(p + 60, c->sp_tol_ppm);
+}
+
+void eye_cfg_unpack(eye_cfg *c, const uint8_t *p)
+{
+  c->nominal_bps     = get32(p + 8);
+  c->data_bps        = get32(p + 12);
+  c->phase           = p[16];
+  c->probe           = p[17];
+  c->clock           = p[18];
+  c->sync_edge       = p[19];
+  c->threshold_mv    = (int16_t)get16(p + 20);
+  c->hysteresis_mv   = (uint16_t)get16(p + 22);
+  c->band_lo_mv      = (int16_t)get16(p + 24);
+  c->band_hi_mv      = (int16_t)get16(p + 26);
+  c->v_min_mv        = (int16_t)get16(p + 28);
+  c->v_max_mv        = (int16_t)get16(p + 30);
+  c->sp_nominal_pm   = (uint16_t)get16(p + 32);
+  c->sp_data_pm      = (uint16_t)get16(p + 34);
+  c->mask_shape      = p[36];
+  c->persist         = p[37];
+  c->mask_hw_pm      = (uint16_t)get16(p + 38);
+  c->mask_corner_pm  = (uint16_t)get16(p + 40);
+  c->mask_vc_mv      = (int16_t)get16(p + 42);
+  c->mask_hh_mv      = (uint16_t)get16(p + 44);
+  c->mask_margin_pct = (int16_t)get16(p + 46);
+  c->limit_hi_mv     = (int16_t)get16(p + 48);
+  c->limit_lo_mv     = (int16_t)get16(p + 50);
+  c->criterion       = p[52];
+  c->flags           = p[53];
+  c->fail_limit      = (uint16_t)get16(p + 54);
+  c->test_waveforms  = get32(p + 56);
+  c->sp_tol_ppm      = (uint16_t)get16(p + 60);
+}
+
+//----------------------------------------------------------------------------------------------------------------------------------
+// State
+
+void eye_init(eye_state *s, uint16_t *map, int16_t *work, eye_edge *edges, eye_col *cols)
+{
+  memset(s, 0, sizeof(*s));
+  s->map   = map;
+  s->work  = work;
+  s->edges = edges;
+  s->cols  = cols;
+  eye_cfg_defaults(&s->cfg, EYE_PROBE_DIFF);
+  eye_clear_map(s);
+  eye_clear_counts(s);
+}
+
+void eye_set_cfg(eye_state *s, const eye_cfg *c)
+{
+  s->cfg = *c;
+}
+
+void eye_clear_map(eye_state *s)
+{
+  memset(s->map, 0, EYE_MEM_MAP);
+  s->map_max = 0;
+}
+
+void eye_clear_counts(eye_state *s)
+{
+  uint32_t i;
+
+  for(i = 0; i < EYE_UI_COLS; i++)
+  {
+    s->cols[i].min_hi = 32767;
+    s->cols[i].max_lo = -32768;
+    s->cols[i].band   = 0;
+    s->cols[i].total  = 0;
+  }
+
+  s->verdict    = EYE_V_NONE;
+  s->warn       = 0;
+  s->captures   = s->wfm_tested = s->wfm_failed = s->uis_tested = s->uis_failed = 0;
+  s->mask_hits  = s->limit_hits = 0;
+  s->samples    = 0;
+  s->edges_used = s->runs = 0;
+  s->tie_sum    = 0;
+  s->tie_sq     = 0;
+  s->tie_min    = 0x7FFFFFFF;
+  s->tie_max    = -0x7FFFFFFF - 1;
+  s->tie_n      = 0;
+  s->ppm_sum    = 0;
+  s->ppm_n      = 0;
+  s->seq++;
+
+  if(s->state == EYE_ST_DONE)
+    s->state = EYE_ST_RUNNING;
+}
+
+//----------------------------------------------------------------------------------------------------------------------------------
+// Edges: hysteresis comparator; the edge time is the last threshold crossing before the comparator flips
+
+uint32_t eye_edges(const int16_t *v, uint32_t n, int16_t thr, uint16_t hyst, eye_edge *e, uint32_t max, int *overflow)
+{
+  int32_t  hi = thr + hyst / 2, lo = thr - hyst / 2, cand = -1, st;
+  uint32_t i, m = 0;
+
+  *overflow = 0;
+
+  if(!n)
+    return 0;
+
+  st = (v[0] > hi) ? 1 : (v[0] < lo) ? 0 : -1;
+
+  for(i = 1; i < n; i++)
+  {
+    int32_t a = v[i - 1], b = v[i], ns;
+
+    if((a >= thr) != (b >= thr))
+    {
+      int32_t num = thr - a, den = b - a;
+
+      if(den < 0)
+      {
+        num = -num;
+        den = -den;
+      }
+
+      cand = (int32_t)((i - 1) << 16) + (int32_t)(((uint32_t)num << 16) / (uint32_t)den);
+    }
+
+    if((st != 1) && (b > hi))
+      ns = 1;
+    else if((st != 0) && (b < lo))
+      ns = 0;
+    else
+      continue;
+
+    if((st >= 0) && (cand >= 0))
+    {
+      if(m == max)
+      {
+        *overflow = 1;
+        break;
+      }
+
+      e[m].t   = cand;
+      e[m].pol = (uint8_t)ns;
+      e[m].cls = EYE_C_NEITHER;
+      e[m].pad = 0;
+      m++;
+    }
+
+    st = ns;
+  }
+
+  return m;
+}
+
+int eye_compatible(int32_t d, int32_t t, int32_t kmax)
+{
+  int64_t k, r;
+
+  if((t <= 0) || (d <= 0))
+    return 0;
+
+  k = ((int64_t)d + t / 2) / t;
+
+  if((k < 1) || (k > kmax))
+    return 0;
+
+  r = (int64_t)d - k * t;
+  if(r < 0)
+    r = -r;
+
+  return r * EYE_TOL_DIV <= t;
+}
+
+uint8_t eye_classify(int32_t d, uint32_t tn, uint32_t td)
+{
+  int cn = eye_compatible(d, (int32_t)tn, EYE_KMAX_N), cd = td ? eye_compatible(d, (int32_t)td, EYE_KMAX_D) : 0;
+
+  return (uint8_t)((cn ? EYE_C_N_ONLY : 0) | (cd ? EYE_C_D_ONLY : 0));
+}
+
+int eye_mask_inside(int32_t dx_q16, int32_t dy_mv, int32_t w_q16, int32_t c_q16, int32_t h_mv)
+{
+  int64_t ax = (dx_q16 < 0) ? -(int64_t)dx_q16 : dx_q16, ay = (dy_mv < 0) ? -(int64_t)dy_mv : dy_mv;
+
+  if(ay > h_mv)
+    return 0;
+
+  return ax * h_mv <= (int64_t)(w_q16 - c_q16) * h_mv + (int64_t)c_q16 * (h_mv - ay);
+}
+
+//----------------------------------------------------------------------------------------------------------------------------------
+// One capture
+
+typedef struct
+{
+  int     on;
+  int32_t sp, w, c, h, vc;
+} mask_geo;
+
+static void mask_geo_get(const eye_cfg *c, mask_geo *g)
+{
+  int64_t m = 100 + c->mask_margin_pct;
+
+  g->on = c->mask_shape != EYE_MASK_OFF;
+  g->sp = (int32_t)eye_div_round((int64_t)eye_cfg_sp_pm(c) * 65536, 1000);
+  g->w  = (int32_t)eye_div_round((int64_t)c->mask_hw_pm * m * 65536, 100000);
+  g->c  = (c->mask_shape == EYE_MASK_HEX) ? (int32_t)eye_div_round((int64_t)c->mask_corner_pm * m * 65536, 100000) : 0;
+  g->h  = (int32_t)eye_div_round((int64_t)c->mask_hh_mv * m, 100);
+  g->vc = c->mask_vc_mv;
+
+  if(g->h < 1)
+    g->h = 1;
+
+  if(g->c > g->w)
+    g->c = g->w;
+}
+
+typedef struct
+{
+  eye_state     *s;
+  const eye_cfg *c;
+  uint32_t       n, tn, td, tshow;
+  uint8_t        shown;
+  mask_geo       g;
+  uint8_t        warn;
+  uint32_t       folded;
+} cap_ctx;
+
+static void cell_add(eye_state *s, uint32_t row, uint32_t x)
+{
+  uint16_t *p = &s->map[row * EYE_W + x];
+
+  if(*p != 0xFFFF)
+  {
+    (*p)++;
+
+    if(*p > s->map_max)
+      s->map_max = *p;
+  }
+}
+
+static int sync_ok(uint8_t sync, uint8_t pol)
+{
+  return (sync == EYE_SYNC_BOTH) || ((sync == EYE_SYNC_RISING) && pol) || ((sync == EYE_SYNC_FALLING) && !pol);
+}
+
+//Fit a constant-frequency clock to edges i0..i1 and fold the samples between the first and the last edge
+static void run_fold(cap_ctx *x, uint32_t i0, uint32_t i1, uint32_t t)
+{
+  eye_state      *s = x->s;
+  const eye_cfg  *c = x->c;
+  const eye_edge *e = s->edges;
+  int64_t  t0 = e[i0].t, k = 0, n = 0, sk = 0, skk = 0, st = 0, st12 = 0, skt12 = 0, tf = t, phi, xs, q, r;
+  uint32_t i, s0, s1, p, step, uis, hit_ui;
+  int      rate_bad = 0;
+
+  if((i1 < i0) || (i1 - i0 + 1 < EYE_MIN_RUN_EDGES) || (t < ((uint32_t)EYE_MIN_T_SAMPLES << 16)))
+    return;
+
+  for(i = i0; i <= i1; i++)
+  {
+    if(i > i0)
+      k += ((int64_t)(e[i].t - e[i - 1].t) + t / 2) / t;
+
+    if(sync_ok(c->sync_edge, e[i].pol))
+    {
+      int64_t tq = e[i].t - t0, t12 = tq >> 4;
+
+      n++;
+      sk    += k;
+      skk   += k * k;
+      st    += tq;
+      st12  += t12;
+      skt12 += k * t12;
+    }
+  }
+
+  if(n < 2)
+    return;
+
+  if(c->clock == EYE_CLOCK_RECOVERED)
+  {
+    int64_t den = n * skk - sk * sk;
+
+    if(den > 0)
+    {
+      int64_t num = n * skt12 - sk * st12, rem;
+
+      q   = eye_floor_div(num, den);
+      rem = num - q * den;
+      tf  = q * 16 + eye_div_round(rem * 16, den);
+
+      if(((tf > (int64_t)t) ? tf - t : (int64_t)t - tf) * EYE_FIT_LIM_DIV > (int64_t)t)
+      {
+        tf       = t;
+        rate_bad = 1;
+      }
+    }
+    else
+      rate_bad = 1;
+
+    if(rate_bad)
+      x->warn |= EYE_W_RATE;
+    else
+    {
+      //Bit-rate deviation of the run: rate_fit / rate - 1 = T / T_fit - 1
+      s->ppm_sum += eye_div_round(((int64_t)t - tf) * 1000000, tf);
+      s->ppm_n++;
+    }
+  }
+
+  phi = eye_div_round(st - tf * sk, n);
+
+  //TIE of the fitted edges, in ps
+  k = 0;
+  for(i = i0; i <= i1; i++)
+  {
+    if(i > i0)
+      k += ((int64_t)(e[i].t - e[i - 1].t) + t / 2) / t;
+
+    if(sync_ok(c->sync_edge, e[i].pol))
+    {
+      int64_t res = (e[i].t - t0) - phi - k * tf, ps = eye_div_round(res * s->sample_ps, 65536);
+
+      if(ps > 0x7FFFFFFF)
+        ps = 0x7FFFFFFF;
+      else if(ps < -0x7FFFFFFF)
+        ps = -0x7FFFFFFF;
+
+      s->tie_sum += ps;
+      s->tie_sq  += (uint64_t)(ps * ps);
+      if(ps < s->tie_min)
+        s->tie_min = (int32_t)ps;
+      if(ps > s->tie_max)
+        s->tie_max = (int32_t)ps;
+      s->tie_n++;
+    }
+  }
+
+  s->edges_used += (uint32_t)n;
+  s->runs++;
+
+  //Fold samples s0 .. s1 (between the first and the last edge)
+  s0 = (uint32_t)((e[i0].t + 65535) >> 16);
+  s1 = (uint32_t)(e[i1].t >> 16);
+  if(s1 >= x->n)
+    s1 = x->n - 1;
+
+  if(s0 > s1)
+    return;
+
+  xs   = ((int64_t)s0 << 16) - (t0 + phi);
+  q    = eye_floor_div(xs, tf);
+  r    = xs - q * tf;
+  p    = (uint32_t)(((uint64_t)r << 32) / (uint64_t)tf);
+  step = (uint32_t)((1ull << 48) / (uint64_t)tf);
+
+  uis    = 1;
+  hit_ui = 0;
+
+  {
+    const int32_t thr = c->threshold_mv, blo = c->band_lo_mv, bhi = c->band_hi_mv;
+    const int32_t vmin = c->v_min_mv, vmax = c->v_max_mv, span = vmax - vmin;
+    const int32_t lhi = c->limit_hi_mv, llo = c->limit_lo_mv;
+
+    for(i = s0; i <= s1; i++)
+    {
+      int32_t  v = s->work[i];
+      uint32_t col = ((p >> 16) * EYE_UI_COLS) >> 16, np;
+      eye_col *cs = &s->cols[col];
+      int      hit = 0;
+
+      cs->total++;
+      if(v >= thr)
+      {
+        if(v < cs->min_hi)
+          cs->min_hi = (int16_t)v;
+      }
+      else if(v > cs->max_lo)
+        cs->max_lo = (int16_t)v;
+
+      if((v >= blo) && (v <= bhi))
+        cs->band++;
+
+      if((v <= vmax) && (v >= vmin))
+      {
+        uint32_t row = (uint32_t)((vmax - v) * EYE_H) / (uint32_t)span;
+
+        if(row >= EYE_H)
+          row = EYE_H - 1;
+
+        cell_add(s, row, col + EYE_HALF_COLS);
+        cell_add(s, row, (col >= EYE_HALF_COLS) ? col - EYE_HALF_COLS : col + EYE_UI_COLS + EYE_HALF_COLS);
+      }
+      else
+        x->warn |= EYE_W_CLIPPED;
+
+      if(x->g.on)
+      {
+        int32_t dx = ((((int32_t)(p >> 16) - x->g.sp) + 32768) & 0xFFFF) - 32768;
+
+        if(eye_mask_inside(dx, v - x->g.vc, x->g.w, x->g.c, x->g.h))
+        {
+          s->mask_hits++;
+          hit = 1;
+        }
+      }
+
+      if(((lhi != EYE_LIMIT_HI_OFF) && (v > lhi)) || ((llo != EYE_LIMIT_LO_OFF) && (v < llo)))
+      {
+        s->limit_hits++;
+        hit = 1;
+      }
+
+      if(hit)
+      {
+        hit_ui = 1;
+        s->cap_hits++;
+      }
+
+      s->samples++;
+      x->folded++;
+
+      np = p + step;
+      if(np < p)
+      {
+        uis++;
+        if(hit_ui)
+          s->uis_failed++;
+        hit_ui = 0;
+      }
+      p = np;
+    }
+  }
+
+  if(hit_ui)
+    s->uis_failed++;
+
+  s->uis_tested += uis;
+  s->cap_uis    += uis;
+}
+
+//Edges r0 .. r1 of one bit-rate region: runs of intervals compatible with t
+static void region(cap_ctx *x, int32_t r0, int32_t r1, uint32_t t, int32_t kmax, uint8_t phase)
+{
+  const eye_edge *e = x->s->edges;
+  int32_t j, start = r0;
+
+  if((phase != x->shown) || (r1 - r0 + 1 < EYE_MIN_RUN_EDGES))
+    return;
+
+  for(j = r0; j < r1; j++)
+    if(!eye_compatible(e[j + 1].t - e[j].t, (int32_t)t, kmax))
+    {
+      run_fold(x, (uint32_t)start, (uint32_t)j, t);
+      start = j + 1;
+    }
+
+  run_fold(x, (uint32_t)start, (uint32_t)r1, t);
+}
+
+static void segment(cap_ctx *x, int32_t j0, int32_t j1, int started, int ended)
+{
+  const eye_edge *e = x->s->edges;
+  int32_t j, a = -1, b = -1, any_n = 0;
+
+  for(j = j0; j < j1; j++)
+  {
+    if(e[j].cls == EYE_C_D_ONLY)
+    {
+      if(a < 0)
+        a = j;
+      b = j;
+    }
+    else if(e[j].cls == EYE_C_N_ONLY)
+      any_n = 1;
+  }
+
+  if(a >= 0)
+  {
+    region(x, a, b + 1, x->td, EYE_KMAX_D, EYE_PHASE_DATA);
+
+    if(started)
+      region(x, j0, a - 1, x->tn, EYE_KMAX_N, EYE_PHASE_NOMINAL);
+
+    if(ended)
+      region(x, b + 2, j1, x->tn, EYE_KMAX_N, EYE_PHASE_NOMINAL);
+  }
+  else if(any_n || started || ended)
+    region(x, j0, j1, x->tn, EYE_KMAX_N, EYE_PHASE_NOMINAL);
+}
+
+uint32_t eye_add_capture(eye_state *s, const uint8_t *ch1, const uint8_t *ch2, uint32_t n, uint32_t sample_ps,
+                         const int16_t *lut1, const int16_t *lut2)
+{
+  const eye_cfg *c = &s->cfg;
+  const uint8_t *a = (c->probe == EYE_PROBE_CH2) ? ch2 : ch1;
+  const int16_t *la = (c->probe == EYE_PROBE_CH2) ? lut2 : lut1;
+  eye_edge      *e = s->edges;
+  cap_ctx        x;
+  uint32_t       i, m;
+  int32_t        j0;
+  int            overflow, clip = 0;
+  int64_t        idle;
+
+  if(s->state != EYE_ST_RUNNING)
+    return 0;
+
+  if(n > EYE_MAX_SAMPLES)
+    n = EYE_MAX_SAMPLES;
+
+  memset(&x, 0, sizeof(x));
+  x.s  = s;
+  x.c  = c;
+  x.n  = n;
+  x.tn = eye_bit_q16(c->nominal_bps, sample_ps);
+  x.td = (c->data_bps > c->nominal_bps) ? eye_bit_q16(c->data_bps, sample_ps) : 0;
+  x.shown = c->phase;
+  x.tshow = ((c->phase == EYE_PHASE_DATA) && x.td) ? x.td : x.tn;
+  mask_geo_get(c, &x.g);
+
+  s->captures++;
+  s->seq++;
+  s->sample_ps   = sample_ps;
+  s->t_shown_q16 = x.tshow;
+  s->cap_uis     = 0;
+  s->cap_hits    = 0;
+
+  if(x.tshow < ((uint32_t)EYE_FEW_SPU << 16))
+    x.warn |= EYE_W_FEW_SPU;
+
+  //Codes -> mV at the probe tip
+  for(i = 0; i < n; i++)
+  {
+    int32_t v;
+    uint8_t ca = a[i];
+
+    if((ca == 0) || (ca == 255))
+      clip = 1;
+
+    v = la[ca];
+
+    if(c->probe == EYE_PROBE_DIFF)
+    {
+      uint8_t cb = ch2[i];
+
+      if((cb == 0) || (cb == 255))
+        clip = 1;
+
+      v -= lut2[cb];
+    }
+
+    s->work[i] = (int16_t)((v > 32767) ? 32767 : (v < -32768) ? -32768 : v);
+  }
+
+  if(clip)
+    x.warn |= EYE_W_CLIPPED;
+
+  m = eye_edges(s->work, n, c->threshold_mv, c->hysteresis_mv, e, EYE_MAX_EDGES, &overflow);
+  s->nedges = m;
+
+  if(overflow)
+    x.warn |= EYE_W_OVERFLOW;
+
+  if(m < 2)
+    x.warn |= EYE_W_NO_EDGES;
+
+  if(m && x.tn)
+  {
+    idle = (int64_t)EYE_IDLE_BITS * x.tn;
+
+    for(i = 0; i + 1 < m; i++)
+      e[i].cls = eye_classify(e[i + 1].t - e[i].t, x.tn, x.td);
+
+    //Segments between bus-idle gaps
+    j0 = 0;
+    while(j0 < (int32_t)m)
+    {
+      int32_t j1 = j0;
+      int     started, ended;
+
+      while((j1 + 1 < (int32_t)m) && ((int64_t)(e[j1 + 1].t - e[j1].t) <= idle))
+        j1++;
+
+      started = (j0 > 0) || ((int64_t)e[j0].t > idle);
+      ended   = (j1 < (int32_t)m - 1) || ((((int64_t)n) << 16) - e[j1].t > idle);
+
+      segment(&x, j0, j1, started, ended);
+      j0 = j1 + 1;
+    }
+  }
+
+  //The waveform's verdict, then the run's
+  if(s->cap_uis)
+  {
+    s->wfm_tested++;
+
+    if(s->cap_hits)
+      s->wfm_failed++;
+  }
+
+  if(s->wfm_tested)
+  {
+    int fail = (c->criterion == EYE_CRIT_WAVEFORMS) ? (s->wfm_failed > c->fail_limit) :
+                                                      ((uint64_t)s->mask_hits + s->limit_hits > c->fail_limit);
+
+    s->verdict = fail ? EYE_V_FAIL : EYE_V_PASS;
+
+    if((fail && (c->flags & EYE_FLAG_STOP_ON_FAIL)) || (c->test_waveforms && (s->wfm_tested >= c->test_waveforms)))
+      s->state = EYE_ST_DONE;
+  }
+
+  s->warn = x.warn;
+  return x.folded;
+}
+
+//----------------------------------------------------------------------------------------------------------------------------------
+// Results
+
+void eye_result_get(const eye_state *s, eye_result *r)
+{
+  const eye_cfg *c = &s->cfg;
+  uint32_t i, best_len = 0, best_start = 0, run = 0, run_start = 0, bps;
+  int32_t  best_open = EYE_HEIGHT_NONE, best_col = -1;
+
+  memset(r, 0, sizeof(*r));
+  r->state      = s->state;
+  r->verdict    = s->verdict;
+  r->phase      = c->phase;
+  r->warn       = s->warn;
+  r->captures   = s->captures;
+  r->wfm_tested = s->wfm_tested;
+  r->wfm_failed = s->wfm_failed;
+  r->uis_tested = s->uis_tested;
+  r->uis_failed = s->uis_failed;
+  r->mask_hits  = s->mask_hits;
+  r->limit_hits = s->limit_hits;
+  r->samples    = s->samples;
+  r->edges_used = s->edges_used;
+  r->runs       = s->runs;
+  r->sample_ps  = s->sample_ps;
+
+  bps = ((c->phase == EYE_PHASE_DATA) && (c->data_bps > c->nominal_bps)) ? c->data_bps : c->nominal_bps;
+  r->ui_ps = bps ? (uint32_t)eye_div_round(1000000000000ll, bps) : 0;
+
+  r->rate_ppm = s->ppm_n ? (int32_t)eye_div_round(s->ppm_sum, s->ppm_n) : 0;
+
+  if(s->tie_n)
+  {
+    r->tie_rms_ps = (uint32_t)eye_isqrt64(s->tie_sq / s->tie_n);
+    r->tie_pp_ps  = (uint32_t)((int64_t)s->tie_max - s->tie_min);
+  }
+
+  //Eye height: the best vertical opening over the phase columns
+  for(i = 0; i < EYE_UI_COLS; i++)
+  {
+    const eye_col *cs = &s->cols[i];
+
+    if((cs->min_hi != 32767) && (cs->max_lo != -32768) && ((int32_t)cs->min_hi - cs->max_lo > best_open))
+    {
+      best_open = (int32_t)cs->min_hi - cs->max_lo;
+      best_col  = (int32_t)i;
+    }
+  }
+
+  r->eye_height_mv = (int16_t)((best_open > 32767) ? 32767 : best_open);
+  r->centre_pm     = (best_col >= 0) ? (uint16_t)(((2 * (uint32_t)best_col + 1) * 1000) / (2 * EYE_UI_COLS)) : EYE_PM_NONE;
+
+  //Sample-point window: the longest run of columns with at most sp_tol_ppm of their samples in the band. A column
+  //without samples (a capture's samples sit at T fixed phases when the bit is near a multiple of the sample period)
+  //does not break a run but a run starts and ends at columns with samples.
+  for(i = 0; i < EYE_UI_COLS; i++)
+  {
+    const eye_col *cs = &s->cols[i];
+
+    if(cs->total && ((uint64_t)cs->band * 1000000u > (uint64_t)cs->total * c->sp_tol_ppm))
+      run = 0;
+    else if(cs->total)
+    {
+      if(!run)
+        run_start = i;
+      run = i - run_start + 1;
+
+      if(run > best_len)
+      {
+        best_len   = run;
+        best_start = run_start;
+      }
+    }
+  }
+
+  r->sp_cfg_pm = eye_cfg_sp_pm(c);
+
+  if(best_len)
+  {
+    int32_t lo, hi, rec;
+
+    r->sp_lo_pm     = (uint16_t)((best_start * 1000) / EYE_UI_COLS);
+    r->sp_hi_pm     = (uint16_t)(((best_start + best_len) * 1000) / EYE_UI_COLS);
+    r->eye_width_pm = (uint16_t)(r->sp_hi_pm - r->sp_lo_pm);
+
+    lo  = r->sp_lo_pm + 50;
+    hi  = r->sp_hi_pm - 50;
+    rec = r->sp_cfg_pm;
+
+    if(lo > hi)
+      rec = (r->sp_lo_pm + r->sp_hi_pm) / 2;
+    else if(rec < lo)
+      rec = lo;
+    else if(rec > hi)
+      rec = hi;
+
+    r->sp_rec_pm = (uint16_t)rec;
+  }
+  else
+  {
+    r->sp_lo_pm  = EYE_PM_NONE;
+    r->sp_hi_pm  = EYE_PM_NONE;
+    r->sp_rec_pm = EYE_PM_NONE;
+  }
+
+  {
+    uint64_t spu = ((uint64_t)s->t_shown_q16 * 10) >> 16;
+
+    r->spu_x10 = (uint16_t)((spu > 65535) ? 65535 : spu);
+  }
+
+  r->map_w   = EYE_W;
+  r->map_h   = EYE_H;
+  r->map_max = s->map_max;
+  r->seq     = s->seq;
+}
+
+void eye_result_pack(const eye_result *r, uint8_t *p)
+{
+  memset(p, 0, EYE_RESULT_LEN);
+  p[0] = r->state;
+  p[1] = r->verdict;
+  p[2] = r->phase;
+  p[3] = r->warn;
+  put32(p + 4, r->captures);
+  put32(p + 8, r->wfm_tested);
+  put32(p + 12, r->wfm_failed);
+  put32(p + 16, r->uis_tested);
+  put32(p + 20, r->uis_failed);
+  put32(p + 24, r->mask_hits);
+  put32(p + 28, r->limit_hits);
+  put32(p + 32, (uint32_t)r->samples);
+  put32(p + 36, (uint32_t)(r->samples >> 32));
+  put32(p + 40, r->edges_used);
+  put32(p + 44, r->runs);
+  put32(p + 48, r->sample_ps);
+  put32(p + 52, r->ui_ps);
+  put32(p + 56, (uint32_t)r->rate_ppm);
+  put32(p + 60, r->tie_rms_ps);
+  put32(p + 64, r->tie_pp_ps);
+  put16(p + 68, (uint16_t)r->eye_height_mv);
+  put16(p + 70, r->eye_width_pm);
+  put16(p + 72, r->sp_lo_pm);
+  put16(p + 74, r->sp_hi_pm);
+  put16(p + 76, r->sp_rec_pm);
+  put16(p + 78, r->sp_cfg_pm);
+  put16(p + 80, r->centre_pm);
+  put16(p + 82, r->spu_x10);
+  put16(p + 84, r->map_w);
+  put16(p + 86, r->map_h);
+  put32(p + 88, r->map_max);
+  put32(p + 92, r->seq);
+}
+
+//----------------------------------------------------------------------------------------------------------------------------------
+// Drawing helpers
+
+int32_t eye_row_q4(const eye_state *s, int32_t mv)
+{
+  int32_t span = (int32_t)s->cfg.v_max_mv - s->cfg.v_min_mv;
+
+  return (int32_t)eye_floor_div((int64_t)(s->cfg.v_max_mv - mv) * EYE_H * 16, span);
+}
+
+static int32_t col_q4(int32_t phase_q16)
+{
+  //Display column of a phase in the shown UI copy (-0.5 .. 1.5 UI -> 0 .. EYE_W)
+  return (int32_t)eye_floor_div((int64_t)(phase_q16 + 32768) * EYE_UI_COLS * 16, 65536);
+}
+
+uint32_t eye_mask_outline(const eye_state *s, int32_t *x_q4, int32_t *y_q4)
+{
+  mask_geo g;
+  int32_t  top, mid, bot;
+
+  mask_geo_get(&s->cfg, &g);
+
+  if(!g.on)
+    return 0;
+
+  top = eye_row_q4(s, g.vc + g.h);
+  mid = eye_row_q4(s, g.vc);
+  bot = eye_row_q4(s, g.vc - g.h);
+
+  if(s->cfg.mask_shape == EYE_MASK_RECT)
+  {
+    x_q4[0] = col_q4(g.sp - g.w);  y_q4[0] = top;
+    x_q4[1] = col_q4(g.sp + g.w);  y_q4[1] = top;
+    x_q4[2] = col_q4(g.sp + g.w);  y_q4[2] = bot;
+    x_q4[3] = col_q4(g.sp - g.w);  y_q4[3] = bot;
+    return 4;
+  }
+
+  x_q4[0] = col_q4(g.sp - g.w);        y_q4[0] = mid;
+  x_q4[1] = col_q4(g.sp - g.w + g.c);  y_q4[1] = top;
+  x_q4[2] = col_q4(g.sp + g.w - g.c);  y_q4[2] = top;
+  x_q4[3] = col_q4(g.sp + g.w);        y_q4[3] = mid;
+  x_q4[4] = col_q4(g.sp + g.w - g.c);  y_q4[4] = bot;
+  x_q4[5] = col_q4(g.sp - g.w + g.c);  y_q4[5] = bot;
+  return 6;
+}
+
+void eye_decay(eye_state *s, uint32_t k16, uint32_t seed)
+{
+  uint32_t i, mx = 0;
+
+  if(k16 >= 65536)
+    return;
+
+  for(i = 0; i < EYE_W * EYE_H; i++)
+  {
+    uint32_t v = s->map[i];
+
+    if(v)
+    {
+      v = (v * k16 + ((seed + 25033u * i) & 0xFFFF)) >> 16;
+      s->map[i] = (uint16_t)v;
+
+      if(v > mx)
+        mx = v;
+    }
+  }
+
+  s->map_max = mx;
+}
+
+void eye_render(const eye_state *s, uint16_t *dst, uint32_t stride, const uint16_t *pal)
+{
+  uint8_t  lut[257];
+  uint64_t rq = s->map_max ? ((1ull << 32) + s->map_max - 1) / s->map_max : 0;
+  uint32_t i, row, x;
+
+  for(i = 0; i <= 256; i++)
+    lut[i] = (uint8_t)(1 + ((254 * (uint32_t)eye_isqrt64((uint64_t)i << 8)) >> 8));
+
+  for(row = 0; row < EYE_H; row++)
+  {
+    const uint16_t *m = &s->map[row * EYE_W];
+    uint16_t       *d0 = dst + 2 * row * stride, *d1 = d0 + stride;
+
+    for(x = 0; x < EYE_W; x++)
+    {
+      uint32_t cnt = m[x];
+      uint16_t col = pal[0];
+
+      if(cnt)
+      {
+        uint64_t q = ((uint64_t)cnt * rq) >> 16;
+
+        col = pal[lut[(q > 65536) ? 256 : (uint32_t)(q >> 8)]];
+      }
+
+      d0[2 * x] = col;
+      d0[2 * x + 1] = col;
+      d1[2 * x] = col;
+      d1[2 * x + 1] = col;
+    }
+  }
+}

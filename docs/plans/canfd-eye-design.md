@@ -280,7 +280,7 @@ on caps bit 30, never on the minor alone.
 | 53 | u8 | flags bit 0 stop on fail | 10 CRITERION |
 | 54 | u16 | fail_limit | 10 CRITERION |
 | 56 | u32 | test_waveforms 0 continuous | 10 CRITERION |
-| 60 | u16 | sp_tol_ppm 0 .. 100,000 | 11 SP_TOL |
+| 60 | u16 | sp_tol_ppm 0 .. 50,000 | 11 SP_TOL |
 | 62 | u16 | reserved 0 | - |
 
 Mask bit 12 DEFAULTS is an action: all fields to the defaults of the probe mode in the request (or the current one),
