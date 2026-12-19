@@ -60,7 +60,7 @@ CRIT_HITS, CRIT_WAVEFORMS = 0, 1
 FLAG_STOP_ON_FAIL = 0x01
 LIMIT_HI_OFF, LIMIT_LO_OFF = 32767, -32768
 #: canfd-render: CFG byte 62, the display style (drawing only; under M_PERSIST). Palette in bits 0-1.
-DISP_PAL, DISP_LINEAR, DISP_SHARP, DISP_CLASSIC, DISP_ALL = 0x03, 0x04, 0x08, 0x10, 0x1F
+DISP_PAL, DISP_LINEAR, DISP_SHARP, DISP_CLASSIC, DISP_NOGUIDES, DISP_ALL = 0x03, 0x04, 0x08, 0x10, 0x20, 0x3F
 PAL_HEAT, PAL_GREEN, PAL_TEAL = 0, 1, 2
 PALETTE_NAMES = ("heat", "green", "teal")
 RENDER_NAMES = ("graded", "classic")
@@ -318,7 +318,8 @@ def display_describe(d: int) -> dict[str, Any]:
     p = d & DISP_PAL
     return {"render": "classic" if d & DISP_CLASSIC else "graded",
             "palette": PALETTE_NAMES[p] if p < len(PALETTE_NAMES) else p,
-            "intensity": "linear" if d & DISP_LINEAR else "log", "vertical_spread": not d & DISP_SHARP}
+            "intensity": "linear" if d & DISP_LINEAR else "log", "vertical_spread": not d & DISP_SHARP,
+            "guides": not d & DISP_NOGUIDES}
 
 
 def cfg_error_text(detail: int) -> str:
@@ -1386,14 +1387,23 @@ def panel_rgb(m: np.ndarray, cfg: EyeConfig, res: EyeResult | None = None,
         hdots(_px_y(cfg, cfg.band_hi_mv), 0x508CC8, 3)
     else:
         grid(0x484848, 0x282828)
-        for kind, v, lab in guide_labels(cfg):
+        guides = [] if cfg.display & DISP_NOGUIDES else guide_labels(cfg)
+        level_labels = []
+        mask_span = next(((_px_y(cfg, v2), _px_y(cfg, v)) for kind, v, _ in guides if kind == "mask"
+                          for v2 in [v + 2 * ((cfg.mask_hh_mv * (100 + cfg.mask_margin_pct) + 50) // 100)]), None)
+        for kind, v, lab in guides:
             if kind in ("dom", "th", "rec"):
                 y = _px_y(cfg, v)
                 hdots(y, 0x505050 if kind == "th" else 0x285A5A, 2 if kind == "th" else 4)
-                texts.append((PANEL_W - 4, y - 14 if y > 14 else y + 2, "#609c9c", lab + "|r"))
+                level_labels.append((y - 14 if y > 14 else y + 2, lab))
             elif kind == "sp":
+                # full height, dotted, broken at the mask so its hits stay readable
                 x = _px_x(v)
-                img[::2, x] = _c24(0x285A5A)
+                col = np.zeros(PANEL_H, bool)
+                col[::2] = True
+                if mask_span and mask_span[1] > mask_span[0] + 4:
+                    col[max(mask_span[0] - 1, 0):mask_span[1] + 2] = False
+                img[col, x] = _c24(0x285A5A)
                 texts.append((x + 4, numbers_y - 22, "#609c9c", lab))
             elif kind == "mask":
                 # right of the outline's right vertex, at the mask's top (eye_view.c ev_draw_guides)
@@ -1401,13 +1411,19 @@ def panel_rgb(m: np.ndarray, cfg: EyeConfig, res: EyeResult | None = None,
                 xr = int(max(ph for ph, _ in poly) * PANEL_W / 2 + PANEL_W / 4) + 4
                 h = (cfg.mask_hh_mv * (100 + cfg.mask_margin_pct) + 50) // 100
                 texts.append((min(xr, PANEL_W - 120), _px_y(cfg, cfg.mask_vc_mv + h), "#609c9c", lab))
-        if res is not None and res.sp_lo_pm != PM_NONE:
+        last = None
+        for ly, lab in sorted(level_labels, key=lambda e: e[0]):   # labels closer than a text line pushed down
+            ly = ly if last is None or ly >= last + 14 else last + 14
+            last = ly
+            texts.append((PANEL_W - 4, ly, "#609c9c", lab + "|r"))
+        if guides and res is not None and res.sp_lo_pm != PM_NONE:
             x0, x1, yb = _px_x(res.sp_lo_pm), _px_x(res.sp_hi_pm), numbers_y - 6
             img[yb, x0:x1 + 1] = _c24(0x609C9C)
             img[yb - 3:yb + 1, x0] = _c24(0x609C9C)
             img[yb - 3:yb + 1, x1] = _c24(0x609C9C)
-        texts.append((_px_x(0) + 4, numbers_y - 22, "#609c9c", "0 UI"))
-        texts.append((_px_x(1000) + 4, numbers_y - 22, "#609c9c", "1 UI"))
+        if guides:
+            texts.append((_px_x(0) + 4, numbers_y - 22, "#609c9c", "0 UI"))
+            texts.append((_px_x(1000) + 4, numbers_y - 22, "#609c9c", "1 UI"))
         c565, painted = graded_565(m, cfg, hits, levels=levels)
         rgb = np.repeat(np.repeat(rgb565_to_rgb(c565), 2, 0), 2, 1)
         p2 = np.repeat(np.repeat(painted, 2, 0), 2, 1)

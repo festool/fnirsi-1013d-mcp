@@ -309,7 +309,8 @@ def test_display_cfg_wire_and_merge():
     b = c.pack()
     assert b[62] == 0x12 and b[63] == 0 and E.EyeConfig.unpack(b).display == 0x12
     assert dataclasses.replace(c, display=3).check() == 62
-    assert dataclasses.replace(c, display=0x20).check() == 62
+    assert dataclasses.replace(c, display=E.DISP_NOGUIDES).check() is None
+    assert dataclasses.replace(c, display=0x40).check() == 62
     cur = E.EyeConfig.defaults()
     req = dataclasses.replace(cur, display=E.PAL_GREEN, mask=E.M_PERSIST)
     n, eff, bad = E.merge_cfg(cur, req)
@@ -354,3 +355,37 @@ def test_panel_and_compare_png(tmp_path):
                               ("classic", eng.map, dataclasses.replace(cfg, display=E.DISP_CLASSIC), eng.result(), 32)])
     assert png[:8] == b"\x89PNG\r\n\x1a\n"
     assert E.render_png(eng.map, cfg, eng.result())[:4] == b"\x89PNG"
+
+
+def test_guides_toggle_and_follow_settings():
+    """Guides (CFG 62 bit 5 off) are independent of render and palette; they move with the configured values."""
+    cfg = E.EyeConfig.defaults()
+    m = np.zeros((E.MAP_H, E.MAP_W), np.int64)
+    img_on, t_on = E.panel_rgb(m, cfg)
+    img_off, t_off = E.panel_rgb(m, dataclasses.replace(cfg, display=E.DISP_NOGUIDES))
+    assert not any(t.startswith("Th ") for *_, t in t_off) and any(t.startswith("Th ") for *_, t in t_on)
+    assert (img_on != img_off).any()
+    moved = dataclasses.replace(cfg, threshold_mv=cfg.threshold_mv + 200)
+    _, t_mv = E.panel_rgb(m, moved)
+    y0 = next(y for _, y, _, t in t_on if t.startswith("Th "))
+    y1 = next(y for _, y, _, t in t_mv if t.startswith("Th "))
+    assert y1 < y0
+    assert E.display_describe(E.DISP_NOGUIDES | E.PAL_TEAL) == {"render": "graded", "palette": "teal",
+                                                                "intensity": "log", "vertical_spread": True,
+                                                                "guides": False}
+
+
+def test_guide_labels_pushed_apart_and_sp_broken_at_mask():
+    cfg = E.EyeConfig.defaults()
+    cfg.band_hi_mv, cfg.threshold_mv, cfg.band_lo_mv = cfg.threshold_mv + 40, cfg.threshold_mv, cfg.threshold_mv - 40
+    _, texts = E.panel_rgb(np.zeros((E.MAP_H, E.MAP_W), np.int64), cfg)
+    ys = sorted(y for _, y, _, t in texts if t.split()[0] in ("Dom", "Th", "Rec"))
+    assert len(ys) == 3 and ys[1] - ys[0] >= 14 and ys[2] - ys[1] >= 14
+    img, _ = E.panel_rgb(np.zeros((E.MAP_H, E.MAP_W), np.int64), E.EyeConfig.defaults())
+    x = E._px_x(E.EyeConfig.defaults().sp_pm())
+    lo = E.guide_labels(E.EyeConfig.defaults())
+    mlo = next(v for k, v, _ in lo if k == "mask")
+    ymid = E._px_y(E.EyeConfig.defaults(), mlo) - 4
+    sp = E._c24(0x285A5A)
+    assert not (img[ymid - 3:ymid + 3, x] == sp).all(-1).any()   # no SP dots inside the mask
+    assert (img[2:10, x] == sp).all(-1).any()

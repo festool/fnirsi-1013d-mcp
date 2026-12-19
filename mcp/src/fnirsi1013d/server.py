@@ -3576,6 +3576,9 @@ def build_server(cfg: ServerConfig | None = None) -> tuple[FastMCP, Session]:
                         "family, brightness rising)")] = None,
         intensity: Annotated[Literal["log", "linear"] | None, Field(
             description="graded intensity scale of the hit count (log: rare paths stay visible)")] = None,
+        guides: Annotated[bool | None, Field(
+            description="graded: draw the decision guides (Dom / Th / Rec levels, mask extent, sample point; on by "
+                        "default)")] = None,
     ) -> dict[str, Any]:
         """The CAN / CAN FD eye diagram's settings on the scope (caps bit 30 CANFD_EYE): bit rates, the phase
         folded, probe mode, clock, threshold / hysteresis / band, vertical range, sample point, the keep-out mask and
@@ -3594,7 +3597,7 @@ def build_server(cfg: ServerConfig | None = None) -> tuple[FastMCP, Session]:
             "persistence": persistence, "criterion": criterion, "fail_limit": fail_limit,
             "stop_on_fail": stop_on_fail, "test_waveforms": test_waveforms,
             "sp_tolerance_ppm": sp_tolerance_ppm, "render": render, "palette": palette,
-            "intensity": intensity}.items() if v is not None}
+            "intensity": intensity, "guides": guides}.items() if v is not None}
         if defaults:
             given["defaults"] = True
         if limits_off:
@@ -3667,7 +3670,7 @@ def build_server(cfg: ServerConfig | None = None) -> tuple[FastMCP, Session]:
                 if persistence is not None:
                     req.persist = EYE.PERSIST_NAMES.index(persistence)
                     m |= EYE.M_PERSIST
-                if render is not None or palette is not None or intensity is not None:
+                if render is not None or palette is not None or intensity is not None or guides is not None:
                     d = req.display
                     if render is not None:
                         d = (d & ~EYE.DISP_CLASSIC) | (EYE.DISP_CLASSIC if render == "classic" else 0)
@@ -3675,6 +3678,8 @@ def build_server(cfg: ServerConfig | None = None) -> tuple[FastMCP, Session]:
                         d = (d & ~EYE.DISP_PAL) | EYE.PALETTE_NAMES.index(palette)
                     if intensity is not None:
                         d = (d & ~EYE.DISP_LINEAR) | (EYE.DISP_LINEAR if intensity == "linear" else 0)
+                    if guides is not None:
+                        d = (d & ~EYE.DISP_NOGUIDES) | (0 if guides else EYE.DISP_NOGUIDES)
                     req.display = d
                     m |= EYE.M_PERSIST
                 if criterion is not None or fail_limit is not None or stop_on_fail is not None or \
@@ -3706,8 +3711,8 @@ def build_server(cfg: ServerConfig | None = None) -> tuple[FastMCP, Session]:
             if eff:
                 caveats.append("the eye's " + ("map and counters were" if "MAP_CLEARED" in eff else "counters were")
                                + " cleared by this change")
-            if given and (render is not None or palette is not None or intensity is not None) and \
-                    out.display != req.display:
+            styled = (render, palette, intensity, guides) != (None, None, None, None)
+            if given and styled and out.display != req.display:
                 caveats.append("the scope did not keep the display style: its firmware predates canfd-render (CFG "
                                "byte 62 is ignored there)")
             caveats.append(EYE_DEFAULTS_NOTE)
