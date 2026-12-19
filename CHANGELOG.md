@@ -11,6 +11,13 @@ share one version from the first tag on. A release tag `vX.Y.Z` requires both to
 
 ## [Unreleased]
 
+### Firmware
+
+- Protocol 1.33: GET_VIEW 0x0108 / SET_VIEW 0x0109 (caps bit 28 UI_CONTROL) read and set the display mode (Scope,
+  Spectrum, Waterfall, Density, Phosphor), X-Y, roll, the phosphor persistence and palette and the spectrum settings
+  through the touch UI's own paths; SET_VIEW reports its side effects. SET_TIMEBASE mode 0 accepts the roll time
+  bases 0..8 (50 s .. 100 ms/div). No new settings words. Not benched.
+
 ## [0.4.4] - 2026-11-30
 
 A patch release on the same FPGA bitstream, 0x153F (protocol 1.32 unchanged): GitHub issue #5. User-facing notes:

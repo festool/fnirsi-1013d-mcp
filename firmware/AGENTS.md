@@ -8038,3 +8038,34 @@ found a flat channel's row of words noisy; owner 2026-11-30: "---" in grey. `UI_
 function, would grey a "---" too (it has none: THD keeps "f0 too low" / "f0 too high", a reason the user can act on).
 The Frequency response cards draw with their own `card()` and value colours. The reason the old text gave (zoom out to
 see a period) is in the user guide now.
+
+## 109. UI control over USB, phase P1: GET_VIEW / SET_VIEW, roll from SET_TIMEBASE (fw 0.4.4 not bumped, protocol 1.33, row 76)
+
+Spec: `work/spec_p1.md` (outside the repo). GET_VIEW 0x0108 (F_MODAL) and SET_VIEW 0x0109 (no flags, so it runs in
+MAIN and yields to a modal like SET_MEASURES), caps bit 28 `PC_CAP_UI_CONTROL`. One 64-byte body both ways
+(`pc_view_body` in pc_cmds.c; the layout is in protocol.md row 76): u32 mask (GET: the accepted mask 0x1FFFF),
+u32 effects, then the display mode (0 Scope, 1 Spectrum, 2 Waterfall, 3 Density, 4 Phosphor, 5 Bode read-only),
+roll and time/div, X-Y, phosphor switch / persistence / palette / state, the spectrum view, channel, history, window,
+FFT log2n (asked / used), average, scale, ref, span, centre / start / stop, the channel-enable bits. SET applies the
+mask bits in bit order (`PC_VIEW_M_*` in pc_hal.h) and answers the read-back with an effects word
+(`PC_VIEW_E_*`: roll forced off, Bode closed, spectrum ended, time base changed, phosphor cleared, span limited,
+centre clamped, Auto ended, FFT limited, phosphor suspended). Errors: E_BAD_LEN; E_BAD_ARG detail = field offset
+(0 bad mask bits, 4 non-zero effects); E_STATE 0 a host capture pending and the request moves the time base, 1 the
+Bode view open and no MODE bit, 2 span / centre without the spectrum on screen, 3 the asked channel off.
+
+HAL: `pc_hal_view_get` / `pc_hal_view_set` (pc_hal_scope.c) reuse the touch paths: `pc_glue_main_menu_mode`,
+`spectrum_set_view`, `phosphor_set_switch` / `phosphor_param_step`, and new explicit setters in spectrum.c
+(`spectrum_cfg_get`, `spectrum_param_set`, `spectrum_span_to` = spl_zoom steps then one spec_cell_apply,
+`spectrum_centre_to` = clamp then spec_pan_by), because the spectrum state is static and had only step functions.
+Roll on replicates the state part of `scope_acquisition_ACQ_mode_select` (`pc_view_roll_on`): that function draws the
+ACQ menu boxes, so the host does not call it. Roll off writes time base `PC_VIEW_ROLL_OFF_TB` (20). The CTRL page is
+redrawn when it is open. No new settings words: the persisted state is the one the touch UI already saves, and the
+settings_seq fingerprint is unchanged (time/div, rate and long_mode already move it).
+
+SET_TIMEBASE mode 0: indices 0..8 (50 s .. 100 ms/div) now switch roll on through the same path (E_STATE 0 with a
+host capture pending); 9 and 10 are viewer-only (E_UNSUPPORTED detail 4). GET_TIMEBASE in roll reports the table
+rate, not the stream's. Not in P1: spectrum Auto, grid / cursor / trigger UI state, the Bode settings.
+
+Host tests: test_session `test_view` (arguments, state rules, effects, settings_seq, roll through SET_TIMEBASE, the
+host-pending refusals, the Bode rules, GET_VIEW answered and SET_VIEW yielding in a modal); the mock models the span
+ladder and centre clamp only coarsely. Not benched.
