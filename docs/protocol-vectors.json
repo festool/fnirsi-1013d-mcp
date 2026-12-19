@@ -10082,6 +10082,67 @@
    ],
    "device_events": [],
    "source": "host"
+  },
+  {
+   "name": "host_req_reboot_save",
+   "description": "1.36 REBOOT 0x0F03: magic 0x544F4F42 ('BOOT'), flags 1 (SAVE), reserved 0, delay_ms 250",
+   "hex": "a5130100030f4f0000000800000031bc424f4f540100fa0089a0abd9",
+   "frames": [
+    {
+     "cmd": 3843,
+     "seq": 79,
+     "status": 0,
+     "flags": 0,
+     "len": 8,
+     "payload": "424f4f540100fa00"
+    }
+   ],
+   "device_events": [
+    {
+     "cmd": 3843,
+     "seq": 79,
+     "status": 0,
+     "flags": 0,
+     "len": 8,
+     "payload": "424f4f540100fa00",
+     "event": "frame"
+    }
+   ],
+   "source": "host"
+  },
+  {
+   "name": "host_resp_reboot_menu",
+   "description": "1.36 REBOOT answered before the reset: boot-mode byte 4 (the boot menu, the open firmware preselected), flags 3 (settings will be saved, sector 710 read), delay 250, reserved 0",
+   "hex": "a5130101030f4f0000000800000078640403fa000000000071f18964",
+   "frames": [
+    {
+     "cmd": 3843,
+     "seq": 79,
+     "status": 0,
+     "flags": 1,
+     "len": 8,
+     "payload": "0403fa0000000000"
+    }
+   ],
+   "device_events": [],
+   "source": "host"
+  },
+  {
+   "name": "host_resp_reboot_e_bad_arg_magic",
+   "description": "1.36 REBOOT refused: E_BAD_ARG detail 0, the magic is not 'BOOT' (ENTER_FEL's is refused too)",
+   "hex": "a5130101030f5000040007000000415200006d616769634dc14852",
+   "frames": [
+    {
+     "cmd": 3843,
+     "seq": 80,
+     "status": 4,
+     "flags": 1,
+     "len": 7,
+     "payload": "00006d61676963"
+    }
+   ],
+   "device_events": [],
+   "source": "host"
   }
  ]
 }
