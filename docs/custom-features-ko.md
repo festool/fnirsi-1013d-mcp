@@ -416,8 +416,8 @@ scope_cards {"ch1_source": "REF1"}
 - **마스크(mask)**: 눈 가운데에 그리는 "들어오면 안 되는" 영역. 파형이 닿으면 hit(위반)으로 센다.
 - **UI**(unit interval): 한 비트의 시간.
 
-**주의**: 이 기능은 실제 CAN FD 버스에서 시험하지 않았다(6장). 터치 화면에는 이 화면으로 들어가는 메뉴가 없다.
-MCP 도구로만 켤 수 있다.
+**주의**: 이 기능은 실제 CAN FD 버스에서 시험하지 않았다(6장). 브랜치 `canfd-ui`부터 터치로도 켜고 설정할 수 있다
+(아래 "터치로 쓰기"). 터치 경로는 아직 실제 스코프에서 눌러 보지 않았다.
 
 #### 순서
 
@@ -485,6 +485,53 @@ scope_canfd_eye_control {"action": "exit"}
 - 설정 응답에는 항상 "defaults ... source is unverified (no ISO 11898 text checked)" caveat가 붙는다.
 - 속도·위상·프로브·클럭·레벨·범위를 바꾸면 지도와 카운터가 지워진다(`MAP_CLEARED`).
   샘플 포인트·마스크·리밋·판정 기준은 카운터만 지운다(`COUNTS_CLEARED`).
+
+#### 터치로 쓰기 (브랜치 `canfd-ui`)
+
+켜기: Scope 화면에서 오른쪽 막대 **CTRL** -> **Display** -> 세 번째 줄 **CAN FD eye**.
+(Spectrum 화면에서는 먼저 메뉴 -> Scope로 간다. 아이는 Scope의 Display 변형이다.)
+켜면 MCP의 `start`와 똑같이 Spectrum·Frequency response 화면이 닫히고 roll이 꺼진다. X-Y와 Phosphor 스위치는 그대로 두었다가 나올 때 돌아온다.
+
+![CTRL > Display: Normal, X-Y, CAN FD eye](screenshot:canfd-eye-display)
+
+아이 화면 오른쪽 아래 버튼 네 개:
+
+![CAN FD eye 화면과 버튼 줄](screenshot:canfd-eye)
+
+| 버튼 | 하는 일 | MCP의 같은 동작 |
+|---|---|---|
+| Pause / Resume | 쌓기 멈춤 / 다시 쌓기. 시험 길이를 다 채우면 Done(회색, 눌러도 아무 일 없음) | `pause` / `resume` |
+| Reset | 지도와 카운터 지우기 (Done이면 다시 쌓기 시작) | `reset` |
+| Setup | 설정 화면 열기 | `scope_canfd_eye_config` |
+| Exit | Scope 화면으로 (데이터는 남는다) | `exit` |
+
+그래프의 다른 곳을 누르면 아무 일도 없다(Scope의 탭 줌·드래그는 아이 화면에서 꺼진다). 시간축·V/div는 위쪽 ACQ·채널 메뉴로 바꾼다.
+CTRL 페이지 두 번째 칸도 아이 화면에서는 **Eye setup**(값 줄: 보고 있는 구간의 속도, 예 `500k`)이 되어 같은 설정 화면을 연다.
+Display -> Normal 또는 X-Y를 고르면 아이에서 나온다. 메뉴의 모드 줄(Scope, Spectrum, Frequency response)과 roll도 아이를 끝낸다.
+
+설정 화면(Settings 화면과 같은 모양, 오른쪽 위 Back):
+
+![CAN FD eye setup](screenshot:canfd-eye-setup)
+
+| 줄 | 터치 | 값 |
+|---|---|---|
+| Nominal rate | - / + | 125k, 250k, 500k, 1M (MCP가 다른 값을 넣었으면 가까운 단계로 이동) |
+| Data rate | - / + | Off (CAN), 1M, 2M, 4M, 5M, 8M. nominal보다 낮은 값은 건너뜀 |
+| Phase shown | 누르기 | Nominal / Data. 데이터 구간이 없으면 회색 |
+| Probe | 누르기 | CH1 - CH2 -> CH1 (CANH) -> CH2 (CANL). 레벨·표시 범위·마스크 중심/높이가 그 프로브의 기본값으로 바뀜 |
+| Clock | 누르기 | Recovered / Fixed |
+| Threshold | - / + | 50 mV 단위, 표시 범위 안 |
+| Sample point | - / + | 보고 있는 구간의 값, 2.5 % 단위, 10 ~ 95 % |
+| Mask | 누르기 | Off -> Rectangle -> Hexagon |
+| Mask margin | - / + | 10 % 단위, -50 ~ +100 %. 마스크가 Off면 회색 |
+
+아래 **Eye defaults**는 확인 창을 거쳐 지금 프로브 모드의 기본값으로 모두 되돌린다(MCP `defaults: true`와 같음).
+마스크가 비트 밖으로 나가는 값(예: 샘플 포인트 87.5 %에 육각형 마스크)은 적용하지 않고 주황색 한 줄로 이유를 보여 준다. MCP에서 같은 값을 보내면 같은 이유로 `E_BAD_ARG`(detail 38)가 난다.
+지속(persistence), 리밋 라인, 판정 기준, 시험 길이, 히스테리시스·밴드 같은 나머지 설정은 MCP 도구로만 바꾼다.
+
+터치와 MCP는 **같은 설정 하나**를 쓴다. 터치의 모든 변경은 MCP `EYE_SET_CFG`와 같은 펌웨어 함수를 거치므로
+바로 다음 `scope_canfd_eye_config`(읽기)에 보인다. 나중에 바꾼 쪽이 이긴다.
+MCP 명령이 오면 열려 있던 설정 화면은 Back을 누른 것처럼 닫힌다(다른 메뉴와 같은 규칙).
 
 ### 3.11 스코프 재부팅 (`scope_reboot`)
 
@@ -796,7 +843,9 @@ sudo python3 firmware/tools/make_sd_image.py write --device /dev/disk4 --scope <
 
 - `[미검증]` 실제 CAN FD 버스로 시험하지 않았다. 실제 스코프에서는 **1 kHz 사각파**로만 돌려 봤다
   (카운터가 실시간으로 늘어나는 것까지 확인).
-- 터치 화면에는 아이 화면으로 들어가는 메뉴가 없다. MCP 도구로만 켜고 끈다.
+- `[미검증]` 터치 경로(브랜치 `canfd-ui`: CTRL > Display > CAN FD eye, 아이 화면 버튼, 설정 화면)는 호스트 테스트만 통과했다.
+  실제 화면에서의 버튼 위치·터치 좌표, 글꼴, 읽기 쉬움, 버튼 줄이 지도 아래쪽(약 -850 mV 아래, 차동 기본 범위)을 가리는 정도,
+  Exit 직후 측정 카드·슬라이더 줄이 다시 그려지는지는 스코프에서 확인해야 한다. 화면 사진은 아직 없다.
 - `[미검증]` 전압 기본값(임계값, 밴드, 마스크)과 관례적인 샘플 포인트(nominal 80 %, data 75 %)는
   ISO 11898-2 원문과 대조하지 않았다. 출처 미확인 기본값이다. 마스크는 사용자가 정하는 금지 영역이지 표준 적합성 마스크가 아니다.
 - 하드웨어 한계: 8비트 ADC, 약 30 MHz 대역폭, 채널당 200 MSa/s, 한 캡처 16,382 샘플, 시리얼 트리거 없음.
@@ -852,7 +901,8 @@ A. 호스트 단일 캡처가 대기 중이면 roll과 스펙트럼 전환이 �
 A. span과 centre는 스펙트럼이 화면에 있어야 한다. `"mode": "spectrum"`을 같이 준다.
 
 **Q. 아이 화면에서 원래 화면으로 돌아가고 싶다.**
-A. `scope_canfd_eye_control {"action": "exit"}`. 데이터는 그대로 읽을 수 있다.
+A. 화면 오른쪽 아래 **Exit**, 또는 CTRL > Display > Normal. MCP로는 `scope_canfd_eye_control {"action": "exit"}`.
+데이터는 그대로 읽을 수 있다.
 
 **Q. 아이 카운터가 늘지 않는다.**
 A. 스코프가 RUN이어야 한다(`scope_acquisition_control {"action": "run"}`). `pause` 상태면 `resume`.

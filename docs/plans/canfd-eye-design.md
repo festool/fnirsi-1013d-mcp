@@ -222,10 +222,8 @@ rest of the UI pass dominate.
 
 ## 6. Screen (UI layout)
 
-- Entered from the host (`scope_canfd_eye_control(action="start")`, EYE_CTRL) in this phase. The touch entry planned
-  for the next phase: a fourth Display variant "CAN FD eye" in the CTRL page's Display fold-out (`docs/ui-guidelines.md`
-  section 2: variants live there), with the eye's parameters in its fold-out (bit rates, phase, probe, threshold, SP,
-  mask, criterion) and AUTO SET = "measure levels and bit rate".
+- Entered from the host (`scope_canfd_eye_control(action="start")`, EYE_CTRL) and, since branch `canfd-ui`, by touch
+  (section 6.1).
 - Trace area (728 x 400 at x 2, y 49): the map as 2 x 2 pixel blocks through a heat palette (square-root brightness
   of count / max), the time grid at every 0.25 UI with the bit boundaries (0, 1 UI) brighter, the threshold line, the
   indeterminate band as two dim lines, the mask outline (yellow; red while it has hits) at the sample point, a white
@@ -239,6 +237,36 @@ rest of the UI pass dominate.
 - Trigger: any edge trigger works because folding does not need the trigger position. For frame-aligned captures the
   recommended setting is Nth edge, N = 1, Idle time longer than 10 nominal bits (e.g. 50 us at 500 kbps), rising, CH1:
   the first edge after bus idle is the SOF [I; the exact Nth / idle semantics on the hardware are unverified].
+
+### 6.1 Touch entry and controls (branch canfd-ui; host-tested, not benched)
+
+- **Entry**: the Scope's CTRL page, Display fold-out, third choice "CAN FD eye" after Normal and X-Y (the fold-out has
+  no fourth variant: Phosphor is a switch, not a choice). Chosen there because the eye shows the Scope's own RUN
+  acquisition with the same top bar, trigger and ACQ (a variant in `docs/ui-guidelines.md` section 1), and the main
+  menu's eight rows fill the column (a ninth row would re-pitch every row). Normal or X-Y in the same fold-out, a
+  main-menu mode row, roll and SET_VIEW MODE leave the eye. Starting runs `pc_hal_eye_ctrl(EYE_A_START)`, the function
+  EYE_CTRL start runs: the rule (Frequency response closed, spectrum ended, roll off; X-Y and the phosphor switch kept
+  for the way back) is `ui_eye_ctrl_plan` in `ui_eye.c`, shared with the host-test mock.
+- **Eye screen**: four 84 x 44 buttons at the bottom right of the plot (x 372..726, y 432): Pause / Resume (Done, grey
+  and inert, after a finished test length), Reset (map and counters; a finished test runs again), Setup, Exit (Scope
+  view). The numbers line moved up to y 412. Every other touch in the plot does nothing. The CTRL page's analysis slot
+  (Trace style in Scope) reads "Eye setup" with the shown phase's rate and opens the same page. AUTO SET is unchanged
+  (the Scope's; "measure levels and bit rate" is not built).
+- **Setup page**: a full-screen page in the Settings screen's look (header, Back, 382 x 48 rows, - / + buttons 80 x 44).
+  Bus: Nominal rate (125k, 250k, 500k, 1M), Data rate (off = classic CAN, 1M, 2M, 4M, 5M, 8M; never below the nominal
+  rate), Phase shown (grey without a data phase), Probe (CH1 - CH2, CH1, CH2; the probe's default levels, range and
+  mask centre / height come with it), Clock (recovered / fixed). Eye and mask: Threshold (50 mV, inside the range),
+  Sample point (2.5 % of the phase shown, 10..95 %), Mask (off, rectangle, hexagon), Mask margin (10 %, -50..100 %).
+  Eye defaults restores the probe mode's defaults after a confirmation. A host rate off the ladders steps to its
+  neighbour. Persistence, limits, criterion, test length, hysteresis and band stay host-only.
+- **One configuration**: every touch change is an EYE_SET_CFG request (fields + mask, `ui_eye_step`) applied by
+  `pc_eye_cfg_apply`, the function `h_eye_set_cfg` calls: same check (a mask that would leave the bit is refused with
+  detail 38 on the screen and to the host), same write, same clearing; the page re-reads after every step, so the last
+  writer wins and GET_CFG shows a touch change at once. A host request closes the page as Back does (PC_UI_YIELD).
+- **Not verified on the panel**: touch coordinates, the fonts' look, the readability of the buttons over the map (they
+  cover its lowest 16 px), whether the cards row and slider return cleanly after Exit. There are no screenshots: the
+  repository cannot render firmware screens on the host; `tools/screenshots.py` lists the manual states
+  `canfd-eye-display`, `canfd-eye` and `canfd-eye-setup` for the bench.
 
 ## 7. Protocol extension (MCP): caps bit 30, no minor of its own
 
@@ -374,5 +402,6 @@ The simulator models the commands with the same engine (Python reference) fed by
 - [U] every voltage default and the conventional sample points; the claim that ISO 11898-2 has no eye mask.
 - [U] CAN stuffing / frame facts used in 4.3 (max run 5-6 bits in a frame, at least 11 recessive bits between frames).
 - [E] capture rate and CPU numbers; CH1 / CH2 skew; the Nth edge + idle trigger as SOF trigger.
-- Next: touch entry and fold-out (section 6), a frame decoder for exact phases and an ID filter, saving the eye
+- Touch entry and setup page: done on branch canfd-ui (section 6.1), not benched.
+- Next: AUTO SET for the eye (levels and bit rate), a frame decoder for exact phases and an ID filter, saving the eye
   (SAVE PIC works already), averaging the TIE per edge direction.

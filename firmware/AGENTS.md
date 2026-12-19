@@ -8164,4 +8164,46 @@ Host tests: `test_eye` (203 checks: edges, fit, phase split, folding, mask geome
 code tables) and test_session `test_eye_cmds`; the merged tree passes `make test`. GCC 13 and GCC 10 builds clean.
 **Not benched.** [U]: every voltage default and conventional sample point (no ISO 11898 text was checked). [E]: CPU per
 capture and the capture rate, CH1 / CH2 skew in differential mode, the Nth-edge + idle trigger as a SOF trigger.
-Missing: the touch entry (a Display fold-out variant), a frame decoder and ID filter.
+Missing: a frame decoder and ID filter. The touch entry is section 113 (branch canfd-ui).
+
+## 113. CAN FD eye by touch (branch canfd-ui on canfd-p4; no protocol change, minor 36, caps bit 30)
+
+Where: the Scope's CTRL page, Display fold-out, a third choice "CAN FD eye" after Normal and X-Y (icon: two crossing
+transitions). Why there and not a ninth main-menu row: the eye is a way of showing the Scope's own RUN acquisition
+(same top bar, trigger, ACQ, RUN/STOP; design doc section 6 planned it as a Display variant), `docs/ui-guidelines.md`
+section 1 puts variants in the mode's Display control, and the main menu's eight rows already fill y 46..461 at 52 px
+(a ninth row would re-pitch every row and the menu's hit tests). The Spectrum's Display fold-out does not offer it (go
+to Scope first, as for X-Y).
+
+- `ui_eye.c` / `ui_eye.h` (pure, host-tested): `ui_eye_ctrl_plan` is the EYE_CTRL rule (start from off closes
+  Frequency response, ends the spectrum, roll off; resume / pause / reset / exit touch no other view; reset of a DONE
+  test runs again); `pc_hal_eye_ctrl` and the mock's carry it out, so host and touch share one rule. The eye screen's
+  button row (four 84 x 44 at y 432, x 372..726: Pause / Resume / Done, Reset, Setup, Exit; the numbers line moved to
+  y 412). The setup page's nine rows in the Settings screen's geometry (Bus: Nominal rate, Data rate, Phase shown,
+  Probe, Clock; Eye and mask: Threshold, Sample point, Mask, Mask margin), Eye defaults (confirmation), the value
+  texts, `ui_eye_step` (ladders 125k/250k/500k/1M and off/1M/2M/4M/5M/8M; threshold 50 mV on a 50 mV grid inside the
+  range; SP 2.5 % of the phase shown, 10..95 %; margin 10 %, -50..100 %; probe change takes that probe's default levels,
+  range and mask centre / height; a rate change that leaves no data phase shows the nominal phase), `ui_eye_refusal`.
+- `pc_eye_cfg_apply` (pc_cmds.c): the single apply path. `h_eye_set_cfg` and the touch page both call it (merge, check,
+  `pc_hal_eye_cfg_set`), so GET_CFG shows a touch change at once, a refused value is refused with the same E_BAD_ARG
+  detail (38: the mask would leave the bit), and the page re-reads the configuration after every step (no copy: last
+  writer wins).
+- `eye_setup.c` (device): the page, modal like Settings (screen saved in displaybuffer4, PC_UI_YIELD leaves it as Back).
+  `ui_settings_ui.c` exports `ui_page_row` / `ui_page_button` / `ui_page_text` (the Settings rows now draw through
+  `ui_page_row`). `eye_view.c`: `eye_view_touch` (in `pc_glue_spectrum_touch`'s chain bode || eye || spectrum) takes
+  every touch in the trace area while the eye shows; buttons act on release with the finger still on them; other
+  touches do nothing (no tap zoom / drags under the eye). `ctrl_page.c`: Display row 3 starts the eye through
+  `pc_hal_eye_ctrl(EYE_A_START)`, Normal / X-Y leave it; the analysis slot reads "Eye setup" with the shown phase's rate
+  and opens the page. `pc_right_bar_follow` counts the eye as a mode, so the CTRL page redraws on start / exit from
+  either side.
+- X-Y and the phosphor switch are kept under the eye and come back on Exit (the host's start did the same before).
+
+Host tests: test_ui `test_eye_plan`, `test_eye_buttons`, `test_eye_page` (hit areas = drawn boxes over the whole
+screen, text fit with the device fonts for the widest values), `test_eye_steps`; test_session `test_eye_touch_path`
+(touch steps through `pc_eye_cfg_apply` read back by EYE_GET_CFG, host change seen by the next touch step, refused
+step writes nothing, touch start / pause / reset / exit seen by GET_RESULT / GET_VIEW, host resume of a touch pause).
+**Not benched**: touch coordinates on the panel, font rendering and readability of the button row over the map (it
+covers the map's lowest 16 px, about -850 .. -1000 mV in the differential default range), the page's look, whether the
+cards row and slider come back cleanly after Exit (the eye clears y 48..479; the same as the host's exit). No
+screenshots: the repository cannot render firmware screens on the host; `tools/screenshots.py` lists manual states
+`canfd-eye-display`, `canfd-eye`, `canfd-eye-setup` for the bench.

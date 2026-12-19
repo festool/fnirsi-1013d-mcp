@@ -32,7 +32,14 @@ share one version from the first tag on. A release tag `vX.Y.Z` requires both to
   or one channel, hysteresis threshold, recovered or fixed clock per run, nominal / data phase of CAN FD), tested
   against a hexagon or rectangle mask with margin and limit lines; hit, waveform and bit counters, PASS / FAIL by
   hits or failed waveforms, eye height / width, TIE, the usable sample-point window. The voltage defaults and
-  conventional sample points are unverified against ISO 11898 ([U]). Touch entry not yet; not benched.
+  conventional sample points are unverified against ISO 11898 ([U]). Not benched.
+- CAN FD eye by touch (branch canfd-ui, no protocol change): CTRL > Display > "CAN FD eye" starts it (the same
+  `pc_hal_eye_ctrl` as EYE_CTRL start), the eye screen has Pause / Resume, Reset, Setup and Exit buttons, the CTRL
+  page's analysis slot becomes "Eye setup", and a setup page (Settings screen look) sets the nominal and data rates
+  (presets), phase, probe mode, clock, threshold, sample point, mask shape and margin, or restores the defaults. Every
+  touch change goes through `pc_eye_cfg_apply`, the function EYE_SET_CFG runs, so the host reads it at once and a value
+  the host would refuse is refused on the screen too. Host tests only; touch coordinates, fonts and readability not
+  benched.
 
 ### Host (mcp)
 
