@@ -90,8 +90,14 @@ of 30-60 ms. `eye_core.o` text 19,696 B (GCC10 -O3).
   spread), gamma 0.6 and segment-length normalisation (against the vectors model), half-life decay, a blue-grey
   background, narrowing the right button column, 128 steps on the scope (compile-time `EYE_LEVELS`; 128 shown in the
   PNG comparison only).
-- Labels: no label is dropped. `Dom` / `Th` / `Rec` labels closer than a text line (levels under about 140 mV apart)
-  are pushed down in screen order; the SP label can still meet `0 UI` / `1 UI` with a sample point within about
+- Labels: no label is dropped. All of `Dom` / `Th` / `Rec` / `Mask` stand right-aligned in the right margin (phase
+  1.2-1.5 UI, the middle of the next bit, clear of the traces): each level label just above its line, labels closer
+  than a text line (14 px; levels under about 140 mV apart) pushed down in screen order, the mask label one line
+  under the lowest, or one line above the highest when it would reach the SP / UI labels (`ui_eye_label_ys`, mirrored
+  by `canfd_eye.label_ys`). The mask label used to sit right of the outline, where it met the next bit's crossing on
+  the panel at 5 Mb/s (owner screenshot). Tests: the stack cases (C and Python), and in the 2 / 5 / 8 Mb/s
+  simulations no lit cell under any right-margin label and no two labels overlapping (font_2 widths: "Mask
+  0.40-1.00V" 93 px, "Dom 0.90V" 60 px); the SP label can still meet `0 UI` / `1 UI` with a sample point within about
   0.15 UI of a bit boundary. The SP line is broken over the mask's vertical extent so mask hits stay readable.
 - LUT and dither: `lut_dither_fixed_norm.png` (one fixed log top of 1000 hits for every image, 2 / 5 / 8 Mb/s,
   32 / 64 / 128 steps with and without a 4x4 Bayer dither): at the panel's 2 x 2 px cells the step counts are hard

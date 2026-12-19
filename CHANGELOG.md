@@ -45,7 +45,7 @@ share one version from the first tag on. A release tag `vX.Y.Z` requires both to
   percentile through a 32-step palette (heat, green or teal), spreads the counts half a row vertically when painting
   (the 8-bit codes of CH1 - CH2 striped the rails), draws the grid and dotted decision guides (Dom / Th / Rec levels and
   the mask's extent from the configured values, the sample point and its usable window) under the traffic, a density
-  legend, the mask in amber with a dim fill and hits in magenta (guides on / off: setup row Guides, CFG 62 bit 5). "Classic" (the old picture, pixel for pixel) stays a
+  legend (level and mask labels stacked in the right margin, clear of the traces), the mask in amber with a dim fill and hits in magenta (guides on / off: setup row Guides, CFG 62 bit 5). "Classic" (the old picture, pixel for pixel) stays a
   choice on the setup page's new Display row and over the host. Counters, mask hits and results are the same in both;
   switching clears the map only. "No edges" now shows only before the first tested waveform or after 32 captures in a
   row without edges ("Accumulating..." in grey otherwise); the CTRL slot's "Eye setup" rate follows a host's rate
