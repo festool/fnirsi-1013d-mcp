@@ -70,7 +70,8 @@ uint8       ui_eye_btn_action(int button, uint8 state);
 #define UI_EYE_R_MARGIN       8     //step: 10 %, -50 .. +100 % (grey with the mask off)
 #define UI_EYE_R_DISPLAY      9     //canfd-render, tap: Graded heat, Graded green, Graded teal, Classic (EYE_M_PERSIST)
 #define UI_EYE_R_GUIDES       10    //canfd-render, tap: Graded decision guides On / Off (EYE_DISP_NOGUIDES, EYE_M_PERSIST)
-#define UI_EYE_ROWS           11
+#define UI_EYE_R_TRACE        11    //canfd-render, tap: Graded Dots (measured samples) / Lines (drawn between them)
+#define UI_EYE_ROWS           12
 
 #define UI_EYE_DEFAULTS       UI_EYE_ROWS            //targets that are not rows (Back is UI_SET_BACK's rectangle)
 #define UI_EYE_BACK           (UI_EYE_ROWS + 1)
@@ -84,10 +85,10 @@ uint8       ui_eye_btn_action(int button, uint8 state);
 #define UI_EYE_DEF_W          240
 #define UI_EYE_DEF_H          44
 #define UI_EYE_NOTE_X         12
-#define UI_EYE_NOTE_Y         408    //a refused step's reason (amber, 16 px), one line across the page
-#define UI_EYE_INFO_Y         342    //right column under its rows: what a change clears, the MCP note (13 px, four lines)
+#define UI_EYE_NOTE_Y         410    //a refused step's reason (amber, 16 px), one line across the page
+#define UI_EYE_INFO_Y         393    //right column under its rows: what a change clears (13 px, one line)
 #define UI_EYE_INFO_DY        16
-#define UI_EYE_INFO_LINES     4
+#define UI_EYE_INFO_LINES     1
 
 typedef struct
 {

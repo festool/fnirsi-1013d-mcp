@@ -208,7 +208,7 @@ int eye_cfg_merge(const eye_cfg *cur, uint32_t mask, uint32_t req_effects, const
   *effects = 0;
   if(mask & EYE_M_CLEARS_MAP)
     *effects |= EYE_E_MAP_CLEARED;
-  if((n.display ^ cur->display) & EYE_DISP_CLASSIC)
+  if(EYE_FOLD_LINES(n.display) != EYE_FOLD_LINES(cur->display))
     *effects |= EYE_E_MAP_CLEARED;                           //canfd-render: dots and lines do not mix in one map
   if(mask & EYE_M_CLEARS_COUNTS)
     *effects |= EYE_E_COUNTS_CLEARED;
@@ -793,9 +793,9 @@ static void run_fold(cap_ctx *x, uint32_t i0, uint32_t i1, uint32_t t)
         if((row < 0) || (row >= EYE_H))
           x->warn |= EYE_W_CLIPPED;
 
-        if((c->display & EYE_DISP_CLASSIC) || (i == s0))
+        if(!EYE_FOLD_LINES(c->display) || (i == s0))
         {
-          //One cell per sample (before canfd-render), and the first sample of a run
+          //One cell per sample (Classic, Graded dots), and the first sample of a run
           if((row >= 0) && (row < EYE_H))
           {
             cell_add(s, (uint32_t)row, col + EYE_HALF_COLS);
@@ -1454,7 +1454,7 @@ void eye_render(const eye_state *s, uint16_t *dst, uint32_t stride, const uint16
     static const uint16_t zero[EYE_W];
     const uint16_t *m = &s->map[row * EYE_W], *up = row ? m - EYE_W : zero, *dn = (row + 1 < EYE_H) ? m + EYE_W : zero;
     uint16_t       *d0 = dst + 2 * row * stride, *d1 = d0 + stride;
-    int             mrow = ((int32_t)row >= hit_top) && ((int32_t)row <= hit_bot), sharp = disp & EYE_DISP_SHARP;
+    int             mrow = ((int32_t)row >= hit_top) && ((int32_t)row <= hit_bot), sharp = !(disp & EYE_DISP_SPREAD);
     int32_t         dy = 0;
 
     if(mrow)
@@ -1472,7 +1472,7 @@ void eye_render(const eye_state *s, uint16_t *dst, uint32_t stride, const uint16
       if(!(cnt | u | d) && !mrow)
         continue;
 
-      //The vertical spread (eye_cell), or the cell itself with EYE_DISP_SHARP
+      //The vertical spread (EYE_DISP_SPREAD), or the cell itself
       if(!sharp)
         cnt = (u + 2 * cnt + d + 2) >> 2;
 

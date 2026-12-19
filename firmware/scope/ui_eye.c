@@ -112,16 +112,14 @@ const ui_eye_row ui_eye_rows[UI_EYE_ROWS] =
   { "Mask margin",  UI_EYE_K_STEP, C1, 236 },
   { "Display",      UI_EYE_K_TAP,  C1, 290 },      //canfd-render
   { "Guides",       UI_EYE_K_TAP,  C0, 344 },      //canfd-render (the left column's free slot above the defaults)
+  { "Trace",        UI_EYE_K_TAP,  C1, 344 },      //canfd-render: measured dots / drawn lines (the info is one line)
 };
 
 const char *const ui_eye_title          = "CAN FD eye setup";
 const char *const ui_eye_defaults_label = "Eye defaults";
 const char *const ui_eye_info[UI_EYE_INFO_LINES] =
 {
-  "Rates, phase, probe, clock and threshold",
-  "clear the eye; sample point and mask",
-  "clear the counters. The mask is a user keep-out.",
-  "Display: Classic clears the map. MCP sets these too.",
+  "Bus and level rows clear the eye; SP and mask the counts.",
 };
 
 static int inside(uint32 x, uint32 y, uint32 x0, uint32 y0, uint32 w, uint32 h)
@@ -324,6 +322,11 @@ int ui_eye_value(int row, const eye_cfg *c, char *buf)
       put(p, (c->display & EYE_DISP_NOGUIDES) ? "Off" : "On");
       return ((c->display & (EYE_DISP_NOGUIDES | EYE_DISP_CLASSIC)) ? UI_SET_T_OFF : UI_SET_T_ON);
 
+    case UI_EYE_R_TRACE:
+      //Classic is dots whatever this says: grey there
+      put(p, (c->display & EYE_DISP_LINES) ? "Lines (drawn)" : "Dots (measured)");
+      return (c->display & EYE_DISP_CLASSIC) ? UI_SET_T_OFF : UI_SET_T_ON;
+
     case UI_EYE_R_MARGIN:
       if(c->mask_margin_pct > 0)
         *p++ = '+';
@@ -482,6 +485,11 @@ int ui_eye_step(const eye_cfg *cur, int row, int dir, eye_cfg *req, uint32_t *ma
 
     case UI_EYE_R_GUIDES:
       req->display = (uint8)(cur->display ^ EYE_DISP_NOGUIDES);
+      *mask = EYE_M_PERSIST;
+      break;
+
+    case UI_EYE_R_TRACE:
+      req->display = (uint8)(cur->display ^ EYE_DISP_LINES);
       *mask = EYE_M_PERSIST;
       break;
 

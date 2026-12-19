@@ -202,12 +202,13 @@ static void test_cfg(void)
   eye_cfg_defaults(&c, 0); c.criterion = 2;                            T_EQ(eye_cfg_check(&c), 52);
   eye_cfg_defaults(&c, 0); c.flags = 2;                                T_EQ(eye_cfg_check(&c), 53);
   eye_cfg_defaults(&c, 0); c.sp_tol_ppm = 50001;                        T_EQ(eye_cfg_check(&c), 60);
-  //canfd-render: the display byte (CFG 62): palette 0..2, linear, sharp, classic
+  //canfd-render: the display byte (CFG 62): palette 0..2, linear, spread, classic, no guides, lines
   eye_cfg_defaults(&c, 0); T_EQ(c.display, 0);
-  c.display = EYE_PAL_LUMA | EYE_DISP_LINEAR | EYE_DISP_SHARP | EYE_DISP_CLASSIC; T_EQ(eye_cfg_check(&c), -1);
+  c.display = EYE_PAL_LUMA | EYE_DISP_LINEAR | EYE_DISP_SPREAD | EYE_DISP_CLASSIC; T_EQ(eye_cfg_check(&c), -1);
   c.display = 3;                                                       T_EQ(eye_cfg_check(&c), 62);
   c.display = EYE_DISP_NOGUIDES;                                       T_EQ(eye_cfg_check(&c), -1);
-  c.display = 0x40;                                                    T_EQ(eye_cfg_check(&c), 62);
+  c.display = EYE_DISP_LINES;                                          T_EQ(eye_cfg_check(&c), -1);
+  c.display = 0x80;                                                    T_EQ(eye_cfg_check(&c), 62);
   {
     uint8_t  b[EYE_CFG_LEN];
     eye_cfg  d;
@@ -638,7 +639,7 @@ static void test_result_pack_draw(void)
   map[2] = 3;
   st.map_max = 10;
   st.mask_hits = 0;
-  st.cfg.display = EYE_DISP_SHARP;
+  st.cfg.display = 0;                         //no spread (the default)
   eye_render(&st, fb, 728, pal);
   T_EQ(fb[0], pal[EYE_LEVELS]);
   T_EQ(fb[1], pal[EYE_LEVELS]);
@@ -648,6 +649,14 @@ static void test_result_pack_draw(void)
   T_TRUE(fb[4] > pal[1] && fb[4] < pal[EYE_LEVELS]);
   T_EQ(fb[6], 7);
   T_EQ(fb[399 * 728 + 727], 7);
+  T_EQ(fb[2 * 728], 7);                       //the row under the fullest cell: nothing measured there
+  //EYE_DISP_SPREAD: half a row each way, (up + 2 cell + down + 2) / 4
+  st.cfg.display = EYE_DISP_SPREAD;
+  eye_render(&st, fb, 728, pal);
+  T_TRUE(fb[2 * 728] != 7);
+  for(i = 0; i < 400 * 728; i++)
+    fb[i] = 7;
+  st.cfg.display = 0;
   //Decay: halves (dithered), map_max follows
   for(i = 0; i < EYE_W * EYE_H; i++)
     map[i] = 1000;
@@ -819,7 +828,7 @@ static void test_render_hits(void)
   uint32_t x, row, i;
 
   eye_cfg_defaults(&c, EYE_PROBE_DIFF);
-  c.display = EYE_DISP_SHARP;
+  c.display = 0;
   start(&c);
   eye_palette(pal, 0);
   memset(map, 0, sizeof(map));
@@ -869,7 +878,16 @@ static void test_vectors(void)
   memcpy(map_dots, map, sizeof(map));
   memcpy(cd, cols, sizeof(cd));
 
-  c.display = 0;
+  //Graded dots (the default): the same map as Classic, cell for cell (measured samples only, no drawn cells)
+  c.display = EYE_PAL_LUMA | EYE_DISP_SPREAD;
+  start(&c);
+  eye_add_capture(&st, ch1, ch2, 16000, 5000, lut, lut);
+  eye_result_get(&st, &rv);
+  T_EQ(memcmp(map_dots, map, sizeof(map)), 0);
+  T_EQ(memcmp(cd, cols, sizeof(cd)), 0);
+  T_EQ(memcmp(&rd, &rv, sizeof(rd)), 0);
+
+  c.display = EYE_DISP_LINES;
   start(&c);
   eye_add_capture(&st, ch1, ch2, 16000, 5000, lut, lut);
   eye_result_get(&st, &rv);
@@ -1016,7 +1034,8 @@ static void test_cfg_merge(void)
   T_EQ(eye_cfg_merge(&cur, EYE_M_DEFAULTS, 0, &req, &out, &eff), -1);
   T_EQ(out.threshold_mv, 2850);
 
-  //canfd-render: the display style goes with PERSIST; a palette change clears nothing, Classic <-> Graded the map only
+  //canfd-render: the display style goes with PERSIST; a palette change clears nothing, nor Classic <-> Graded dots (the
+  //same map); dots <-> lines (Graded) the map only
   eye_cfg_defaults(&cur, EYE_PROBE_DIFF);
   req = cur;
   req.display = EYE_PAL_MONO;
@@ -1025,7 +1044,15 @@ static void test_cfg_merge(void)
   T_EQ(eff, 0);
   req.display = EYE_DISP_CLASSIC;
   T_EQ(eye_cfg_merge(&cur, EYE_M_PERSIST, 0, &req, &out, &eff), -1);
+  T_EQ(eff, 0);
+  req.display = EYE_DISP_LINES;
+  T_EQ(eye_cfg_merge(&cur, EYE_M_PERSIST, 0, &req, &out, &eff), -1);
   T_EQ(eff, EYE_E_MAP_CLEARED);
+  cur.display = EYE_DISP_LINES;
+  req.display = EYE_DISP_LINES | EYE_DISP_CLASSIC;                         //Classic folds dots whatever LINES says
+  T_EQ(eye_cfg_merge(&cur, EYE_M_PERSIST, 0, &req, &out, &eff), -1);
+  T_EQ(eff, EYE_E_MAP_CLEARED);
+  cur.display = 0;
   T_EQ(eye_cfg_merge(&cur, EYE_M_MASK, 0, &req, &out, &eff), -1);           //not masked: kept
   T_EQ(out.display, 0);
   req.display = 7;
