@@ -31,6 +31,7 @@ from typing import Any, Callable, Iterable, Iterator
 
 import numpy as np
 
+from . import canfd_eye as EYE
 from . import protocol as P
 from .calibration import ChannelScale, UnitCalibration, channel_scale
 from .transport import DeviceError, Transport, TransportError, connect as _connect
@@ -690,6 +691,66 @@ class Scope:
         if out.effects & P.ViewEffects.BODE_CLOSED:
             self.invalidate()  # the Frequency response view gave its settings back
         return out
+
+    # ---- protocol 1.35 (caps CANFD_EYE): the CAN / CAN FD eye diagram and mask test --------------------------------
+
+    @property
+    def has_eye(self) -> bool:
+        """Caps bit 30 CANFD_EYE (EYE_* 0x0600..0x0604). Gated on the bit alone: the canfd-p4 firmware answers 1.33."""
+        return self.shared and bool(self.info.caps & P.Caps.CANFD_EYE)
+
+    def _need_eye(self, what: str) -> None:
+        if not self.has_eye:
+            raise ScopeError(f"{what} needs caps CANFD_EYE (protocol 1.{P.EYE_MINOR}, the canfd-p4 firmware); this "
+                             f"firmware speaks 1.{self.info.proto_minor} without it")
+
+    def eye_get_cfg(self) -> EYE.EyeConfig:
+        """EYE_GET_CFG: the eye's configuration (``canfd_eye.EyeConfig``; mask = the accepted mask bits)."""
+        self._need_eye("EYE_GET_CFG")
+        return EYE.EyeConfig.unpack(self._req(P.Cmd.EYE_GET_CFG))
+
+    def eye_set_cfg(self, cfg: EYE.EyeConfig) -> EYE.EyeConfig:
+        """EYE_SET_CFG: apply ``cfg``'s fields under ``cfg.mask`` (``canfd_eye.M_*``; DEFAULTS first). Returns the
+        configuration afterwards with ``effects`` (``E_MAP_CLEARED`` / ``E_COUNTS_CLEARED``). DeviceError E_BAD_ARG
+        detail = the offset of the first bad field of the merged configuration (``canfd_eye.cfg_error_text``)."""
+        self._need_eye("EYE_SET_CFG")
+        return EYE.EyeConfig.unpack(self._req(P.Cmd.EYE_SET_CFG, cfg.pack()))
+
+    def eye_ctrl(self, action: int) -> EYE.EyeResult:
+        """EYE_CTRL: ``canfd_eye.A_*`` (status, start / resume, pause, reset, exit); returns the result body."""
+        self._need_eye("EYE_CTRL")
+        return EYE.EyeResult.unpack(self._req(P.Cmd.EYE_CTRL, bytes([int(action), 0, 0, 0])))
+
+    def eye_result(self) -> EYE.EyeResult:
+        """EYE_GET_RESULT: counters, verdict, eye height / width, TIE, sample-point window."""
+        self._need_eye("EYE_GET_RESULT")
+        return EYE.EyeResult.unpack(self._req(P.Cmd.EYE_GET_RESULT))
+
+    def eye_read_map(self) -> tuple[dict[str, Any], np.ndarray]:
+        """EYE_READ_MAP what 0 in requests of ``canfd_eye.MAP_ROWS_MAX`` rows: the header of the last request and the
+        (200, 364) uint16 density map (row 0 = v_max). A capture folded between the requests shows as a ``seq`` step
+        (``hdr["torn"]``)."""
+        self._need_eye("EYE_READ_MAP")
+        rows: list[np.ndarray] = []
+        seqs: set[int] = set()
+        first, h, hdr = 0, EYE.MAP_H, {}
+        while first < h:
+            n = min(EYE.MAP_ROWS_MAX, h - first)
+            data = self._req(P.Cmd.EYE_READ_MAP, EYE.MAP_REQ.pack(0, 0, first, n, 0))
+            hdr, r = EYE.unpack_map_rows(data)
+            if hdr["nrows"] == 0:
+                break
+            h = hdr["height"]
+            rows.append(r)
+            seqs.add(hdr["seq"])
+            first += hdr["nrows"]
+        hdr["torn"] = len(seqs) > 1
+        return hdr, (np.concatenate(rows) if rows else np.zeros((0, EYE.MAP_W), np.uint16))
+
+    def eye_col_stats(self) -> tuple[dict[str, Any], np.ndarray]:
+        """EYE_READ_MAP what 1: per column of the UI min_hi / max_lo (mV) and band / total sample counts."""
+        self._need_eye("EYE_READ_MAP")
+        return EYE.unpack_col_stats(self._req(P.Cmd.EYE_READ_MAP, EYE.MAP_REQ.pack(1, 0, 0, 0, 0)))
 
     def capture_info(self, kept: bool = False) -> P.CaptureInfo:
         """GET_CAPTURE_INFO: the settings the latest finished capture (any origin) was taken with. ``kept`` (protocol

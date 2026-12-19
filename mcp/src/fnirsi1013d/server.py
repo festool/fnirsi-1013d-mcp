@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import argparse
 import collections
+import dataclasses
 import datetime as _dt
 import hashlib
 import json
@@ -38,11 +39,12 @@ import anyio
 import numpy as np
 from mcp.server.fastmcp import Context, FastMCP, Image
 from mcp.server.fastmcp.exceptions import ToolError
-from mcp.types import ToolAnnotations
+from mcp.types import CallToolResult, ImageContent, TextContent, ToolAnnotations
 from pydantic import Field
 
 from . import analysis as A
 from . import bode as BD
+from . import canfd_eye as EYE
 from . import protocol as P
 from .paths import user_home
 from .scope import (CHANNEL_NAMES, SCALING_CAVEAT, Capture, CaptureContext, Scope, ScopeError, SeqError,
@@ -643,6 +645,51 @@ def _view_need(tool: str, s: Scope, what: str) -> None:
         raise ToolError(f"{tool}: needs protocol 1.{P.VIEW_MINOR} (caps UI_CONTROL, the ui-control firmware); this "
                         f"firmware speaks 1.{s.info.proto_minor}. {what}")
 
+
+
+#: protocol 1.35 (scope_canfd_eye_*): what the eye's warnings mean for the person
+EYE_WARN_TEXT = {
+    "few_samples_per_ui": "fewer than 10 samples per bit: use a faster time base (scope_set_timebase) so the eye has "
+                          "detail",
+    "clipped": "the signal hits the ADC's top or bottom: increase V/div or move the offset (scope_set_channel)",
+    "no_edges": "no edges in the last capture: check the threshold, the probe mode and that the bus carries traffic",
+    "rate_mismatch_fixed_clock_used": "the recovered clock was more than T/64 from the configured bit rate: the fixed "
+                                      "rate was used; check nominal_bps / data_bps",
+    "channel_off": "a channel the probe mode needs is off (diff needs CH1 and CH2): scope_set_channel enabled=true",
+    "edge_overflow": "more than 2048 edges in a capture: the rest of the record was not folded (shorter record or "
+                     "slower time base)",
+}
+EYE_DEFAULTS_NOTE = ("levels, band, mask and sample-point defaults are user-configurable starting points whose source "
+                     "is unverified (no ISO 11898 text checked); the mask is a keep-out region, not a standard "
+                     "compliance mask")
+EYE_LIMITS_NOTE = ("8-bit ADC, about 30 MHz bandwidth, 200 MSa/s per channel, 16,382 samples per capture and no "
+                   "serial trigger: data rates above about 5 Mb/s leave too few samples per bit and the front end "
+                   "rounds the edges; the eye folds whole captures, so a capture must hold frames with idle around "
+                   "them for the arbitration phase")
+
+
+def _eye_rate_hint(cfg: Any) -> dict[str, Any]:
+    ps = EYE.suggest_sample_ps(cfg)
+    bps = cfg.data_bps if (cfg.phase == EYE.PHASE_DATA and cfg.data_bps > cfg.nominal_bps) else cfg.nominal_bps
+    return {"sample_rate_hz": round(1e12 / ps), "samples_per_bit": round(1e12 / bps / ps, 1),
+            "record_us_at_16000_samples": round(16000 * ps / 1e6, 1)}
+
+
+def _eye_result_dict(r: Any, cfg: Any) -> dict[str, Any]:
+    d = r.describe()
+    caveats = [EYE_WARN_TEXT.get(w, w) for w in d["warnings"]]
+    if d["state"] == "off":
+        caveats.append("the eye view is not shown on the scope: scope_canfd_eye_control(action='start')")
+    elif d["state"] == "done":
+        caveats.append("the test ended (test_waveforms reached or stop_on_fail): reset to run again")
+    if d["captures"] and not d["waveforms"]["tested"]:
+        caveats.append("captures arrive but none had a usable bit run in the chosen phase: check bit rates, phase, "
+                       "record length and the time base")
+    caveats.append(EYE_LIMITS_NOTE)
+    return {"ok": True, "result": d, "config": {"nominal_bps": cfg.nominal_bps, "data_bps": cfg.data_bps,
+                                                "phase": EYE.PHASE_NAMES[cfg.phase] if cfg.phase < 2 else cfg.phase,
+                                                "probe": EYE.PROBE_NAMES[cfg.probe] if cfg.probe < 3 else cfg.probe},
+            "caveats": caveats}
 
 
 def _err_text(tool: str, e: Exception) -> str:
@@ -3147,6 +3194,287 @@ def build_server(cfg: ServerConfig | None = None) -> tuple[FastMCP, Session]:
         out["caveats"] = cav + out["caveats"]
         sess.audit(tool, 1, args, "ok", {"file": out["file"], "waited_s": out["waited_s"]})
         return out
+
+    # ---- protocol 1.35 (caps CANFD_EYE): the CAN / CAN FD eye diagram and mask test ------------------------------
+
+    def _eye_scope(tool: str) -> Scope:
+        s = sess.get_scope()
+        if not s.has_eye:
+            raise ToolError(f"{tool}: this firmware does not report caps CANFD_EYE (protocol 1.{P.EYE_MINOR}, the "
+                            f"canfd-p4 build); it speaks 1.{s.info.proto_minor}. No eye diagram on this scope")
+        return s
+
+    def _eye_device_error(tool: str, e: DeviceError) -> ToolError | None:
+        if e.status == P.Status.E_BAD_ARG and e.cmd == P.Cmd.EYE_SET_CFG:
+            return ToolError(f"{tool}: {EYE.cfg_error_text(e.detail)} (nothing was changed; {e})")
+        if e.status == P.Status.E_STATE and e.cmd == P.Cmd.EYE_CTRL:
+            return ToolError(f"{tool}: a host single capture is pending and start would switch roll off: stop it "
+                             f"first (scope_acquisition_control action='stop') ({e})")
+        return None
+
+    @register(1, title="CAN FD eye: configuration")
+    async def scope_canfd_eye_config(
+        defaults: Annotated[bool, Field(description="start from the defaults of the probe mode (given or current); "
+                                                    "the other arguments then apply on top")] = False,
+        nominal_bps: Annotated[int | None, Field(description="arbitration (nominal) bit rate, 10,000 .. 2,000,000",
+                                                 ge=10_000, le=2_000_000)] = None,
+        data_bps: Annotated[int | None, Field(description="CAN FD data bit rate (0 = classic CAN), nominal .. 10 M; "
+                                                          "above about 5 Mb/s the 30 MHz front end and 200 MSa/s "
+                                                          "leave too little of the eye", ge=0,
+                                              le=10_000_000)] = None,
+        phase: Annotated[Literal["nominal", "data"] | None, Field(
+            description="which bits the eye folds: the arbitration phase or the CAN FD data phase")] = None,
+        probe: Annotated[Literal["diff", "ch1", "ch2"] | None, Field(
+            description="diff = CH1 - CH2 (CH1 on CANH, CH2 on CANL, both on, same probe ratio), or one channel "
+                        "single-ended (CANH or CANL against ground)")] = None,
+        clock: Annotated[Literal["recovered", "fixed"] | None, Field(
+            description="recovered: a least-squares bit clock per edge run (follows the sender's oscillator); "
+                        "fixed: the configured bit rate (shows rate error as a drifting eye)")] = None,
+        sync_edge: Annotated[Literal["both", "rising", "falling"] | None, Field(
+            description="edges the clock uses (CAN resynchronises on recessive-to-dominant edges)")] = None,
+        threshold_mv: Annotated[int | None, Field(description="decision threshold, mV")] = None,
+        hysteresis_mv: Annotated[int | None, Field(description="edge detector hysteresis, mV (0 .. 2000)")] = None,
+        band_mv: Annotated[list[int] | None, Field(
+            description="[low, high] indeterminate band, mV: samples inside count against the sample-point "
+                        "window", min_length=2, max_length=2)] = None,
+        range_mv: Annotated[list[int] | None, Field(description="[min, max] vertical range of the map, mV",
+                                                    min_length=2, max_length=2)] = None,
+        sample_point_pct: Annotated[float | None, Field(
+            description="sample point of the phase chosen (or of `phase` given), % of the bit, 10 .. 95", ge=10,
+            le=95)] = None,
+        mask: Annotated[Literal["off", "rect", "hexagon"] | None, Field(description="keep-out mask shape")] = None,
+        mask_half_width_pct: Annotated[float | None, Field(description="mask half width, % of the UI (1 .. 45)",
+                                                           ge=1, le=45)] = None,
+        mask_corner_pct: Annotated[float | None, Field(description="hexagon corner (horizontal), % of the UI",
+                                                       ge=0, le=45)] = None,
+        mask_centre_mv: Annotated[int | None, Field(description="mask vertical centre, mV")] = None,
+        mask_half_height_mv: Annotated[int | None, Field(description="mask half height, mV (10 .. 5000)")] = None,
+        mask_margin_pct: Annotated[int | None, Field(description="grow (+) or shrink (-) the mask, %, -50 .. 100",
+                                                     ge=-50, le=100)] = None,
+        limit_upper_mv: Annotated[int | None, Field(description="a sample above counts as a limit hit")] = None,
+        limit_lower_mv: Annotated[int | None, Field(description="a sample below counts as a limit hit")] = None,
+        limits_off: Annotated[bool, Field(description="switch both limit lines off")] = False,
+        persistence: Annotated[Literal["infinite", "1s", "5s", "20s"] | None, Field(
+            description="how long points stay on the map (counters are always cumulative)")] = None,
+        criterion: Annotated[Literal["hits", "waveforms"] | None, Field(
+            description="FAIL when mask + limit hits, or failed waveforms (captures with a hit), exceed "
+                        "fail_limit")] = None,
+        fail_limit: Annotated[int | None, Field(description="allowed hits / failed waveforms", ge=0,
+                                                le=65535)] = None,
+        stop_on_fail: Annotated[bool | None, Field(description="stop folding at the first FAIL")] = None,
+        test_waveforms: Annotated[int | None, Field(description="stop after this many tested waveforms (0 = run "
+                                                                "continuously)", ge=0)] = None,
+        sp_tolerance_ppm: Annotated[int | None, Field(
+            description="share of samples in the band a column may have and still count as usable for the "
+                        "sample-point window, ppm (0 .. 50,000)", ge=0, le=50_000)] = None,
+    ) -> dict[str, Any]:
+        """The CAN / CAN FD eye diagram's settings on the scope (protocol 1.35, caps CANFD_EYE): bit rates, the phase
+        folded, probe mode, clock, threshold / hysteresis / band, vertical range, sample point, the keep-out mask and
+        its margin, limit lines, persistence, the pass / fail criterion and the test length. Without arguments it only
+        reads. Changing the rates, phase, probe, clock, levels or range clears the map and the counters; the sample
+        point, mask, limits and criterion clear the counters only. Every voltage default is a user-configurable
+        default whose source is unverified (no ISO 11898 text was checked); the mask is a user keep-out region, not a
+        standard compliance mask. Start the eye with scope_canfd_eye_control."""
+        given = {k: v for k, v in {
+            "nominal_bps": nominal_bps, "data_bps": data_bps, "phase": phase, "probe": probe, "clock": clock,
+            "sync_edge": sync_edge, "threshold_mv": threshold_mv, "hysteresis_mv": hysteresis_mv, "band_mv": band_mv,
+            "range_mv": range_mv, "sample_point_pct": sample_point_pct, "mask": mask,
+            "mask_half_width_pct": mask_half_width_pct, "mask_corner_pct": mask_corner_pct,
+            "mask_centre_mv": mask_centre_mv, "mask_half_height_mv": mask_half_height_mv,
+            "mask_margin_pct": mask_margin_pct, "limit_upper_mv": limit_upper_mv, "limit_lower_mv": limit_lower_mv,
+            "persistence": persistence, "criterion": criterion, "fail_limit": fail_limit,
+            "stop_on_fail": stop_on_fail, "test_waveforms": test_waveforms,
+            "sp_tolerance_ppm": sp_tolerance_ppm}.items() if v is not None}
+        if defaults:
+            given["defaults"] = True
+        if limits_off:
+            given["limits_off"] = True
+        tool = "scope_canfd_eye_config"
+
+        def go() -> dict[str, Any]:
+            notes = sess.ensure_control() if given else []
+            s = _eye_scope(tool)
+            cur = s.eye_get_cfg()
+            out = cur
+            if given:
+                if limits_off and (limit_upper_mv is not None or limit_lower_mv is not None):
+                    raise ValueError("limits_off goes without limit_upper_mv / limit_lower_mv")
+                pr = EYE.PROBE_NAMES.index(probe) if probe is not None else cur.probe
+                req = EYE.EyeConfig.defaults(pr) if defaults else dataclasses.replace(cur)
+                m = EYE.M_DEFAULTS | (EYE.M_PROBE if probe is not None else 0) if defaults else 0
+                if nominal_bps is not None or data_bps is not None:
+                    req.nominal_bps = nominal_bps if nominal_bps is not None else req.nominal_bps
+                    req.data_bps = data_bps if data_bps is not None else req.data_bps
+                    m |= EYE.M_RATES
+                if phase is not None:
+                    req.phase = EYE.PHASE_NAMES.index(phase)
+                    m |= EYE.M_PHASE
+                if probe is not None:
+                    req.probe = pr
+                    m |= EYE.M_PROBE
+                if clock is not None or sync_edge is not None:
+                    req.clock = EYE.CLOCK_NAMES.index(clock) if clock is not None else req.clock
+                    req.sync_edge = EYE.SYNC_NAMES.index(sync_edge) if sync_edge is not None else req.sync_edge
+                    m |= EYE.M_CLOCK
+                if threshold_mv is not None or hysteresis_mv is not None or band_mv is not None:
+                    req.threshold_mv = threshold_mv if threshold_mv is not None else req.threshold_mv
+                    req.hysteresis_mv = hysteresis_mv if hysteresis_mv is not None else req.hysteresis_mv
+                    if band_mv is not None:
+                        req.band_lo_mv, req.band_hi_mv = int(band_mv[0]), int(band_mv[1])
+                    m |= EYE.M_LEVELS
+                if range_mv is not None:
+                    req.v_min_mv, req.v_max_mv = int(range_mv[0]), int(range_mv[1])
+                    m |= EYE.M_RANGE
+                if sample_point_pct is not None:
+                    pm = round(sample_point_pct * 10)
+                    if req.phase == EYE.PHASE_DATA:
+                        req.sp_data_pm = pm
+                    else:
+                        req.sp_nominal_pm = pm
+                    m |= EYE.M_SAMPLE_POINT
+                mask_args = (mask, mask_half_width_pct, mask_corner_pct, mask_centre_mv, mask_half_height_mv,
+                             mask_margin_pct)
+                if any(v is not None for v in mask_args):
+                    if mask is not None:
+                        req.mask_shape = EYE.MASK_NAMES.index(mask)
+                    if mask_half_width_pct is not None:
+                        req.mask_hw_pm = round(mask_half_width_pct * 10)
+                    if mask_corner_pct is not None:
+                        req.mask_corner_pm = round(mask_corner_pct * 10)
+                    if mask_centre_mv is not None:
+                        req.mask_vc_mv = mask_centre_mv
+                    if mask_half_height_mv is not None:
+                        req.mask_hh_mv = mask_half_height_mv
+                    if mask_margin_pct is not None:
+                        req.mask_margin_pct = mask_margin_pct
+                    m |= EYE.M_MASK
+                if limits_off or limit_upper_mv is not None or limit_lower_mv is not None:
+                    req.limit_hi_mv = EYE.LIMIT_HI_OFF if limits_off else (
+                        limit_upper_mv if limit_upper_mv is not None else req.limit_hi_mv)
+                    req.limit_lo_mv = EYE.LIMIT_LO_OFF if limits_off else (
+                        limit_lower_mv if limit_lower_mv is not None else req.limit_lo_mv)
+                    m |= EYE.M_LIMITS
+                if persistence is not None:
+                    req.persist = EYE.PERSIST_NAMES.index(persistence)
+                    m |= EYE.M_PERSIST
+                if criterion is not None or fail_limit is not None or stop_on_fail is not None or \
+                        test_waveforms is not None:
+                    req.criterion = EYE.CRITERION_NAMES.index(criterion) if criterion is not None else req.criterion
+                    req.fail_limit = fail_limit if fail_limit is not None else req.fail_limit
+                    if stop_on_fail is not None:
+                        req.flags = (req.flags & ~EYE.FLAG_STOP_ON_FAIL) | (EYE.FLAG_STOP_ON_FAIL if stop_on_fail
+                                                                          else 0)
+                    req.test_waveforms = test_waveforms if test_waveforms is not None else req.test_waveforms
+                    m |= EYE.M_CRITERION
+                if sp_tolerance_ppm is not None:
+                    req.sp_tol_ppm = sp_tolerance_ppm
+                    m |= EYE.M_SP_TOL
+                req.mask, req.effects = m, 0
+                bad = EYE.merge_cfg(cur, req)[2]
+                if bad is not None:
+                    raise ToolError(f"{tool}: {EYE.cfg_error_text(bad)} (nothing was changed)")
+                try:
+                    out = s.eye_set_cfg(req)
+                except DeviceError as e:
+                    err = _eye_device_error(tool, e)
+                    if err is not None:
+                        raise err from e
+                    raise
+            caveats = list(notes)
+            eff = [n for b, n in ((EYE.E_MAP_CLEARED, "MAP_CLEARED"), (EYE.E_COUNTS_CLEARED, "COUNTS_CLEARED"))
+                   if out.effects & b]
+            if eff:
+                caveats.append("the eye's " + ("map and counters were" if "MAP_CLEARED" in eff else "counters were")
+                               + " cleared by this change")
+            caveats.append(EYE_DEFAULTS_NOTE)
+            return {"ok": True, "config": out.describe(), "effects": eff,
+                    "suggested_sample_rate": _eye_rate_hint(out), "applied": given or None, "caveats": caveats}
+        return await run(tool, 1 if given else 0, given, go)
+
+    @register(1, title="CAN FD eye: start, pause, reset, exit")
+    async def scope_canfd_eye_control(
+        action: Annotated[Literal["status", "start", "resume", "pause", "reset", "exit"], Field(
+            description="start: show the eye on the scope's screen and fold every capture of its RUN acquisition "
+                        "(closes the Spectrum / Frequency response views, switches roll off); resume = start from "
+                        "pause; pause: keep the picture, fold nothing; reset: clear map, counters and statistics; "
+                        "exit: back to the Scope view (the data stays readable); status: read only")],
+    ) -> dict[str, Any]:
+        """Run the CAN / CAN FD eye diagram on the scope (protocol 1.35, caps CANFD_EYE). The eye accumulates in real
+        time while the scope runs (RUN): every capture is folded into the density map and tested against the mask;
+        the screen shows the map, the mask and the live counters (waveforms tested / failed, bits, hits, PASS / FAIL).
+        Returns the result as scope_canfd_eye_result. Set the scope up first: CH1 on CANH and CH2 on CANL (diff) at
+        about 0.5-1 V/div, a fast time base (see suggested_sample_rate of scope_canfd_eye_config) and a long record
+        (scope_set_trigger total_samples near 16,000) so a capture holds frames with idle around them. Tell the
+        person what changed on their screen."""
+        a = {"status": EYE.A_STATUS, "start": EYE.A_START, "resume": EYE.A_START, "pause": EYE.A_PAUSE,
+             "reset": EYE.A_RESET, "exit": EYE.A_EXIT}[action]
+        tool = "scope_canfd_eye_control"
+
+        def go() -> dict[str, Any]:
+            notes = sess.ensure_control() if a != EYE.A_STATUS else []
+            s = _eye_scope(tool)
+            try:
+                r = s.eye_ctrl(a)
+            except DeviceError as e:
+                err = _eye_device_error(tool, e)
+                if err is not None:
+                    raise err from e
+                raise
+            if a == EYE.A_START:
+                s.invalidate()  # start may have switched roll off or closed the Frequency response view
+            out = _eye_result_dict(r, s.eye_get_cfg())
+            out["caveats"] = notes + out["caveats"]
+            out["applied"] = {"action": action}
+            return out
+        return await run(tool, 0 if a == EYE.A_STATUS else 1, {"action": action}, go)
+
+    @register(0, title="CAN FD eye: result", read_only=True)
+    async def scope_canfd_eye_result(
+        columns: Annotated[bool, Field(description="also return the per-column statistics across the UI (182 "
+                                                   "columns: lowest high / highest low sample, band share)")] = False,
+    ) -> dict[str, Any]:
+        """The eye's numbers (protocol 1.35, caps CANFD_EYE): state, PASS / FAIL, waveforms tested / failed, bits
+        tested / failed, mask and limit hits, eye height and width, TIE RMS / peak-to-peak, bit-rate deviation of the
+        recovered clock, the usable sample-point window and a recommended sample point, samples per UI and warnings.
+        Counters are cumulative since the last reset. Read-only."""
+        tool = "scope_canfd_eye_result"
+
+        def go() -> dict[str, Any]:
+            s = _eye_scope(tool)
+            out = _eye_result_dict(s.eye_result(), s.eye_get_cfg())
+            if columns:
+                _hdr, cols = s.eye_col_stats()
+                out["columns"] = {
+                    "ui_pct": [round((i + 0.5) * 100 / EYE.UI_COLS, 2) for i in range(len(cols))],
+                    "min_high_mv": [None if v == 32767 else int(v) for v in cols["min_hi"]],
+                    "max_low_mv": [None if v == -32768 else int(v) for v in cols["max_lo"]],
+                    "band_share": [round(int(b) / int(t), 6) if t else None for b, t in zip(cols["band"],
+                                                                                         cols["total"])]}
+            return out
+        return await run(tool, 0, {"columns": columns}, go)
+
+    @register(0, title="CAN FD eye: image", read_only=True)
+    async def scope_canfd_eye_image() -> CallToolResult:
+        """The eye's density map as a PNG (protocol 1.35, caps CANFD_EYE): time in UI (two bits, the sample point
+        marked), voltage in mV, the mask outline, threshold and band, the usable sample-point window, plus the numbers
+        of scope_canfd_eye_result as text. About 146 KB over USB in 3 requests. Read-only."""
+        tool = "scope_canfd_eye_image"
+
+        def go() -> tuple[bytes, dict[str, Any]]:
+            s = _eye_scope(tool)
+            cfg = s.eye_get_cfg()
+            hdr, m = s.eye_read_map()
+            r = s.eye_result()
+            out = _eye_result_dict(r, cfg)
+            if hdr.get("torn"):
+                out["caveats"].append("a capture was folded while the map was read: rows may differ by one capture")
+            title = f"CAN{' FD' if cfg.data_bps > cfg.nominal_bps else ''} {EYE.PHASE_NAMES[cfg.phase]} phase eye"
+            return EYE.render_png(m, cfg, r, title=title), out
+        png, out = await run(tool, 0, {}, go)
+        import base64
+        return CallToolResult(content=[
+            ImageContent(type="image", data=base64.b64encode(png).decode(), mimeType="image/png"),
+            TextContent(type="text", text=json.dumps(out))], structuredContent=out)
 
     # ---- tier 1: derived ---------------------------------------------------------------------------------
 

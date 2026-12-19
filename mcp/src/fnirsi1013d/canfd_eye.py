@@ -271,6 +271,61 @@ class EyeConfig:
         }
 
 
+#: EYE_SET_CFG: the fields each mask bit carries (eye_cfg_merge)
+MASK_FIELDS: dict[int, tuple[str, ...]] = {
+    M_RATES: ("nominal_bps", "data_bps"), M_PHASE: ("phase",), M_PROBE: ("probe",), M_CLOCK: ("clock", "sync_edge"),
+    M_LEVELS: ("threshold_mv", "hysteresis_mv", "band_lo_mv", "band_hi_mv"), M_RANGE: ("v_min_mv", "v_max_mv"),
+    M_SAMPLE_POINT: ("sp_nominal_pm", "sp_data_pm"),
+    M_MASK: ("mask_shape", "mask_hw_pm", "mask_corner_pm", "mask_vc_mv", "mask_hh_mv", "mask_margin_pct"),
+    M_LIMITS: ("limit_hi_mv", "limit_lo_mv"), M_PERSIST: ("persist",),
+    M_CRITERION: ("criterion", "flags", "fail_limit", "test_waveforms"), M_SP_TOL: ("sp_tol_ppm",),
+}
+
+
+#: EYE_SET_CFG E_BAD_ARG details: 0 / 4 the header, else the CFG body offset of the first bad field (eye_cfg_check)
+CFG_ERRORS: dict[int, str] = {
+    0: "an unknown mask bit (1.35 accepts 0x1FFF)", 4: "effects must be 0 in a request",
+    8: "nominal_bps must be 10,000 .. 2,000,000", 12: "data_bps must be 0 or nominal_bps .. 10,000,000",
+    16: "phase 'data' needs a data bit rate above the nominal one", 17: "probe must be diff, ch1 or ch2",
+    18: "clock must be recovered or fixed", 19: "sync_edge must be both, rising or falling",
+    22: "hysteresis must be 0 .. 2000 mV", 26: "the band's upper edge must be above its lower edge",
+    30: "the vertical range must span at least 200 mV", 32: "the nominal sample point must be 10 .. 95 %",
+    34: "the data sample point must be 10 .. 95 %", 36: "mask shape must be off, rect or hexagon",
+    37: "persistence must be infinite, 1s, 5s or 20s",
+    38: "mask half width must be 1 .. 45 % of the UI and, with the margin, stay inside the UI around the sample point",
+    40: "the hexagon's corner must not exceed the half width", 44: "mask half height must be 10 .. 5000 mV",
+    46: "mask margin must be -50 .. 100 %", 48: "the upper limit must be above the lower limit",
+    52: "criterion must be hits or waveforms", 53: "flags: only stop_on_fail (bit 0)",
+    60: "the sample-point tolerance must be 0 .. 50,000 ppm",
+}
+
+
+def cfg_error_text(detail: int) -> str:
+    return CFG_ERRORS.get(int(detail), f"bad field at offset {detail}")
+
+
+def merge_cfg(cur: EyeConfig, req: EyeConfig) -> tuple[EyeConfig | None, int, int | None]:
+    """eye_cfg_merge: (merged config, effects E_*, None) or (None, 0, E_BAD_ARG detail). DEFAULTS applies first (the
+    request's probe when PROBE is masked), then the other masked fields; the merged result is checked."""
+    mask = req.mask
+    if mask & ~M_ALL:
+        return None, 0, 0
+    if req.effects:
+        return None, 0, 4
+    n = dataclasses.replace(cur, mask=0, effects=0)
+    if mask & M_DEFAULTS:
+        n = EyeConfig.defaults(req.probe if mask & M_PROBE else cur.probe)
+    for bit, names in MASK_FIELDS.items():
+        if mask & bit:
+            for k in names:
+                setattr(n, k, getattr(req, k))
+    bad = n.check()
+    if bad is not None:
+        return None, 0, bad
+    eff = (E_MAP_CLEARED if mask & M_CLEARS_MAP else 0) | (E_COUNTS_CLEARED if mask & M_CLEARS_COUNTS else 0)
+    return n, eff, None
+
+
 # --- result -------------------------------------------------------------------------------------------------------------
 
 _RES_STRUCT = struct.Struct("<BBBBIIIIIIIQIIIIiIIhHHHHHHHHHII")
@@ -805,6 +860,8 @@ def mask_polygon(cfg: EyeConfig) -> list[tuple[float, float]]:
 # --- wire bodies of EYE_READ_MAP ----------------------------------------------------------------------------------------
 
 MAP_HDR = struct.Struct("<HHHHII")
+#: EYE_READ_MAP request: what, 0, first_row, nrows, 0
+MAP_REQ = struct.Struct("<BBHHH")
 MAP_ROWS_MAX = 91
 
 

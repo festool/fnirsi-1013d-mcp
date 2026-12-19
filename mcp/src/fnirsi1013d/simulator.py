@@ -67,6 +67,7 @@ from typing import Any, Callable
 import numpy as np
 
 from . import analysis
+from . import canfd_eye as EYE
 from . import protocol as P
 from .units import parse_quantity
 
@@ -600,6 +601,13 @@ class SimConfig:
     #: result held before the configuration, which the next main-loop pass applies (restarting the gate). Off: the
     #: simulator answers with the new configuration at once
     counter_stale_config: bool = False
+    #: protocol 1.35 (canfd-p4): the CAN FD eye (caps bit 30, EYE_* 0x0600..0x0604); off models a build without it
+    canfd_eye: bool = True
+    #: the bus the eye sees (``canfd_eye.CanFdSignal`` fields; None: its defaults, 500 kbps / 2 Mbps, clean)
+    eye_signal: dict | None = None
+    #: captures the eye folds per EYE_GET_RESULT / EYE_CTRL while it runs and the scope is in RUN (deterministic
+    #: stand-in for the UI loop's captures)
+    eye_per_poll: int = 2
 
 
 #: the simulated running build's commit time (yy mm dd hh mm ss, UTC) and hash (GET_INFO fw_build)
@@ -1127,6 +1135,10 @@ class Device:
         #: hooks: ``log_lap_next`` (the next chunk with unread words follows an FPGA lap of up to that many)
         self.logger: dict | None = None
         self.log_lap_next = 0
+        #: protocol 1.35: the eye engine (the Python reference of eye_core.c), the bus model and its random stream
+        self.eye = EYE.EyeEngine(EYE.EyeConfig.defaults())
+        self.eye_signal = EYE.CanFdSignal.from_dict(self.cfg.eye_signal or {})
+        self.eye_rng = np.random.default_rng(self.cfg.seed if self.cfg.seed is not None else 0)
         self.cap_boot()
 
     # --- capabilities -------------------------------------------------------------------------------
@@ -1153,6 +1165,8 @@ class Device:
             c |= P.Caps.LOGGER
         if self.view_on:  # 1.33: GET_VIEW / SET_VIEW, the roll time bases (no FPGA dependency)
             c |= P.Caps.UI_CONTROL
+        if self.eye_on:  # 1.35 (canfd-p4): the CAN FD eye
+            c |= P.Caps.CANFD_EYE
         return int(c) & ~self.cfg.caps_clear
 
     @property
@@ -1165,6 +1179,12 @@ class Device:
     def view_on(self) -> bool:
         """Protocol 1.33 (row 76): the firmware knows GET_VIEW / SET_VIEW and SET_TIMEBASE's roll indices."""
         return not self.cfg.legacy and (self.cfg.proto_minor is None or self.cfg.proto_minor >= P.VIEW_MINOR)
+
+    @property
+    def eye_on(self) -> bool:
+        """Protocol 1.35 (canfd-p4): EYE_* and display_mode 6. The branch firmware reports it with minor 33 (the
+        cap bit is the gate), so it follows the 1.33 model and the config switch."""
+        return self.view_on and self.cfg.canfd_eye
 
     @property
     def d27_on(self) -> bool:
@@ -2658,7 +2678,8 @@ class Device:
                 cmd = P.Cmd(req.cmd)
             except ValueError:
                 return self._done(req, self._err(req, P.Status.E_UNKNOWN_CMD, 0, f"cmd 0x{req.cmd:04X}"))
-            if cmd in (P.Cmd.GET_VIEW, P.Cmd.SET_VIEW) and not self.view_on:
+            if (cmd in (P.Cmd.GET_VIEW, P.Cmd.SET_VIEW) and not self.view_on) or \
+                    (P.CMD_CAP.get(cmd) == P.Caps.CANFD_EYE and not self.eye_on):
                 # firmware before protocol 1.33 does not know them
                 return self._done(req, self._err(req, P.Status.E_UNKNOWN_CMD, 0, f"cmd 0x{req.cmd:04X}"))
             if not self.shared and cmd in (P.Cmd.SET_ACQ_STATE, P.Cmd.GET_CAPTURE_INFO, P.Cmd.READ_SPECTRUM,
@@ -2823,6 +2844,9 @@ class Device:
         bode = self.__dict__.get("bode")
         if bode is not None and bode.shown:
             return P.DisplayMode.BODE
+        eye = self.__dict__.get("eye")
+        if eye is not None and eye.state != EYE.ST_OFF:
+            return P.DisplayMode.CANFD_EYE
         if self.spec_active:
             return P.DisplayMode(1 + self.spec_view)
         if self.phos_switch and not self.settings.long_mode:
@@ -2917,6 +2941,7 @@ class Device:
         self.ui_tb, self.tb_reported_divider = (tpd, sr), None
         if self.spec_active:
             self._spec_set_active(False)
+        self.eye.state = EYE.ST_OFF  # 1.35: roll leaves the CAN FD eye view (its data stays readable)
 
     def _roll_off(self) -> None:
         """Roll off as the Roll box: time base index 20 (200 us/div) and its rate (pc_hal_timebase_write)."""
@@ -3129,6 +3154,116 @@ class Device:
                       spec_centre_mhz=c[1], spec_start_mhz=self._spl_start(c), spec_stop_mhz=self._spl_stop(c),
                       ch_enabled=on)
 
+    # --- protocol 1.35 (canfd-p4): the CAN / CAN FD eye (docs/plans/canfd-eye-design.md section 7) ------------------
+
+    def eye_set_signal(self, **kw: Any) -> None:
+        """Test hook: change the bus the eye sees (``canfd_eye.CanFdSignal`` fields)."""
+        with self.lock:
+            self.eye_signal = replace(self.eye_signal, **kw)
+
+    def eye_fold(self, n: int = 1) -> int:
+        """The UI loop folds ``n`` captures into the eye (only while it runs and the scope is in RUN): synthetic CAN FD
+        traffic at the live time base, record length and channel scales, CH1 = CANH, CH2 = CANL. Returns the samples
+        folded."""
+        with self.lock:
+            done = 0
+            for _ in range(n):
+                if self.eye.state != EYE.ST_RUNNING or self.run_state != P.RunState.RUN or self.settings.long_mode:
+                    break
+                done += self._eye_fold_one()
+            return done
+
+    def _eye_fold_one(self) -> int:
+        e, s = self.eye, self.settings
+        need = {EYE.PROBE_DIFF: (0, 1), EYE.PROBE_CH1: (0,), EYE.PROBE_CH2: (1,)}[e.cfg.probe]
+        if not all(s.channels[c].enable for c in need):
+            e.warn = EYE.W_CH_OFF  # eye_view.c: nothing to fold (differential needs CH1 and CH2)
+            return 0
+        sc = [EYE.ChannelScale(uv_q8=self.uv_q8(c), zero_q8=self.zero_q8(c), probe_index=s.channels[c].probe_index)
+              for c in (0, 1)]
+        ps = int(self.timebase().sample_period_ps)
+        n = max(16, min(int(self.trigger().total_samples), EYE.MAX_SAMPLES - 2))
+        if ps > 2_000_000:
+            # slower than 500 kSa/s: no bit has enough samples; an idle bus keeps the model cheap (warns follow)
+            luts = [EYE.code_mv_lut(c.uv_q8, c.zero_q8, c.probe_index) for c in sc]
+            idle = [np.full(n, int(np.argmin(np.abs(luts[i] - self.eye_signal.common_mode_v * 1000))), np.uint8)
+                    for i in (0, 1)]
+            return e.add_capture(idle[0], idle[1], ps, luts[0], luts[1])
+        a, b, l1, l2 = EYE.synth_capture(self.eye_signal, self.eye_rng, n=n, sample_ps=ps, scale1=sc[0], scale2=sc[1],
+                                         start="any")
+        return e.add_capture(a, b, ps, l1, l2)
+
+    def _eye_cfg_body(self, effects: int = 0) -> bytes:
+        return replace(self.eye.cfg, mask=EYE.M_ALL, effects=effects).pack()
+
+    def _cmd_eye_get_cfg(self, req: P.Frame) -> P.Frame:
+        """EYE_GET_CFG (1.35): the configuration, mask = the accepted bits."""
+        return self._ok(req, self._eye_cfg_body())
+
+    def _cmd_eye_set_cfg(self, req: P.Frame) -> P.Frame:
+        """EYE_SET_CFG (1.35; eye_cfg_merge): DEFAULTS first, the masked fields, the merged result checked before
+        anything changes; the map / the counters cleared as the bits say."""
+        if self._req_len != EYE.CFG_LEN:
+            raise _DevErr(P.Status.E_BAD_LEN, 0, "64 bytes")
+        new, eff, bad = EYE.merge_cfg(self.eye.cfg, EYE.EyeConfig.unpack(req.payload))
+        if new is None:
+            raise _DevErr(P.Status.E_BAD_ARG, bad or 0, EYE.cfg_error_text(bad or 0))
+        self.eye.cfg = new
+        if eff & EYE.E_MAP_CLEARED:
+            self.eye.clear_map()
+        if eff & EYE.E_COUNTS_CLEARED:
+            self.eye.clear_counts()
+        return self._ok(req, self._eye_cfg_body(eff))
+
+    def _cmd_eye_ctrl(self, req: P.Frame) -> P.Frame:
+        """EYE_CTRL (1.35): status / start (resume) / pause / reset / exit; answers the result body."""
+        action = req.payload[0]
+        e = self.eye
+        if action > EYE.A_EXIT:
+            raise _DevErr(P.Status.E_BAD_ARG, 0, "action 0..4")
+        if action == EYE.A_START:
+            if e.state == EYE.ST_OFF:
+                if self.settings.long_mode and self.acq_state in (P.AcqState.ARMED, P.AcqState.TRIGGERED):
+                    raise _DevErr(P.Status.E_STATE, 0, "host capture pending: start would switch roll off")
+                if self.bode.shown:
+                    self.bode.close()  # as the main menu's Scope row: the Frequency response view's settings come back
+                if self.spec_active:
+                    self._spec_set_active(False)
+                if self.settings.long_mode:
+                    self._roll_off()
+                e.state = EYE.ST_RUNNING
+            elif e.state == EYE.ST_PAUSED:
+                e.state = EYE.ST_RUNNING
+        elif action == EYE.A_PAUSE:
+            if e.state == EYE.ST_RUNNING:
+                e.state = EYE.ST_PAUSED
+        elif action == EYE.A_RESET:
+            e.clear_map()
+            e.clear_counts()
+        elif action == EYE.A_EXIT:
+            e.state = EYE.ST_OFF
+        if action in (EYE.A_STATUS, EYE.A_START):
+            self.eye_fold(self.cfg.eye_per_poll)
+        return self._ok(req, e.result().pack())
+
+    def _cmd_eye_get_result(self, req: P.Frame) -> P.Frame:
+        """EYE_GET_RESULT (1.35): the counters and statistics (the UI loop folds while it runs: ``eye_per_poll``)."""
+        self.eye_fold(self.cfg.eye_per_poll)
+        return self._ok(req, self.eye.result().pack())
+
+    def _cmd_eye_read_map(self, req: P.Frame) -> P.Frame:
+        """EYE_READ_MAP (1.35): what 0 map rows (at most MAP_ROWS_MAX per request; nrows 0 = as many as fit), what 1
+        the column statistics."""
+        what, _z, first, nrows, _z2 = EYE.MAP_REQ.unpack_from(req.payload)
+        if what > 1:
+            raise _DevErr(P.Status.E_BAD_ARG, 0, "what 0..1")
+        if what == 1:
+            return self._ok(req, EYE.pack_col_stats(self.eye))
+        if first >= EYE.MAP_H:
+            raise _DevErr(P.Status.E_BAD_ARG, 2, "first_row 0..199")
+        n = min(nrows or EYE.MAP_ROWS_MAX, EYE.MAP_ROWS_MAX, EYE.MAP_H - first)
+        return self._ok(req, EYE.pack_map_rows(self.eye, first, n))
+
     def _cmd_get_view(self, req: P.Frame) -> P.Frame:
         """GET_VIEW (protocol 1.33, row 76): the VIEW body, effects 0 (memory only)."""
         return self._ok(req, self.view().pack())
@@ -3195,6 +3330,8 @@ class Device:
         s = self.settings
         tb0 = (s.tpd_index, s.sr_index)
         e = 0
+        if mask & (M.MODE | M.ROLL) and (mask & M.MODE or w.roll):
+            self.eye.state = EYE.ST_OFF  # 1.35: a display mode or roll leaves the CAN FD eye view (data stays)
         if mask & M.MODE:
             bode, roll = self.bode.shown, s.long_mode
             if bode:

@@ -70,6 +70,10 @@ PROTO_MAJOR = 1
 #: 1.33 (ui-control-p1, row 76): GET_VIEW 0x0108 / SET_VIEW 0x0109, the view as the touch UI sets it (display mode, roll,
 #: X-Y, the phosphor switch / persistence / palette, the spectrum's Analyse / Display settings, span and centre): ``View``,
 #: caps bit 28 ``UI_CONTROL``; SET_TIMEBASE mode 0 takes the roll time bases 0..8 (9 / 10 stay E_UNSUPPORTED detail 4)
+#: 1.35 (canfd-p4, provisional row 78; 1.34 is ui-control-p2's): EYE_GET_CFG 0x0600, EYE_SET_CFG 0x0601, EYE_CTRL
+#: 0x0602, EYE_GET_RESULT 0x0603, EYE_READ_MAP 0x0604, the CAN / CAN FD eye and mask test (bodies in ``canfd_eye``),
+#: caps bit 30 ``CANFD_EYE``, display_mode 6. Not counted in PROTO_MINOR here: the branch firmware answers 1.33 with the
+#: cap bit set, so a host gates on the bit
 PROTO_MINOR = 33
 #: 1.30: the first protocol minor with the kept host capture
 KEPT_MINOR = 30
@@ -92,6 +96,8 @@ MEAS_ROW_PLACES = 6
 AUTOSET_MINOR = 31
 #: 1.33: the first protocol minor with GET_VIEW / SET_VIEW and the roll time bases of SET_TIMEBASE (caps UI_CONTROL)
 VIEW_MINOR = 33
+#: 1.35 (P4): the protocol minor of the CAN FD eye after the merge; hosts gate on caps CANFD_EYE alone (section 7)
+EYE_MINOR = 35
 #: AUTO_SET E_STATE details (pc_hal.h PC_AUTOSET_*): the roll time bases, a Spectrum view, the waveform viewer
 AUTOSET_E_ROLL = 1
 AUTOSET_E_VIEW = 2
@@ -171,6 +177,12 @@ class Cmd(enum.IntEnum):
     #: protocol 1.33 (cap UI_CONTROL): the view as the touch UI sets it (64-byte ``View`` body)
     GET_VIEW = 0x0108
     SET_VIEW = 0x0109
+    #: protocol 1.35 (cap CANFD_EYE, phase P4): the CAN / CAN FD eye diagram and mask test (``canfd_eye`` bodies)
+    EYE_GET_CFG = 0x0600
+    EYE_SET_CFG = 0x0601
+    EYE_CTRL = 0x0602
+    EYE_GET_RESULT = 0x0603
+    EYE_READ_MAP = 0x0604
     #: protocol 1.31 (fw 0.3.5): AUTO SET as the Scope view's button
     AUTO_SET = 0x021B
     GET_GEN = 0x0300
@@ -318,6 +330,10 @@ class Caps(enum.IntFlag):
     #: bit 27 reserved (PATTERN_TRIGGER of the 1.27 drafts, cut)
     #: protocol 1.33 (row 76): GET_VIEW / SET_VIEW and SET_TIMEBASE's roll time bases 0..8; set on every 1.33 build
     UI_CONTROL = 1 << 28
+    #: bit 29 left for ui-control-p2 (protocol 1.34)
+    #: protocol 1.35 (P4, docs/plans/canfd-eye-design.md): EYE_* 0x0600..0x0604, the CAN FD eye view (display_mode 6).
+    #: Gate on this bit, not on the minor: the branch builds keep PC_PROTO_MINOR 33 until the merge after 1.34
+    CANFD_EYE = 1 << 30
 
 
 class Features(enum.IntFlag):
@@ -390,6 +406,11 @@ CMD_CAP: dict[Cmd, Caps] = {
     Cmd.LOG_STOP: Caps.LOGGER,
     Cmd.GET_VIEW: Caps.UI_CONTROL,
     Cmd.SET_VIEW: Caps.UI_CONTROL,
+    Cmd.EYE_GET_CFG: Caps.CANFD_EYE,
+    Cmd.EYE_SET_CFG: Caps.CANFD_EYE,
+    Cmd.EYE_CTRL: Caps.CANFD_EYE,
+    Cmd.EYE_GET_RESULT: Caps.CANFD_EYE,
+    Cmd.EYE_READ_MAP: Caps.CANFD_EYE,
 }
 
 
@@ -458,6 +479,8 @@ class DisplayMode(enum.IntEnum):
     PHOSPHOR = 4
     #: 1.20 (fw 0.2.66): the Bode plot (the scope's own acquisition is off; READ_BODE reads the table)
     BODE = 5
+    #: 1.35 (caps CANFD_EYE): the CAN FD eye view (EYE_CTRL start; read-only, SET_VIEW MODE leaves it)
+    CANFD_EYE = 6
 
 
 #: Protocol 1.23 (fw 0.2.78, docs/protocol.md section 14 row 63): a request that needs the scope's main loop while a menu,
@@ -3589,7 +3612,8 @@ LOG_ALLOWED = frozenset({
     Cmd.GET_EVENT_LOG, Cmd.GET_HEALTH, Cmd.GET_CAPTURE_INFO, Cmd.SD_STAGE, Cmd.READ_SCREEN, Cmd.GET_CHANNEL,
     Cmd.GET_TIMEBASE, Cmd.GET_TRIGGER, Cmd.GET_DECIM, Cmd.GET_SEQ, Cmd.GET_GEN, Cmd.GET_CAL, Cmd.READ_BODE,
     Cmd.GET_COUNTER, Cmd.LOG_READ, Cmd.LOG_STOP,
-    Cmd.GET_VIEW})  # 1.33: F_MODAL (memory reads only), allowed while logging
+    Cmd.GET_VIEW,  # 1.33: F_MODAL (memory reads only), allowed while logging
+    Cmd.EYE_GET_CFG, Cmd.EYE_GET_RESULT, Cmd.EYE_READ_MAP})  # 1.35: F_MODAL reads
 #: LOG_START E_STATE details (row 67): 0 a host capture is armed, 10 not in the Scope view (fw-roll: a rolling UI no
 #: longer refuses with detail 2, it stops as for a host capture)
 LOG_S_ARMED, LOG_S_VIEW = 0, 10
@@ -4952,6 +4976,7 @@ REQUEST_SIZES: dict[Cmd, int] = {
     Cmd.LOG_START: LogStartReq.size(), Cmd.LOG_READ: LogReadReq.size(), Cmd.LOG_STOP: 0, Cmd.AUTO_SET: 0,
     Cmd.GET_MEASURES: 0, Cmd.SET_MEASURES: Measures.size(),
     Cmd.GET_VIEW: 0, Cmd.SET_VIEW: View.size(),
+    Cmd.EYE_GET_CFG: 0, Cmd.EYE_SET_CFG: 64, Cmd.EYE_CTRL: 4, Cmd.EYE_GET_RESULT: 0, Cmd.EYE_READ_MAP: 8,
 }
 
 
