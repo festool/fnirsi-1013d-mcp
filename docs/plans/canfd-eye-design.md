@@ -1,6 +1,7 @@
-# CAN FD eye diagram and mask test: design (phase P4, branch canfd-p4, protocol 1.35)
+# CAN FD eye diagram and mask test: design (phase P4, branch canfd-p4, caps bit 30)
 
-Status: design plus the first implementation on branch `canfd-p4` (based on `ui-control-p1`, protocol 1.33). Nothing
+Status: design plus the first implementation on branch `canfd-p4` (based on `ui-control-p1`, merged with
+`integration` = P1 + P2 1.34 + REBOOT 1.36; minor stays 36 after merge; eye detected by cap bit 30 only). Nothing
 here has run on a scope. Tags: [F] fact from this repository's source, [I] inference, [E] estimate to be measured,
 [U] **user-configurable default, source unverified** (no primary standard text was available to the author; the
 values come from a secondary summary of commercial instrument manuals and from general CAN practice and must be
@@ -120,8 +121,11 @@ Interval d between consecutive edges, nominal bit time Tn and data bit time Td i
   segment began after an idle gap**; the edges after it, without the interval next to it, only if the segment ended
   with an idle gap. A segment without D-only intervals is nominal if it has an N-only interval or an idle gap on
   either side, else it is dropped (ambiguous). Data rate 0 or equal to nominal: everything is nominal.
-- Inside a region the intervals are walked with that region's T; an interval that is not compatible closes the run, and
-  a new run starts after it. Runs with fewer than 3 edges are dropped.
+- The data region starts at the first D-only interval that is followed by a data-compatible one and ends at the last
+  D-only interval preceded by one: a lone D-only interval inside a nominal phase is a glitch, not a rate switch.
+- Inside a region the intervals are walked with that region's T. An edge off the grid is skipped when one of the next
+  `EYE_LOOKAHEAD` (4) edges is back on it (a glitch that crosses the threshold adds two such edges); otherwise the run
+  ends there and a new run starts after it. Runs with fewer than 3 edges are dropped.
 
 This is conservative: bits next to the rate switch and partial frames at the record ends are left out rather than
 folded with the wrong clock. The cost is fewer bits per capture. A full CAN FD frame decoder (BRS / ESI / DLC, stuff
@@ -138,7 +142,9 @@ only those edges enter the fit (all edges still define the run).
   the run has fewer than two distinct k, the fixed T is used and `warn` bit 3 (rate mismatch) is set.
 
 TIE per edge: r_e = t_e - (phi + k_e T_fit); the RMS and peak-to-peak are kept over all runs since the reset. The
-recovered T_fit gives the measured bit rate; its mean deviation from the configured one is reported in ppm. Per-run
+recovered T_fit gives the measured bit rate; its mean deviation from the configured one is reported in ppm,
+`rate_ppm` = mean of (T / T_fit - 1) x 10^6 over the runs that passed the 1.6 % check (positive = the bus is faster than
+configured). Per-run
 fitting is a constant-frequency clock per run (a CDR with a very low loop bandwidth); it removes the transmitter's
 crystal offset but not the jitter, which is what an eye should show.
 
@@ -166,9 +172,11 @@ of samples inside the indeterminate band, number of samples. From these (compute
 
 - Eye height = max over columns of (min_high - max_low): the worst-case vertical opening at its best phase, and the
   column where it is reached (eye centre).
-- Sample-point window = the longest run of columns (each with samples) where the share of samples in the band is at
+- Sample-point window = the longest run of columns where the share of samples in the band is at
   most the tolerance (default 1000 ppm): earliest phase after the edge where ringing has settled out of the band to the
-  latest phase before the next edge's spread reaches it. Eye width = its length in UI.
+  latest phase before the next edge's spread reaches it. A column without samples does not break the run (with a bit
+  time near a multiple of the sample period the samples sit at few fixed phases), but a run starts and ends at columns
+  with samples. Eye width = its length in UI.
 - Recommended sample point = the conventional value of the phase [U] clamped into the window shrunk by 5 % UI on each
   side; also the window's centre. The guide on screen and in MCP reads e.g. "SP usable 62.1-88.5 %, recommended 75.0 %".
 - Honest caveats carried with the result: the window is measured at one node (the scope's), relative to the bit
@@ -202,7 +210,9 @@ cumulative since the last reset in every mode.
 | State, configuration, result | < 1 KB |
 | **Total** | **about 201 KB** (exact numbers: `eye_core.h` `EYE_MEM_*`; the GCC 10 image's .bss growth is in work/build notes) |
 
-Code: the core is about 6-8 KB of ARM code [E]; the view adds about 3-4 KB.
+Code (measured, `build/obj`, default toolchain): `eye_core.o` 16,722 B text (the earlier 6-8 KB estimate was low),
+`eye_view.o` 3,896 B text and 198,688 B .bss (all static buffers above). GCC 10 image after the integration merge:
+849,408 B (integration 74da4b0) -> see the work notes for the merged size and sha256.
 
 CPU per capture [E, to be measured on the bench]: conversion and edges about 16k x 20-40 cycles, folding about 16k x 2
 map updates x 30-60 cycles plus the mask test: 2-6 ms at 600 MHz with the D-cache on (fw 0.2.48 [F]); painting 364 x
@@ -229,15 +239,14 @@ rest of the UI pass dominate.
   recommended setting is Nth edge, N = 1, Idle time longer than 10 nominal bits (e.g. 50 us at 500 kbps), rising, CH1:
   the first edge after bus idle is the SOF [I; the exact Nth / idle semantics on the hardware are unverified].
 
-## 7. Protocol 1.35 extension (MCP)
+## 7. Protocol extension (MCP): caps bit 30, no minor of its own
 
-Numbering: P2 (branch ui-control-p2) takes protocol 1.34; this phase is **1.35**, capability bit **30 `CANFD_EYE`**
-(bit 29 is left for P2 should it need one; bits 24-28 keep their meanings), commands in the unused family **0x06xx**
-(P2 extends 0x01xx). `display_mode` (GET_STATUS 43, GET_VIEW 8) gets the read-only value **6 = CAN FD eye**; SET_VIEW
-MODE still writes 0..3 (any SET_VIEW MODE leaves the eye view). Merge rule: this branch builds on 1.33 without P2; the
-firmware gates the new commands by the capability bit only and keeps `PC_PROTO_MINOR` at 33 in this branch so a host
-does not assume 1.34 features that are not there. At the merge after P2, `PC_PROTO_MINOR` becomes 35. Hosts must gate
-on caps bit 30, never on the minor alone.
+Numbering (after the merge with `integration`): **minor stays 36 after merge; eye detected by cap bit 30 only.** P2
+is 1.34 (caps 28/29), REBOOT is 1.36 (cap 31); 1.35 was reserved for this branch and stays unused (no build speaks
+1.35). This phase adds capability bit **30 `CANFD_EYE`**, commands in the unused family **0x06xx**, and the
+read-only `display_mode` value **6 = CAN FD eye** (GET_STATUS 43, GET_VIEW 8); SET_VIEW MODE still writes 0..3 (any
+SET_VIEW MODE leaves the eye view). `PC_PROTO_MINOR` is 36. Hosts must gate the eye on caps bit 30, never on the
+minor (`docs/protocol.md` section 14 row 79, `firmware/AGENTS.md` section 112).
 
 | Cmd | Name | Request | Response | Flags |
 |---|---|---|---|---|
@@ -251,7 +260,7 @@ on caps bit 30, never on the minor alone.
 
 | Off | Type | Field | Mask bit |
 |---|---|---|---|
-| 0 | u32 | mask (request) / accepted mask (response, 1.35: 0x00001FFF) | - |
+| 0 | u32 | mask (request) / accepted mask (response: 0x00001FFF) | - |
 | 4 | u32 | effects (response; request 0): bit 0 MAP_CLEARED, bit 1 COUNTS_CLEARED | - |
 | 8 | u32 | nominal_bps 10,000 .. 2,000,000 | 0 RATES |
 | 12 | u32 | data_bps 0, or nominal .. 10,000,000 | 0 RATES |

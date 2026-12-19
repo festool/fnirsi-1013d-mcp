@@ -26,6 +26,13 @@ share one version from the first tag on. A release tag `vX.Y.Z` requires both to
   bit 30, not merged): REBOOT 0x0F03 (caps bit 31 REBOOT) restarts the scope with the watchdog so the card's boot
   chain starts the image at sector 750 again (magic `BOOT`, optional settings save, delay; answers the card's
   boot-mode byte first, never changes it; the restart record is cleared). Host tests only; the reset on hardware is not benched (docs/protocol.md T11).
+- CAN FD eye diagram and mask test (branch canfd-p4; caps bit 30 CANFD_EYE, no protocol minor of its own: the minor
+  stays 36, 1.35 stays unused): EYE_GET_CFG / EYE_SET_CFG / EYE_CTRL / EYE_GET_RESULT / EYE_READ_MAP 0x0600-0x0604
+  and display_mode 6. Every capture (UI RUN or host) is folded live into a cumulative 2-UI eye (differential CH1 - CH2
+  or one channel, hysteresis threshold, recovered or fixed clock per run, nominal / data phase of CAN FD), tested
+  against a hexagon or rectangle mask with margin and limit lines; hit, waveform and bit counters, PASS / FAIL by
+  hits or failed waveforms, eye height / width, TIE, the usable sample-point window. The voltage defaults and
+  conventional sample points are unverified against ISO 11898 ([U]). Touch entry not yet; not benched.
 
 ### Host (mcp)
 
@@ -37,6 +44,10 @@ share one version from the first tag on. A release tag `vX.Y.Z` requires both to
   restart into the card's image after a verified write, wait for the port and report the new firmware version and
   build. The boot-mode byte is read and explained (boot menu with the open firmware preselected starts it by itself);
   changing it is a separate opt-in with its own token. Simulator models the boot chain.
+- CAN FD eye tools (gated on caps bit 30): `scope_canfd_eye_config` and `scope_canfd_eye_control` (tier 1),
+  `scope_canfd_eye_result` and `scope_canfd_eye_image` (tier 0; PNG of the density map with mask, threshold and
+  sample-point marks). `canfd_eye.py` is a bit-exact Python mirror of the firmware engine; the simulator folds
+  synthetic CAN FD traffic through it.
 
 ## [0.4.4] - 2026-11-30
 

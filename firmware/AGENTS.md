@@ -8131,3 +8131,37 @@ owner present, card with boot mode 4, SD 700-710 backed up first:
    last_end 1 (saved). Time the countdown with a stopwatch (the [U] seconds).
 Failure signs: "Restart failed: power-cycle the scope" (watchdog not firing: check CFG/MODE read back), the menu waiting
 forever (countdown model wrong), a crash restart counted (restart record not cleared).
+
+## 112. CAN FD eye diagram and mask test (fw 0.4.4 not bumped, caps bit 30, no minor of its own, row 79)
+
+Branch canfd-p4 (based on ui-control-p1), merged with branch integration (P2 section 110, REBOOT section 111).
+Minor stays 36 after merge; eye detected by cap bit 30 only. 1.35 was reserved for this branch and stays unused.
+Design and every byte: `docs/plans/canfd-eye-design.md`; protocol `docs/protocol.md` section 14 row 79.
+
+- `eye_core.c` / `eye_core.h`: the engine, integer only and HAL-free (host-compiled as is). Per capture: code -> mV
+  through a 256-entry table per channel (`eye_code_lut`, from the capture's `uv_per_lsb_q8` / `zero_code_q8` and the
+  probe factor), hysteresis edges (Q16 interpolated, max 2048), interval classes and the nominal / data phase split
+  (a lone D-only interval is a glitch; `EYE_LOOKAHEAD` 4 edges skipped to stay on the grid), clock per run (recovered
+  least-squares, fixed T when the fit is off by more than 1.6 %), fold into the 364 x 200 u16 map, mask / limit test,
+  column statistics, verdict. `eye_cfg_merge` applies a SET_CFG mask (DEFAULTS first, the merged result checked) and
+  is the only place the effects are decided. Its Python mirror `mcp/src/fnirsi1013d/canfd_eye.py` is bit-exact (map,
+  statistics, counters); change both together and run `test_eye` and mcp `test_canfd_eye.py`.
+- `eye_view.c` / `eye_view.h`: the view (display_mode 6). Static buffers (198,688 B .bss: map 145,600, work 32,768,
+  edges 16,384, columns 2,184, rest state). `eye_view_new_data` is called from `pc_glue_ui_capture` and the host
+  capture path; `eye_view_display` runs from the `pc_glue_spectrum_display` chain (bode || eye || spectrum): it folds
+  the fresh capture (`pc_channel_eye_lut`), decays by persistence, paints the 728 x 400 trace area (heat palette, grid
+  every 0.25 UI, threshold, band, mask yellow / red on hits, recommended-SP tick, two text lines top, one bottom,
+  warnings top middle). Roll on (`pc_view_roll_on`), a main-menu mode row (`pc_glue_main_menu_mode`) and long_mode
+  leave the view (`eye_view_exit`).
+- pc_cmds.c: `h_eye_get_cfg` / `h_eye_get_result` / `h_eye_read_map` (F_MODAL, LOG_ALLOWED), `h_eye_set_cfg`,
+  `h_eye_ctrl` (main loop; E_STATE 0 for start with roll on while a host single is pending). `PC_CAP_CANFD_EYE` is set
+  in `pc_variant_init`. HAL: `pc_hal_eye_cfg_get/cfg_set/ctrl/result/state` (pc_hal_scope.c); start closes the
+  Frequency response and Spectrum views and switches roll off through time base 20.
+- Record length used: min(samplecount, totalsamples, 16384). With the 3000-sample default only a few bits per capture
+  fold; raise the record length for a usable eye.
+
+Host tests: `test_eye` (203 checks: edges, fit, phase split, folding, mask geometry, verdicts, statistics, cfg merge,
+code tables) and test_session `test_eye_cmds`; the merged tree passes `make test`. GCC 13 and GCC 10 builds clean.
+**Not benched.** [U]: every voltage default and conventional sample point (no ISO 11898 text was checked). [E]: CPU per
+capture and the capture rate, CH1 / CH2 skew in differential mode, the Nth-edge + idle trigger as a SOF trigger.
+Missing: the touch entry (a Display fold-out variant), a frame decoder and ID filter.
