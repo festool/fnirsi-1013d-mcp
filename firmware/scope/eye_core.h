@@ -174,6 +174,34 @@ typedef struct
 
 #define EYE_CFG_LEN        64
 #define EYE_RESULT_LEN     96
+
+//EYE_SET_CFG mask bits (protocol 1.35, design section 7.1) and effects
+#define EYE_M_RATES        0x0001
+#define EYE_M_PHASE        0x0002
+#define EYE_M_PROBE        0x0004
+#define EYE_M_CLOCK        0x0008
+#define EYE_M_LEVELS       0x0010
+#define EYE_M_RANGE        0x0020
+#define EYE_M_SAMPLE_POINT 0x0040
+#define EYE_M_MASK         0x0080
+#define EYE_M_LIMITS       0x0100
+#define EYE_M_PERSIST      0x0200
+#define EYE_M_CRITERION    0x0400
+#define EYE_M_SP_TOL       0x0800
+#define EYE_M_DEFAULTS     0x1000
+#define EYE_M_ALL          0x1FFF
+#define EYE_M_CLEARS_MAP   (EYE_M_RATES | EYE_M_PHASE | EYE_M_PROBE | EYE_M_CLOCK | EYE_M_LEVELS | EYE_M_RANGE | \
+                            EYE_M_DEFAULTS)
+#define EYE_M_CLEARS_COUNTS (EYE_M_CLEARS_MAP | EYE_M_SAMPLE_POINT | EYE_M_MASK | EYE_M_LIMITS | EYE_M_CRITERION)
+#define EYE_E_MAP_CLEARED    0x01
+#define EYE_E_COUNTS_CLEARED 0x02
+
+//EYE_CTRL actions
+#define EYE_A_STATUS       0
+#define EYE_A_START        1
+#define EYE_A_PAUSE        2
+#define EYE_A_RESET        3
+#define EYE_A_EXIT         4
 #define EYE_PM_NONE        0xFFFF
 #define EYE_HEIGHT_NONE    (-32768)
 
@@ -192,6 +220,12 @@ int      eye_cfg_check(const eye_cfg *c);
 void     eye_cfg_pack(const eye_cfg *c, uint8_t *p);
 void     eye_cfg_unpack(eye_cfg *c, const uint8_t *p);
 uint16_t eye_cfg_sp_pm(const eye_cfg *c);                   //the sample point of the phase shown
+//EYE_SET_CFG: merge the request's masked fields into the current configuration (DEFAULTS first: the probe of the
+//request when PROBE is masked, else the current one) and check the result. Returns -1 and fills *out / *effects (the
+//clearing the caller must do, EYE_E_*), or the E_BAD_ARG detail: 0 an unknown mask bit, 4 effects not 0, else the
+//offset of the first bad field. Nothing is written on an error.
+int      eye_cfg_merge(const eye_cfg *cur, uint32_t mask, uint32_t req_effects, const eye_cfg *req, eye_cfg *out,
+                       uint32_t *effects);
 
 //State: buffers given by the caller, configuration, clearing
 void     eye_init(eye_state *s, uint16_t *map, int16_t *work, eye_edge *edges, eye_col *cols);

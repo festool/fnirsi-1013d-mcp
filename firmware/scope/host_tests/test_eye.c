@@ -636,6 +636,58 @@ static void test_result_pack_draw(void)
   T_TRUE(map[0] >= 500 && map[0] <= 501);
 }
 
+static void test_cfg_merge(void)
+{
+  eye_cfg  cur, req, out;
+  uint32_t eff = 0xFF;
+
+  eye_cfg_defaults(&cur, EYE_PROBE_DIFF);
+  memset(&req, 0, sizeof(req));
+  memset(&out, 0x55, sizeof(out));
+
+  //Unknown mask bit, effects not 0: nothing written
+  T_EQ(eye_cfg_merge(&cur, 0x2000, 0, &req, &out, &eff), 0);
+  T_EQ(eye_cfg_merge(&cur, EYE_M_PERSIST, 1, &req, &out, &eff), 4);
+  T_EQ(eff, 0xFF);
+  T_EQ(out.nominal_bps, 0x55555555u);
+
+  //Mask 0: a read, no effects
+  T_EQ(eye_cfg_merge(&cur, 0, 0, &req, &out, &eff), -1);
+  T_MEM(&cur, &out, sizeof(cur));
+  T_EQ(eff, 0);
+
+  //Persistence and SP tolerance clear nothing; the sample point clears the counters; the levels the map too
+  req.persist = 2;
+  T_EQ(eye_cfg_merge(&cur, EYE_M_PERSIST, 0, &req, &out, &eff), -1);
+  T_EQ(out.persist, 2);
+  T_EQ(out.threshold_mv, 700);
+  T_EQ(eff, 0);
+  req.sp_nominal_pm = 700; req.sp_data_pm = 700;
+  T_EQ(eye_cfg_merge(&cur, EYE_M_SAMPLE_POINT, 0, &req, &out, &eff), -1);
+  T_EQ(eff, EYE_E_COUNTS_CLEARED);
+  T_EQ(out.sp_nominal_pm, 700);
+
+  //The merged result is checked: phase data with the request's data rate 0 -> offset 16 (data_bps 0 is valid alone)
+  req.nominal_bps = 500000; req.data_bps = 0; req.phase = EYE_PHASE_DATA;
+  T_EQ(eye_cfg_merge(&cur, EYE_M_RATES | EYE_M_PHASE, 0, &req, &out, &eff), 16);
+  req.data_bps = 5000000;
+  T_EQ(eye_cfg_merge(&cur, EYE_M_RATES | EYE_M_PHASE, 0, &req, &out, &eff), -1);
+  T_EQ(eff, EYE_E_MAP_CLEARED | EYE_E_COUNTS_CLEARED);
+  T_EQ(out.data_bps, 5000000);
+
+  //DEFAULTS with PROBE: the request's probe mode's defaults, then the other masked fields
+  cur.threshold_mv = 650;
+  req.probe = EYE_PROBE_CH2; req.persist = 1;
+  T_EQ(eye_cfg_merge(&cur, EYE_M_DEFAULTS | EYE_M_PROBE | EYE_M_PERSIST, 0, &req, &out, &eff), -1);
+  T_EQ(out.probe, EYE_PROBE_CH2);
+  T_EQ(out.threshold_mv, 2150);
+  T_EQ(out.persist, 1);
+  //DEFAULTS alone keeps the current probe
+  cur.probe = EYE_PROBE_CH1;
+  T_EQ(eye_cfg_merge(&cur, EYE_M_DEFAULTS, 0, &req, &out, &eff), -1);
+  T_EQ(out.threshold_mv, 2850);
+}
+
 int main(void)
 {
   printf("test_eye: map %u B, work %u B, edges %u B, cols %u B, state %u B\n", (unsigned)EYE_MEM_MAP,
@@ -645,6 +697,7 @@ int main(void)
 
   test_helpers();
   test_cfg();
+  test_cfg_merge();
   test_edges();
   test_classify();
   test_mask();

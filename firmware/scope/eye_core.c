@@ -113,6 +113,89 @@ uint16_t eye_cfg_sp_pm(const eye_cfg *c)
   return (c->phase == EYE_PHASE_DATA) ? c->sp_data_pm : c->sp_nominal_pm;
 }
 
+int eye_cfg_merge(const eye_cfg *cur, uint32_t mask, uint32_t req_effects, const eye_cfg *req, eye_cfg *out,
+                  uint32_t *effects)
+{
+  eye_cfg n = *cur;
+  int     bad;
+
+  if(mask & ~(uint32_t)EYE_M_ALL)
+    return 0;
+  if(req_effects)
+    return 4;
+
+  if(mask & EYE_M_DEFAULTS)
+    eye_cfg_defaults(&n, (mask & EYE_M_PROBE) ? req->probe : cur->probe);
+  if(mask & EYE_M_RATES)
+  {
+    n.nominal_bps = req->nominal_bps;
+    n.data_bps    = req->data_bps;
+  }
+  if(mask & EYE_M_PHASE)
+    n.phase = req->phase;
+  if(mask & EYE_M_PROBE)
+    n.probe = req->probe;
+  if(mask & EYE_M_CLOCK)
+  {
+    n.clock     = req->clock;
+    n.sync_edge = req->sync_edge;
+  }
+  if(mask & EYE_M_LEVELS)
+  {
+    n.threshold_mv  = req->threshold_mv;
+    n.hysteresis_mv = req->hysteresis_mv;
+    n.band_lo_mv    = req->band_lo_mv;
+    n.band_hi_mv    = req->band_hi_mv;
+  }
+  if(mask & EYE_M_RANGE)
+  {
+    n.v_min_mv = req->v_min_mv;
+    n.v_max_mv = req->v_max_mv;
+  }
+  if(mask & EYE_M_SAMPLE_POINT)
+  {
+    n.sp_nominal_pm = req->sp_nominal_pm;
+    n.sp_data_pm    = req->sp_data_pm;
+  }
+  if(mask & EYE_M_MASK)
+  {
+    n.mask_shape      = req->mask_shape;
+    n.mask_hw_pm      = req->mask_hw_pm;
+    n.mask_corner_pm  = req->mask_corner_pm;
+    n.mask_vc_mv      = req->mask_vc_mv;
+    n.mask_hh_mv      = req->mask_hh_mv;
+    n.mask_margin_pct = req->mask_margin_pct;
+  }
+  if(mask & EYE_M_LIMITS)
+  {
+    n.limit_hi_mv = req->limit_hi_mv;
+    n.limit_lo_mv = req->limit_lo_mv;
+  }
+  if(mask & EYE_M_PERSIST)
+    n.persist = req->persist;
+  if(mask & EYE_M_CRITERION)
+  {
+    n.criterion      = req->criterion;
+    n.flags          = req->flags;
+    n.fail_limit     = req->fail_limit;
+    n.test_waveforms = req->test_waveforms;
+  }
+  if(mask & EYE_M_SP_TOL)
+    n.sp_tol_ppm = req->sp_tol_ppm;
+
+  bad = eye_cfg_check(&n);
+  if(bad >= 0)
+    return bad;
+
+  *out     = n;
+  *effects = 0;
+  if(mask & EYE_M_CLEARS_MAP)
+    *effects |= EYE_E_MAP_CLEARED;
+  if(mask & EYE_M_CLEARS_COUNTS)
+    *effects |= EYE_E_COUNTS_CLEARED;
+  return -1;
+}
+
 int eye_cfg_check(const eye_cfg *c)
 {
   int32_t w;
