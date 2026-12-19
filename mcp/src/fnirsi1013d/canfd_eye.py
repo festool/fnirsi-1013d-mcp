@@ -1395,6 +1395,12 @@ def panel_rgb(m: np.ndarray, cfg: EyeConfig, res: EyeResult | None = None,
                 x = _px_x(v)
                 img[::2, x] = _c24(0x285A5A)
                 texts.append((x + 4, numbers_y - 22, "#609c9c", lab))
+            elif kind == "mask":
+                # right of the outline's right vertex, at the mask's top (eye_view.c ev_draw_guides)
+                poly = mask_polygon(cfg)
+                xr = int(max(ph for ph, _ in poly) * PANEL_W / 2 + PANEL_W / 4) + 4
+                h = (cfg.mask_hh_mv * (100 + cfg.mask_margin_pct) + 50) // 100
+                texts.append((min(xr, PANEL_W - 120), _px_y(cfg, cfg.mask_vc_mv + h), "#609c9c", lab))
         if res is not None and res.sp_lo_pm != PM_NONE:
             x0, x1, yb = _px_x(res.sp_lo_pm), _px_x(res.sp_hi_pm), numbers_y - 6
             img[yb, x0:x1 + 1] = _c24(0x609C9C)
