@@ -175,3 +175,66 @@ identical in both modes), `host_tests/test_ui.c`, `mcp/tests/test_canfd_eye.py` 
 128 steps, linear (Dots / Glow / Lines in this order); `classic_dots_glow_lines.png`; `glow_vs_dots_zoom.png`; `hatch_ack_repro.png`; `ab_classic_graded_2M_5M_8M.png` the same seeded captures
 folded as Classic, Graded dots and Graded lines with waveforms, captures, p99.5 top and map max in the captions; `lut_32_64_128.png` the same map
 and top at 32 / 64 / 128 steps; `gamma_0.6_1.0_1.3.png`).
+
+## 10. Auto setup (owner request; on by default, not benched)
+
+A start from off (EYE_CTRL start, CTRL > Display > CAN FD eye, the eye screen's Start) sets the scope up for the eye
+and measures the bus levels, so the eye shows without setting the time base, record and threshold by hand. Before
+the bench it stays switchable: setup page row **Auto setup** (On (at start) / Off) and MCP
+`scope_canfd_eye_config(auto_setup=...)`; what it did shows on the screen and in the CFG.
+
+**Wire** (no protocol minor): CFG byte 53 flags bit 1 = Auto setup **off** (0 = on, the default; set under mask bit 9
+PERSIST, clears nothing; bit 0 stop-on-fail stays under 10 CRITERION; other bits E_BAD_ARG 53). Byte 63 (was
+reserved 0) = status, read only (a request's byte 63 is ignored): 0x01 PRESET applied at the last start, 0x02
+MEASURING, 0x04 LEVELS set, 0x08 NO_SIGNAL, 0x10 MASK_WARN, 0x20 TRIGGER level set, 0x40 CANCELLED (levels set by
+hand while measuring). A firmware before 0.4.5 answers 0 there and refuses bit 1 with detail 53.
+
+**P1 preset** (`pc_eye_auto_preset`, one path for host and touch through `pc_eye_ctrl`; a resume does not apply
+it): a pending host single abandoned, filter off (the longest record needs the 8-bit layout), trigger total 16382 and
+pretrigger 1500, trigger mode **Auto** (records keep coming with no traffic or a wrong level: the eye aligns on its
+own recovered clock, not on the trigger), source CH1 rising (diff and CH1: CANH rises into dominant) or CH2 falling
+(probe CH2: CANL falls), time/div index 28 (500 ns/div) at 200 MS/s (divider 0), RUN. The trigger level is left for P2.
+
+**P2 levels** (`eye_core.c`, pure functions, Python mirror bit-exact through `eye_cli`): every capture while MEASURING
+builds a 512-bin histogram of the probe's mV (16 mV bins from -2048 mV) and a 256-bin histogram of the trigger
+channel's codes. `eye_two_levels`: window sums over 5 bins, the larger peak, the second one maximising window x
+distance^2 at least 300 mV (19 bins; trigger: 8 codes) away, holding >= 1/32 of the samples, with a valley (the lowest
+window between them at most half the second); each level = the centroid of the 9 bins around its peak. Recessive /
+dominant then give (`eye_auto_levels`): threshold midway (50 % of the swing), hysteresis 10 % of the swing (20 .. 2000
+mV), band = threshold +- 10 %, range half a swing beyond each level rounded out to 100 mV; the trigger level midway
+between the trigger channel's two codes (`eye_view` writes it after the fold, `PC_TRG_LEVEL`). The capture that finds
+the levels clears the map and the counters and is folded with them. The mask is kept (a user keep-out region): MASK_WARN
+when it, with its margin, comes within 10 % of the swing of either level. No two levels: NO_SIGNAL after 8 captures,
+measuring ends after 64 with the levels left as they were. Setting levels, range, probe or defaults by hand while
+measuring ends it (CANCELLED).
+
+**Screen**: one line under the counters: "Auto setup: 200 MS/s, 16k record, Auto trigger; measuring bus levels..."
+(grey), "Auto setup: Th 1.05 V, hyst 0.21 V, trigger set" (grey), "...; mask does not fit the levels" / "no signal
+yet: two bus levels not found" / "no signal found; levels left as set" (amber), "levels set by hand" (grey).
+
+**MCP**: `scope_canfd_eye_control(start)` answers `auto_setup` {enabled, status bits and text, changed: trigger
+source / edge / mode / pretrigger / total, sample rate, filter, run state as [before, after]} and a caveat listing
+them; results carry `config.auto_status` with caveats for NO_SIGNAL and MASK_WARN. `scope_capture` while the eye view
+shows in RUN restores RUN after its single (a host single ends in STOP, and the eye folds only in RUN).
+
+**Comparison PNGs** (`work/p4_eye_png_new/auto_setup_*.png`, the same seeded captures, data phase 2 Mb/s at 5 ns;
+left as set, right after Auto setup; `auto_setup_summary.json`; generator `/tmp/eyecmp/auto.py`):
+`wrong_threshold` (1.0 V bus, Th 1.20 V by hand: no edges, nothing folds -> Th 0.50 V, 12 waveforms, eye 0.96 V;
+mask warned), `weak_bus_1V` (defaults Th 0.70 V on a 1.0 V bus -> Th 0.50 V; the default mask 0.40-1.00 V reaches the
+dominant level either way: MASK_WARN), `reflection_ringing` (1.8 V bus, 45 % ringing: Th 0.70 -> 0.90 V, hysteresis
+0.18 V, TIE RMS 3.7 -> 1.8 ns, range fitted to the ringing).
+
+**P3 (proposal, not done)**: estimate data_bps from the captures (the shortest stable edge interval in the data
+phase, its histogram of multiples, snapped to the usual rates 1 / 2 / 4 / 5 / 8 Mb/s) and propose it, not set it;
+the nominal rate the same way from the arbitration phase. Also to decide after the bench: re-centre the default mask
+on the measured threshold when it was never changed (today a warning only).
+
+**To check on the panel**: the preset on the real FPGA (200 MS/s with 16382 samples, the Auto trigger's rate, the
+trigger level written after a fold), the levels on a real bus (CANH / CANL single-ended and differential, idle bus,
+bus off), the line's position and colour, and that the Setup row and the touch Start take the same path.
+
+Tests: `host_tests/test_eye.c` `test_auto_setup` (two-level cases, levels, engine on rendered frames: trigger code
+178, no-signal at 8 / 64, merge and wire), `host_tests/test_session.c` `test_eye_auto_preset` (preset on the mock HAL,
+resume, off, probe CH2, byte 63 ignored in a request), `host_tests/test_ui.c` (row, toggle, texts),
+`mcp/tests/test_canfd_eye.py` (C = Python: five bus cases, no signal, the pure functions, merge),
+`mcp/tests/test_canfd_eye_sim.py` (simulator preset and levels, cancel, tools, scope_capture keeps RUN).

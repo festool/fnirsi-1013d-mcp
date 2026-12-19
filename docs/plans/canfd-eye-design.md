@@ -317,12 +317,12 @@ minor (`docs/protocol.md` section 14 row 79, `firmware/AGENTS.md` section 112).
 | 48 | i16 | limit_hi_mv (32767 = off) | 8 LIMITS |
 | 50 | i16 | limit_lo_mv (-32768 = off) | 8 LIMITS |
 | 52 | u8 | criterion 0 mask hits, 1 failed waveforms | 10 CRITERION |
-| 53 | u8 | flags bit 0 stop on fail | 10 CRITERION |
+| 53 | u8 | flags bit 0 stop on fail (10 CRITERION); bit 1 Auto setup off (canfd-render, `docs/plans/canfd-eye-render.md` section 10; 0 = on, the default; 9 PERSIST, clears nothing); other bits E_BAD_ARG 53 | 10 / 9 |
 | 54 | u16 | fail_limit | 10 CRITERION |
 | 56 | u32 | test_waveforms 0 continuous | 10 CRITERION |
 | 60 | u16 | sp_tol_ppm 0 .. 50,000 | 11 SP_TOL |
 | 62 | u8 | display (canfd-render, `docs/plans/canfd-eye-render.md`): bits 0-1 palette heat / green / teal, 2 linear, 3 no glow (Dots), 4 Classic, 5 no guides, 6 Graded lines (0 = measured samples with glow); a change of the fold clears the map | 9 PERSIST |
-| 63 | u8 | reserved 0 | - |
+| 63 | u8 | Auto setup status, read only (canfd-render; was reserved 0; ignored in a request): 0x01 preset applied, 0x02 measuring, 0x04 levels set, 0x08 no signal, 0x10 mask does not fit, 0x20 trigger level set, 0x40 cancelled by a hand-set level / range / probe / defaults | - |
 
 Mask bit 12 DEFAULTS is an action: all fields to the defaults of the probe mode in the request (or the current one),
 applied before the other bits. Bits 0-5 clear the map and the counters (effects 0 and 1); bits 6-8 and 10 clear the

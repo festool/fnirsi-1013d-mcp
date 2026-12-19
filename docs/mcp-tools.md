@@ -243,6 +243,8 @@ count; `trigger` (`fired` / `auto_timeout` / `none`), `capture_id`, dt, sample c
 inline `samples` or `preview`. Dynamic caveats:
 "N samples clipped at 0/255: increase volts_per_div", "auto trigger fired: data not synchronised",
 "signal frequency estimate X is above fs/2.5: aliasing likely", "frequency > 30 MHz: above analog bandwidth".
+While the CAN FD eye view shows in RUN (GET_STATUS display_mode 6), `capture` puts the scope back in RUN after its
+single (a caveat says so) instead of leaving STOP: the eye folds only while the scope runs.
 While the scope's generator drives the pin (GET_STATUS says so, whoever switched it on), every reading tool
 (`capture`, `averaged_capture`, `decay_fit`, `capture_and_fft`, `capture_segments`, `wait_for_event`, `measure` and
 `decode` with a fresh capture, `mask_test`, `dvm`, `log`) and `get_config` add the generator-on note
@@ -348,6 +350,17 @@ Peak, Level, THD, Noise) and its own (`spectrum_view`: RBW, Span, Center, Time, 
 view's (`frequency_response`: Level, -3dB, BW, Peak, Q, Ph45, Ph90, Ph180, Sweep, Thru), each in display order ([] for
 none), and what the Scope cards measure (`ch1_source` CH1 / REF1..4, `ch2_source` CH2 / REF5..8). The Scope view's
 card choice is `measures`.
+
+**`canfd_eye_config` / `canfd_eye_control` / `canfd_eye_result` / `canfd_eye_image`** (tier 1 / 1 / 0 / 0, caps bit
+30 CANFD_EYE). The CAN FD eye diagram (`docs/plans/canfd-eye-design.md`, `docs/plans/canfd-eye-render.md`). Auto
+setup (canfd-render, fw 0.4.5): `canfd_eye_config(auto_setup=true / false)` (CFG flags bit 1, on by default; clears
+nothing). With it on, `canfd_eye_control(start)` from off sets the acquisition (filter off, 16382 samples, pretrigger
+1500, Auto trigger on the probe's channel and dominant edge, 500 ns/div at 200 MS/s, RUN) and answers `auto_setup`:
+`enabled`, `status` (CFG byte 63 bits and its text) and `changed` (each changed setting as [before, after], from
+GET_TRIGGER / GET_TIMEBASE / GET_DECIM / GET_STATUS around the start), plus a caveat listing them; the captures after
+it set threshold, hysteresis, band, range and the trigger level from the measured levels. Every eye result carries
+`config.threshold_mv`, `hysteresis_mv`, `auto_setup` and `auto_status`, with caveats for "no signal" and "the mask does
+not fit the levels". A firmware before 0.4.5 has no preset: a caveat says so when the status stays 0.
 
 **`acquisition_control`** (tier 1). Low-level control for agents that want to arm, do something else (e.g.
 fire the detector, or let the person cause the event), then wait. From protocol 1.30 the armed single, once done,

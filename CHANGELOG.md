@@ -57,6 +57,20 @@ share one version from the first tag on. A release tag `vX.Y.Z` requires both to
   row without edges ("Accumulating..." in grey otherwise); the CTRL slot's "Eye setup" rate follows a host's rate
   change (it stayed "2M"). Host tests only; the look and the render time on the panel are not benched
   (`docs/plans/canfd-eye-render.md`).
+- CAN FD eye Auto setup (branch canfd-render, owner request; no protocol minor: CFG flags bit 1 and byte 63, both
+  reserved before): a start from off (host or touch, not a resume) sets filter off, a 16382-sample record with 1500
+  before the trigger, Auto trigger on the probe's channel at its dominant edge, 500 ns/div at 200 MS/s and RUN; the
+  captures after it measure the recessive and dominant levels and set the threshold midway, hysteresis and band to
+  10 % of the swing, the vertical range and the trigger level (`eye_two_levels` / `eye_auto_levels`, Python mirror
+  bit-exact). The mask is kept, with a warning when it does not fit the levels; no two levels in 8 captures shows "no
+  signal" (measuring ends after 64); levels set by hand meanwhile end it. On by default, off on the setup page's new
+  Auto setup row or with CFG flags bit 1; byte 63 reports what it did, and the eye screen shows it in one line.
+  Host tests only; not benched on a CAN bus (`docs/plans/canfd-eye-render.md` section 10).
+- Firmware version 0.4.5 (`PC_FW_VERSION`) for the canfd-render builds, so a build with SAVE_PICTURE, the graded eye
+  and Auto setup is told apart from the 0.4.4 release (`#VER`, GET_INFO, the Diagnostics page).
+- Changed (bug fix, so also for the MENU > Save picture button): when the card is full and the BMP comes out short
+  (`f_write` answers OK with fewer bytes), the scope now says "Failed to write to file", where it said "saved" for a
+  truncated picture (the size check after the write in `scope_save_view_item_file`, added with SAVE_PICTURE 1.37).
 
 ### Host (mcp)
 
@@ -79,6 +93,13 @@ share one version from the first tag on. A release tag `vX.Y.Z` requires both to
   the scope's `eye_render` (C = Python test); the usable sample-point window is a thin bracket instead of a thick green
   bar on the threshold. `canfd_eye.panel_rgb` / `render_panel_png` draw the scope's trace area for comparisons.
   Simulator: `CanFdSignal.ack_delay_ns` (the ACK edge off the data-phase grid behind the loop delay).
+- CAN FD eye Auto setup: `scope_canfd_eye_config` `auto_setup` (on / off); `scope_canfd_eye_control` start answers
+  `auto_setup` (enabled, the status byte's bits and text, and what the preset changed as [before, after]) with a
+  caveat; eye results carry `auto_status`, the threshold and hysteresis, and caveats for no signal and a mask that
+  does not fit. `canfd_eye.two_levels` / `auto_levels` mirror the firmware (C = Python tests on five bus cases); the
+  simulator applies the preset and writes the measured trigger level.
+- `scope_capture` while the CAN FD eye view shows in RUN puts the scope back in RUN after its single (the eye folds
+  only in RUN) and says so, instead of leaving it in STOP.
 
 ## [0.4.4] - 2026-11-30
 

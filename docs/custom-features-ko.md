@@ -439,6 +439,7 @@ scope_canfd_eye_config {"defaults": true, "probe": "diff", "nominal_bps": 500000
 ```
 
 응답의 `suggested_sample_rate`에 권장 샘플링 속도와 비트당 샘플 수가 나온다. 이 값으로 `scope_set_timebase`를 맞춘다.
+**Auto setup**(기본 켜짐, 펌웨어 0.4.5부터)이 켜져 있으면 이 단계와 1단계의 `scope_set_trigger`는 생략해도 된다(아래 "Auto setup").
 
 3단계. 시작. 스코프가 RUN 상태여야 아이가 쌓인다.
 
@@ -468,6 +469,36 @@ scope_canfd_eye_control {"action": "exit"}
 ```
 
 `action` 값: `"status"`(읽기만), `"start"`, `"resume"`, `"pause"`, `"reset"`(지도·카운터 초기화), `"exit"`(Scope 화면으로).
+
+#### Auto setup (자동 설정)
+
+꺼진 상태에서 아이를 **시작**하면(MCP `start`, 터치 CTRL > Display > CAN FD eye 모두) 스코프가 알아서 맞춘다. 일시정지 후 다시 시작(resume)할 때는 하지 않는다.
+
+1. 수집 설정: 필터 끔, 기록 16,382 샘플(트리거 앞 1,500), 트리거 **Auto** 모드(신호가 없어도 화면이 계속 갱신됨), 트리거 채널은 프로브 채널(차동·CH1은 CH1 상승, CH2는 CH2 하강 = 우성으로 바뀌는 에지), 500 ns/div(200 MS/s), RUN.
+2. 그다음 들어오는 파형에서 열성(recessive)·우성(dominant) 두 레벨을 잰다. 임계값 = 두 레벨의 가운데(진폭 50 %), 히스테리시스와 밴드 = 진폭의 10 %, 표시 범위 = 레벨 바깥으로 진폭 절반, 트리거 레벨 = 트리거 채널 두 레벨의 가운데. 레벨을 찾은 순간 지도와 카운터를 새로 시작한다.
+3. 마스크는 바꾸지 않는다(사용자가 정한 금지 영역). 레벨에 맞지 않으면 경고만 한다.
+
+아이 화면 카운터 아래에 한 줄로 결과가 나온다.
+
+| 화면 문구 | 뜻 |
+|---|---|
+| `Auto setup: 200 MS/s, 16k record, Auto trigger; measuring bus levels...` (회색) | 수집 설정 끝, 레벨 측정 중 |
+| `Auto setup: Th 1.05 V, hyst 0.21 V, trigger set` (회색) | 레벨로 임계값·히스테리시스·트리거 레벨을 맞춤 |
+| `...; mask does not fit the levels` (주황) | 마스크가 레벨에 걸림: 마스크 중심·높이를 직접 조정 |
+| `Auto setup: no signal yet: two bus levels not found` (주황) | 8번 잡아도 두 레벨이 안 보임(트래픽·프로브·V/div 확인). 64번까지 계속 찾음 |
+| `Auto setup: no signal found; levels left as set` (주황) | 64번 동안 못 찾아 포기, 레벨은 그대로 |
+| `Auto setup: levels set by hand` (회색) | 측정 중 임계값·범위·프로브·기본값을 직접 바꿔서 멈춤 |
+
+끄기: 설정 화면 **Auto setup** 줄을 눌러 `On (at start)` / `Off`, 또는
+
+```json
+scope_canfd_eye_config {"auto_setup": false}
+```
+
+MCP `scope_canfd_eye_control {"action": "start"}` 응답의 `auto_setup.changed`에 바뀐 설정이 `[전, 후]`로 나온다(예: `"total_samples": [4000, 16382]`).
+결과(`scope_canfd_eye_result`)의 `config.auto_status`에 지금 상태가 있다. 실제 CAN 버스에서는 아직 시험하지 않았다(6장).
+
+아이 화면이 RUN 중일 때 `scope_capture`를 하면, 끝난 뒤 스코프를 다시 RUN으로 돌려놓는다(아이는 RUN일 때만 쌓이기 때문). 응답 caveat에 그렇게 적힌다.
 
 자주 쓰는 설정 인자(전체는 도구 정의 참고):
 
@@ -528,6 +559,7 @@ Display -> Normal 또는 X-Y를 고르면 아이에서 나온다. 메뉴의 모�
 | Display | 누르기 | Graded heat -> Graded green -> Graded teal -> Classic (브랜치 canfd-render). 결과·카운터는 같다 |
 | Guides | 누르기 | On / Off: Graded의 판정 기준선(Dom / Th / Rec, 마스크 범위, SP). Classic에서는 회색(자기 선을 그림) |
 | Trace | 누르기 | Dots -> Glow (기본) -> Lines. Glow는 측정 샘플마다 주변 3x3에 부드러운 번짐을 칠한다(표시 전용, 샘플 사이는 그리지 않음). Dots는 측정 셀만. Lines는 연속 샘플 사이를 그린 선으로 잇는다(측정값 아님, 판정에는 안 들어감). Lines로/에서 바꾸면 지도만 지운다. Classic에서는 회색 |
+| Auto setup | 누르기 | (오른쪽 아래, Eye defaults 옆) On (at start) (기본) / Off. 시작할 때 자동 설정을 할지. 바꿔도 지도·카운터는 안 지워짐 |
 
 아래 **Eye defaults**는 확인 창을 거쳐 지금 프로브 모드의 기본값으로 모두 되돌린다(MCP `defaults: true`와 같음).
 마스크가 비트 밖으로 나가는 값(예: 샘플 포인트 87.5 %에 육각형 마스크)은 적용하지 않고 주황색 한 줄로 이유를 보여 준다. MCP에서 같은 값을 보내면 같은 이유로 `E_BAD_ARG`(detail 38)가 난다.
@@ -868,6 +900,8 @@ sudo python3 firmware/tools/make_sd_image.py write --device /dev/disk4 --scope <
 - `[미검증]` 터치 경로(브랜치 `canfd-ui`: CTRL > Display > CAN FD eye, 아이 화면 버튼, 설정 화면)는 호스트 테스트만 통과했다.
   실제 화면에서의 버튼 위치·터치 좌표, 글꼴, 읽기 쉬움, 버튼 줄이 지도 아래쪽(약 -850 mV 아래, 차동 기본 범위)을 가리는 정도,
   Exit 직후 측정 카드·슬라이더 줄이 다시 그려지는지는 스코프에서 확인해야 한다. 화면 사진은 아직 없다.
+- `[미검증]` Auto setup(브랜치 `canfd-render`, 펌웨어 0.4.5): 호스트 테스트·시뮬레이터만 통과. 실제 FPGA에서 200 MS/s·16,382 샘플·Auto 트리거 조합,
+  실제 버스에서 두 레벨 찾기(차동·CANH·CANL, 트래픽 없음), 트리거 레벨 쓰기, 화면 한 줄 위치는 스코프에서 확인해야 한다.
 - `[미검증]` 전압 기본값(임계값, 밴드, 마스크)과 관례적인 샘플 포인트(nominal 80 %, data 75 %)는
   ISO 11898-2 원문과 대조하지 않았다. 출처 미확인 기본값이다. 마스크는 사용자가 정하는 금지 영역이지 표준 적합성 마스크가 아니다.
 - 하드웨어 한계: 8비트 ADC, 약 30 MHz 대역폭, 채널당 200 MSa/s, 한 캡처 16,382 샘플, 시리얼 트리거 없음.
