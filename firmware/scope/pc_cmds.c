@@ -112,6 +112,7 @@ void pc_variant_init(uint16_t version, pc_variant *v)
                   PC_CAP_PEAK_DETECT |                                                                 //C6 peak detect
                   PC_CAP_COUNTER |                                                                     //C7 counter
                   PC_CAP_LOGGER |                                                                      //D4 logger
+                  PC_CAP_UI_CONTROL |                                                                  //1.33 view
                   PC_CAP_ENTER_FEL | PC_CAP_SHARED_MODE | PC_CAP_SD_SECTORS | PC_CAP_SCREENSHOT;
 
 #if PC_DEBUG
@@ -1206,9 +1207,26 @@ static int h_set_timebase(pc_session *s, const uint8_t *req, uint32_t len, uint8
 
   if(mode == 0)
   {
-    //Indices 0..10 are long/roll timebases: not in v1
+    //1.33 (UI_CONTROL): 0..8 are the roll time bases, entered as SET_VIEW ROLL does (the ACQ menu's Roll box and the
+    //roll taps); 9 / 10 (20 / 50 ms/div) exist only in the waveform viewer
+    if(value <= PC_VIEW_ROLL_TB_MAX)
+    {
+      pc_hw_view w;
+
+      if((s->acq_state == PC_ACQ_ARMED) || (s->acq_state == PC_ACQ_TRIGGERED))
+        return pc_error(s, PC_E_STATE, PC_VIEW_ST_HOST, "host capture pending");
+
+      memset(&w, 0, sizeof(w));
+      w.roll       = 1;
+      w.timeperdiv = (uint8_t)value;
+      (void)pc_hal_view_set(&w, PC_VIEW_M_ROLL);
+      s->tb_raw = 0;
+      *rl = pc_timebase_body(s, resp);
+      return PC_OK;
+    }
+
     if(value <= 10)
-      return pc_error(s, PC_E_UNSUPPORTED, 4, "roll timebase");
+      return pc_error(s, PC_E_UNSUPPORTED, 4, "viewer-only timebase");
 
     if((value > 34) || pc_hal_timebase_lookup((uint8_t)value, &t.samplerate, &t.divider))
       return pc_error(s, PC_E_BAD_ARG, 4, "index 11..34");
@@ -1798,6 +1816,176 @@ static int h_set_measures(pc_session *s, const uint8_t *req, uint32_t len, uint8
   pc_hal_measures_set(&m, req[2]);
 
   *rl = pc_measures_body(resp);
+  return PC_OK;
+}
+
+//GET_VIEW / SET_VIEW (1.33, cap UI_CONTROL; docs/protocol.md row 76): the view as the touch UI sets it: display mode,
+//roll, X-Y, the phosphor switch / persistence / palette, the spectrum's Analyse and Display settings, span and centre.
+//Body, PC_VIEW_LEN bytes: 0 u32 the mask (request) / the mask bits accepted (response), 4 u32 the effects of a SET_VIEW
+//(PC_VIEW_E_*; 0 in requests and in GET_VIEW), 8.. the fields (pc_view_body). SET_VIEW checks every masked field and the
+//state rules before it changes anything, then applies the masked fields in ascending bit order through the touch
+//paths (pc_hal_view_set). Not F_SCOPE: the Frequency response view closes only by MODE (E_STATE detail 1 otherwise).
+static uint32_t pc_view_body(uint8_t *p, uint32_t effects)
+{
+  pc_hw_view v;
+
+  pc_hal_view_get(&v);
+  memset(p, 0, PC_VIEW_LEN);
+  pc_put_u32(p, PC_VIEW_M_ALL);
+  pc_put_u32(p + 4, effects);
+  p[8]  = v.mode;
+  p[9]  = v.roll;
+  p[10] = v.timeperdiv;
+  p[11] = v.xy;
+  p[12] = v.phosphor;
+  p[13] = v.persist;
+  p[14] = v.palette;
+  p[15] = v.phos_state;
+  p[16] = v.spec_view;
+  p[17] = v.spec_channel;
+  p[18] = v.spec_history;
+  p[19] = v.spec_window;
+  p[20] = v.spec_log2n;
+  p[21] = v.spec_log2n_used;
+  p[22] = v.spec_avg;
+  p[23] = v.spec_scale;
+  pc_put_u16(p + 24, (uint16_t)v.spec_ref);
+  p[26] = v.spec_span;
+  p[27] = v.spec_state;
+  pc_put_u64(p + 28, v.spec_centre);
+  pc_put_u64(p + 36, v.spec_start);
+  pc_put_u64(p + 44, v.spec_stop);
+  p[52] = v.ch_on;
+  return PC_VIEW_LEN;
+}
+
+static int h_get_view(pc_session *s, const uint8_t *req, uint32_t len, uint8_t *resp, uint32_t *rl)
+{
+  (void)s; (void)req; (void)len;
+  *rl = pc_view_body(resp, 0);
+  return PC_OK;
+}
+
+//A channel Analyse may take (spectrum_param_step's cycle): both needs both on; one needs it on unless both are off
+static int pc_view_ch_ok(uint8_t ch, uint8_t on)
+{
+  if(ch == 2)
+    return on == 3;
+
+  return (on & (1u << ch)) || !on;
+}
+
+static int h_set_view(pc_session *s, const uint8_t *req, uint32_t len, uint8_t *resp, uint32_t *rl)
+{
+  uint32_t   mask = pc_get_u32(req);
+  pc_hw_view w, cur;
+  int        spec_after, pending;
+  uint32_t   effects;
+
+  if(len != PC_VIEW_LEN)
+    return pc_error(s, PC_E_BAD_LEN, 0, "64 bytes");
+
+  if(mask & ~PC_VIEW_M_ALL)
+    return pc_error(s, PC_E_BAD_ARG, 0, "mask bits 0..16");
+
+  if(pc_get_u32(req + 4))
+    return pc_error(s, PC_E_BAD_ARG, 4, "effects must be 0");
+
+  memset(&w, 0, sizeof(w));
+  w.mode         = req[8];
+  w.roll         = req[9];
+  w.timeperdiv   = req[10];
+  w.xy           = req[11];
+  w.phosphor     = req[12];
+  w.persist      = req[13];
+  w.palette      = req[14];
+  w.spec_channel = req[17];
+  w.spec_history = req[18];
+  w.spec_window  = req[19];
+  w.spec_log2n   = req[20];
+  w.spec_avg     = req[22];
+  w.spec_scale   = req[23];
+  w.spec_ref     = (int16_t)pc_get_u16(req + 24);
+  w.spec_span    = req[26];
+  w.spec_centre  = pc_get_u64(req + 28);
+
+  //Arguments, in field order
+  if((mask & PC_VIEW_M_MODE) && (w.mode > 3))
+    return pc_error(s, PC_E_BAD_ARG, 8, "display_mode 0..3");
+
+  if(mask & PC_VIEW_M_ROLL)
+  {
+    if((w.roll > 1) || (w.roll && (mask & PC_VIEW_M_MODE) && w.mode))
+      return pc_error(s, PC_E_BAD_ARG, 9, "roll 0..1, not with a Spectrum mode");
+
+    if(w.roll && (w.timeperdiv > PC_VIEW_ROLL_TB_MAX))
+      return pc_error(s, PC_E_BAD_ARG, 10, "roll timeperdiv 0..8");
+  }
+
+  if((mask & PC_VIEW_M_XY) && (w.xy > 1))
+    return pc_error(s, PC_E_BAD_ARG, 11, "xy 0..1");
+
+  if((mask & PC_VIEW_M_PHOSPHOR) && (w.phosphor > 1))
+    return pc_error(s, PC_E_BAD_ARG, 12, "phosphor 0..1");
+
+  if((mask & PC_VIEW_M_PERSIST) && (w.persist > 3))
+    return pc_error(s, PC_E_BAD_ARG, 13, "persistence 0..3");
+
+  if((mask & PC_VIEW_M_PALETTE) && (w.palette > 1))
+    return pc_error(s, PC_E_BAD_ARG, 14, "palette 0..1");
+
+  if((mask & PC_VIEW_M_SPEC_CHANNEL) && (w.spec_channel > 2))
+    return pc_error(s, PC_E_BAD_ARG, 17, "channel 0..2");
+
+  if((mask & PC_VIEW_M_SPEC_HISTORY) && (w.spec_history > 1))
+    return pc_error(s, PC_E_BAD_ARG, 18, "history 0..1");
+
+  if((mask & PC_VIEW_M_SPEC_WINDOW) && (w.spec_window > 2))
+    return pc_error(s, PC_E_BAD_ARG, 19, "window 0..2");
+
+  if((mask & PC_VIEW_M_SPEC_FFT) && ((w.spec_log2n < 10) || (w.spec_log2n > 12)))
+    return pc_error(s, PC_E_BAD_ARG, 20, "log2n 10..12");
+
+  if((mask & PC_VIEW_M_SPEC_AVERAGE) && (w.spec_avg > 4))
+    return pc_error(s, PC_E_BAD_ARG, 22, "average 0..4");
+
+  if((mask & PC_VIEW_M_SPEC_SCALE) && (w.spec_scale > 2))
+    return pc_error(s, PC_E_BAD_ARG, 23, "scale 0..2");
+
+  if((mask & PC_VIEW_M_SPEC_REF) && ((w.spec_ref < -100) || (w.spec_ref > 60)))
+    return pc_error(s, PC_E_BAD_ARG, 24, "ref -100..60 dB");
+
+  if((mask & PC_VIEW_M_SPEC_SPAN) && (w.spec_span > 23))
+    return pc_error(s, PC_E_BAD_ARG, 26, "span 0..23");
+
+  //State: what the view is now and will be after MODE
+  pc_hal_view_get(&cur);
+  pending = (s->acq_state == PC_ACQ_ARMED) || (s->acq_state == PC_ACQ_TRIGGERED);
+
+  if(pending && ((mask & (PC_VIEW_M_ROLL | PC_VIEW_M_SPEC_SPAN)) || ((mask & PC_VIEW_M_MODE) && w.mode && cur.roll)))
+    return pc_error(s, PC_E_STATE, PC_VIEW_ST_HOST, "host capture pending");
+
+  if((cur.mode == 5) && !(mask & PC_VIEW_M_MODE) &&
+     (mask & (PC_VIEW_M_ROLL | PC_VIEW_M_XY | PC_VIEW_M_PHOSPHOR | PC_VIEW_M_PERSIST | PC_VIEW_M_PALETTE |
+              PC_VIEW_M_PHOS_CLEAR | PC_VIEW_M_SPEC_SPAN | PC_VIEW_M_SPEC_CENTRE)))
+    return pc_error(s, PC_E_STATE, PC_VIEW_ST_BODE, "Frequency response open: set display_mode first");
+
+  spec_after = (mask & PC_VIEW_M_MODE) ? (w.mode != 0) : ((cur.mode >= 1) && (cur.mode <= 3));
+
+  if((mask & (PC_VIEW_M_SPEC_SPAN | PC_VIEW_M_SPEC_CENTRE)) && !spec_after)
+    return pc_error(s, PC_E_STATE, PC_VIEW_ST_SPEC, "Spectrum view not shown");
+
+  if(((mask & PC_VIEW_M_SPEC_CHANNEL) && !pc_view_ch_ok(w.spec_channel, cur.ch_on)) ||
+     ((mask & PC_VIEW_M_SPEC_HISTORY) && !(cur.ch_on & (1u << w.spec_history))))
+    return pc_error(s, PC_E_STATE, PC_VIEW_ST_CH_OFF, "channel off");
+
+  effects = pc_hal_view_set(&w, mask);
+
+  //The UI's time/div and rate hold now, not a host's raw divider
+  if(effects & PC_VIEW_E_TIMEBASE_CHANGED)
+    s->tb_raw = 0;
+
+  *rl = pc_view_body(resp, effects);
   return PC_OK;
 }
 
@@ -3758,6 +3946,8 @@ static const pc_cmd_entry pc_cmds[] =
   { PC_CMD_AUTO_SET,     F_SCOPE,                      0, h_auto_set },                       //1.31 (fw 0.3.5)
   { PC_CMD_GET_MEASURES, F_MODAL,                      0, h_get_measures },                   //1.32 (fw 0.4.1)
   { PC_CMD_SET_MEASURES, 0,                            0, h_set_measures },                   //1.32: the cards only
+  { PC_CMD_GET_VIEW,     F_MODAL,                      PC_CAP_UI_CONTROL, h_get_view },       //1.33 (memory only)
+  { PC_CMD_SET_VIEW,     0,                            PC_CAP_UI_CONTROL, h_set_view },       //1.33: not F_SCOPE (row 76)
   { PC_CMD_GET_COUNTER,  F_MODAL,                      PC_CAP_COUNTER, h_get_counter },       //C7 counter (memory only)
   { PC_CMD_LOG_START,    F_SCOPE,                      PC_CAP_LOGGER, h_log_start },          //D4 logger
   { PC_CMD_LOG_READ,     0,                            PC_CAP_LOGGER, h_log_read },           //D4 logger (MAIN: the drain's ring)

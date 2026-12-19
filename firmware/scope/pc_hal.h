@@ -278,6 +278,69 @@ typedef struct
 void     pc_hal_measures_get(pc_hw_measures *m);
 //mask bit 0 / 1: take rank[0] / rank[1]; bit 2: take flags
 void     pc_hal_measures_set(const pc_hw_measures *m, uint8_t mask);
+//1.33 (cap UI_CONTROL, docs/protocol.md row 76): the view as the touch UI sets it. SET_VIEW's mask bits, applied in
+//ascending bit order through the touch paths (pc_hal_scope.c pc_hal_view_set); fields as the VIEW body (pc_cmds.c)
+#define PC_VIEW_M_MODE          0x00000001   //display mode 0..3: the main menu's mode rows, then the Spectrum variant
+#define PC_VIEW_M_ROLL          0x00000002   //roll on at timeperdiv 0..8 / off (the ACQ menu's Roll box, the roll taps)
+#define PC_VIEW_M_XY            0x00000004
+#define PC_VIEW_M_PHOSPHOR      0x00000008   //the Display fold-out's Phosphor switch
+#define PC_VIEW_M_PERSIST       0x00000010
+#define PC_VIEW_M_PALETTE       0x00000020
+#define PC_VIEW_M_PHOS_CLEAR    0x00000040   //action
+#define PC_VIEW_M_SPEC_RESET    0x00000080   //action: Analyse > Reset
+#define PC_VIEW_M_SPEC_CHANNEL  0x00000100
+#define PC_VIEW_M_SPEC_HISTORY  0x00000200
+#define PC_VIEW_M_SPEC_WINDOW   0x00000400
+#define PC_VIEW_M_SPEC_FFT      0x00000800
+#define PC_VIEW_M_SPEC_AVERAGE  0x00001000
+#define PC_VIEW_M_SPEC_SCALE    0x00002000
+#define PC_VIEW_M_SPEC_REF      0x00004000
+#define PC_VIEW_M_SPEC_SPAN     0x00008000   //the plot's zoom taps towards the span (needs the spectrum shown)
+#define PC_VIEW_M_SPEC_CENTRE   0x00010000   //the plot's pan (needs the spectrum shown)
+#define PC_VIEW_M_ALL           0x0001FFFF
+//What a SET_VIEW caused (the response's effects word)
+#define PC_VIEW_E_ROLL_FORCED_OFF    0x0001
+#define PC_VIEW_E_BODE_CLOSED        0x0002
+#define PC_VIEW_E_SPECTRUM_ENDED     0x0004
+#define PC_VIEW_E_TIMEBASE_CHANGED   0x0008
+#define PC_VIEW_E_PHOSPHOR_CLEARED   0x0010
+#define PC_VIEW_E_SPAN_LIMITED       0x0020
+#define PC_VIEW_E_CENTRE_CLAMPED     0x0040
+#define PC_VIEW_E_AUTO_ENDED         0x0080
+#define PC_VIEW_E_FFT_LIMITED        0x0100
+#define PC_VIEW_E_PHOSPHOR_SUSPENDED 0x0200
+#define PC_VIEW_ROLL_TB_MAX     8            //roll time bases 0 (50 s/div) .. 8 (100 ms/div)
+#define PC_VIEW_ROLL_OFF_TB     20           //roll off: the Roll box's short time base (200 us/div)
+typedef struct
+{
+  uint8_t  mode;                //GET_STATUS 43 (0..5)
+  uint8_t  roll;                //scopesettings.long_mode
+  uint8_t  timeperdiv;          //UI index 0..34 (write: the roll time base 0..8)
+  uint8_t  xy;
+  uint8_t  phosphor;            //the switch
+  uint8_t  persist;             //PHOS_PERSIST_* 0..3
+  uint8_t  palette;             //0 mono, 1 heat
+  uint8_t  phos_state;          //bit 0 drawn, bit 1 available
+  uint8_t  spec_view;           //0 Spectrum, 1 Waterfall, 2 Density (kept)
+  uint8_t  spec_channel;        //0 CH1, 1 CH2, 2 both
+  uint8_t  spec_history;        //0 CH1, 1 CH2
+  uint8_t  spec_window;         //FX_WIN_*: 0 Rect, 1 Hann, 2 Flat top
+  uint8_t  spec_log2n;          //10..12 requested
+  uint8_t  spec_log2n_used;
+  uint8_t  spec_avg;            //0 off, 1..3 over 4 / 16 / 64, 4 max hold
+  uint8_t  spec_scale;          //0..2: 5 / 10 / 20 dB/div
+  int16_t  spec_ref;            //dBV at the top, -100..60
+  uint8_t  spec_span;           //ladder index 0..23 (spec_ladder.h)
+  uint8_t  spec_state;          //bit 0 Auto runs, bit 1 available, bit 2 the rate is free
+  uint64_t spec_centre;         //mHz
+  uint64_t spec_start;
+  uint64_t spec_stop;
+  uint8_t  ch_on;               //bit 0 CH1 enabled, bit 1 CH2
+} pc_hw_view;
+
+void     pc_hal_view_get(pc_hw_view *v);          //memory only: any context
+//[UI][FPGA] MAIN only. The caller checked every masked field and the state rules; returns PC_VIEW_E_*
+uint32_t pc_hal_view_set(const pc_hw_view *v, uint32_t mask);
 uint32_t pc_hal_settings_fingerprint(void);      //hash of the capture-relevant UI settings (protocol section 14)
 void     pc_hal_indicator(int state);            //[UI] MCP chip in the top bar: 0 off, 1 on, 2 pulse
 //1.23 (fw 0.2.78): what keeps the UI from yielding to a host request now: 0 nothing (the modal loops leave by their

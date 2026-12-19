@@ -175,7 +175,7 @@ static void test_info(void)
   setup(PC_FW_FPGA_VERSION);
   r = req(PC_CMD_GET_INFO, 0, 0);
   T_TRUE(r.ok); T_EQ(r.h.status, 0); T_EQ(r.len, PC_INFO_LEN);
-  T_EQ(r.p[0], 1); T_EQ(r.p[1], 32); T_EQ(pc_get_u16(r.p + 2), 512); T_EQ(pc_get_u32(r.p + 4), 66560);
+  T_EQ(r.p[0], 1); T_EQ(r.p[1], 33); T_EQ(pc_get_u16(r.p + 2), 512); T_EQ(pc_get_u32(r.p + 4), 66560);
   T_EQ(pc_get_u16(r.p + 8), PC_FW_FPGA_VERSION); T_EQ(r.p[10], 2); T_EQ(pc_get_u16(r.p + 12), 8192);
   caps = pc_get_u32(r.p + 20);
   //The capability word is the firmware's (PC_FW_FPGA_VERSION), never derived from the version word read
@@ -184,6 +184,8 @@ static void test_info(void)
   T_EQ(caps & PC_CAP_INTERLEAVE_UNVERIFIED, 0);                                       //the mock's boot 0x33: convention 1
   T_EQ(caps & (PC_CAP_TRIG_BOTH_CORES | PC_CAP_DEVICE_AVERAGE), 0);                  //planned, never built
   T_EQ(caps & (1u << 9), 0);                                                         //reserved (LIVE_READ, retired)
+  T_EQ(caps & PC_CAP_UI_CONTROL, PC_CAP_UI_CONTROL);                                  //1.33: GET_VIEW / SET_VIEW
+  T_EQ(caps & 0xEF000000u, 0);                                                        //bits 24-27, 29-31 reserved
   T_EQ(pc_get_u32(r.p + 24), 200000000); T_EQ(pc_get_u16(r.p + 28), 16382); T_EQ(pc_get_u16(r.p + 30), 80);
   T_EQ(r.p[32], 0); T_EQ(r.p[35], 0);
   T_STR((char *)r.p + 36, PC_FW_VERSION);
@@ -304,7 +306,7 @@ static void test_ascii_ver(void)
   pc_poll(&S, PC_CTX_MAIN);
   T_EQ(mock_nresps, 2);
   mock_resps[0].data[mock_resps[0].len - 1] = 0;
-  T_STR((char *)mock_resps[0].data, "#OK,FNIRSI-1013D-AI,fw=" PC_FW_VERSION ",proto=1.32,fpga=0x153f");
+  T_STR((char *)mock_resps[0].data, "#OK,FNIRSI-1013D-AI,fw=" PC_FW_VERSION ",proto=1.33,fpga=0x153f");
   T_MEM(mock_resps[1].data, "#ERR,UNKNOWN\n", 13);
 }
 
@@ -359,9 +361,14 @@ static void test_timebase(void)
   r = req(PC_CMD_SET_TIMEBASE, p, 8);
   T_EQ(r.h.status, 0); T_EQ(r.p[0], 21); T_EQ(pc_get_u32(r.p + 4), 199); T_EQ(pc_get_u32(r.p + 8), 1000000);
 
-  pc_put_u32(p + 4, 5);
+  //1.33: 0..8 are the roll time bases (test_view), 9 / 10 only the waveform viewer's
+  pc_put_u32(p + 4, 9);
   r = req(PC_CMD_SET_TIMEBASE, p, 8);
-  T_EQ(r.h.status, PC_E_UNSUPPORTED);
+  T_EQ(r.h.status, PC_E_UNSUPPORTED); T_EQ(pc_get_u16(r.p), 4);
+  pc_put_u32(p + 4, 10);
+  r = req(PC_CMD_SET_TIMEBASE, p, 8);
+  T_EQ(r.h.status, PC_E_UNSUPPORTED); T_EQ(pc_get_u16(r.p), 4);
+  T_EQ(mock.long_mode, 0); T_EQ(mock.view_sets, 0);
 
   pc_put_u32(p + 4, 35);
   r = req(PC_CMD_SET_TIMEBASE, p, 8);
@@ -2539,7 +2546,7 @@ static void test_ext_trigger(void)
   r = req(PC_CMD_GET_INFO, 0, 0);
   T_EQ(r.p[10], 2); T_EQ(pc_get_u16(r.p + 12), 8192); T_EQ(pc_get_u16(r.p + 28), 16382);
   T_EQ(pc_get_u32(r.p + 20) & PC_CAP_EXT_TRIGGER, PC_CAP_EXT_TRIGGER);
-  T_EQ(r.p[1], 32);
+  T_EQ(r.p[1], 33);
 
   //Generator on, then EXT: the generator goes off
   memset(g, 0, 20); g[0] = 1; g[1] = 1;
@@ -3045,7 +3052,7 @@ static void test_fel_reset_stall(void)
   setup(PC_FW_FPGA_VERSION);
   r = req(PC_CMD_GET_INFO, 0, 0);
   T_TRUE(pc_get_u32(r.p + 20) & PC_CAP_ENTER_FEL);
-  T_EQ(r.p[1], 32);
+  T_EQ(r.p[1], 33);
   pc_put_u32(p, 0x12345678);
   r = req(PC_CMD_ENTER_FEL, p, 4);
   T_EQ(r.h.status, PC_E_BAD_ARG); T_EQ(mock.fel_entries, 0);
@@ -3552,7 +3559,7 @@ static void test_decim_fir_protocol(void)
   setup(PC_FW_FPGA_VERSION);
   r = req(PC_CMD_GET_INFO, 0, 0);
   T_EQ(pc_get_u32(r.p + 20) & (PC_CAP_DECIM | PC_CAP_FIR), PC_CAP_DECIM | PC_CAP_FIR);
-  T_EQ(r.p[1], 32);
+  T_EQ(r.p[1], 33);
   set_trigger(0x30, 0, 0, 0, 0, 3000, 6000, 0, 0, &r);
   T_EQ(r.h.status, 0);
   memset(p, 0, 4); p[0] = 2; p[1] = 0x08;
@@ -3659,7 +3666,7 @@ static void test_seq_segments(void)
 
   setup(PC_FW_FPGA_VERSION);
   r = req(PC_CMD_GET_INFO, 0, 0);
-  T_EQ(pc_get_u32(r.p + 20) & PC_CAP_SEQ, PC_CAP_SEQ); T_EQ(r.p[1], 32);
+  T_EQ(pc_get_u32(r.p + 20) & PC_CAP_SEQ, PC_CAP_SEQ); T_EQ(r.p[1], 33);
   r = status();
   //features: bits 0-8 of 1.26, bit 9 PEAK (fw-c6), bit 10 COUNTER (fw-c7), bit 11 LOGGER (fw-d4); 12 / 13 reserved
   T_EQ(r.len, PC_STATUS_LEN); T_EQ(pc_get_u16(r.p + 44), 0x0FFF); T_EQ(r.p[46], 0); T_EQ(r.p[47], 0);
@@ -3970,6 +3977,226 @@ static void test_measures(void)
   T_EQ(r.h.status, 0); T_EQ(r.p[0], 0); T_EQ(S.acq_state, PC_ACQ_ARMED); T_EQ(mock.measure_sets, 3);
   r = req(PC_CMD_STOP, 0, 0);
   T_EQ(r.h.status, 0);
+}
+
+//GET_VIEW / SET_VIEW (1.33, cap UI_CONTROL): the body, argument and state checks before anything changes, the mask
+//applied, the effects reported, the roll time bases of SET_TIMEBASE, settings_seq only for time base changes
+static resp_t view_set(uint32_t mask, const uint8_t *body)
+{
+  uint8_t p[PC_VIEW_LEN];
+
+  memset(p, 0, sizeof(p));
+  if(body)
+    memcpy(p, body, PC_VIEW_LEN);
+  pc_put_u32(p, mask);
+  pc_put_u32(p + 4, 0);
+  return req(PC_CMD_SET_VIEW, p, PC_VIEW_LEN);
+}
+
+static void test_view(void)
+{
+  extern uint8_t mock_display_mode;
+  uint8_t  b[PC_VIEW_LEN], tp[8];
+  resp_t   r;
+  uint32_t seq;
+
+  setup(PC_FW_FPGA_VERSION);
+  mock_display_mode = 0;
+
+  //The defaults: Scope, no roll, the boot values of phosphor.c and spectrum.c
+  r = req(PC_CMD_GET_VIEW, 0, 0);
+  T_EQ(r.h.status, 0); T_EQ(r.len, PC_VIEW_LEN);
+  T_EQ(pc_get_u32(r.p), PC_VIEW_M_ALL); T_EQ(pc_get_u32(r.p + 4), 0);
+  T_EQ(r.p[8], 0); T_EQ(r.p[9], 0); T_EQ(r.p[10], 24); T_EQ(r.p[11], 0); T_EQ(r.p[12], 0); T_EQ(r.p[13], 1);
+  T_EQ(r.p[19], 1); T_EQ(r.p[20], 11); T_EQ(r.p[22], 1); T_EQ(r.p[23], 1); T_EQ(r.p[26], 23);
+  T_EQ(pc_get_u64(r.p + 28), 12500000000ull); T_EQ(r.p[52], 3); T_EQ(r.p[53], 0); T_EQ(r.p[63], 0);
+  memcpy(b, r.p, PC_VIEW_LEN);
+
+  //Mask 0: nothing changes, the body comes back (a GET_VIEW body sent back is a valid request)
+  r = view_set(0, b);
+  T_EQ(r.h.status, 0); T_EQ(r.len, PC_VIEW_LEN); T_EQ(pc_get_u32(r.p + 4), 0); T_EQ(mock.view_sets, 1);
+
+  //Arguments: refused before anything changes
+  r = req(PC_CMD_SET_VIEW, b, 63);
+  T_EQ(r.h.status, PC_E_BAD_LEN);
+  r = view_set(0x00020000, b);
+  T_EQ(r.h.status, PC_E_BAD_ARG); T_EQ(pc_get_u16(r.p), 0);
+  memset(tp, 0, 8); memcpy(b + 4, "\x01\0\0\0", 4);
+  r = req(PC_CMD_SET_VIEW, b, PC_VIEW_LEN);
+  T_EQ(r.h.status, PC_E_BAD_ARG); T_EQ(pc_get_u16(r.p), 4);
+  memset(b + 4, 0, 4);
+  b[8] = 4;  r = view_set(PC_VIEW_M_MODE, b);    T_EQ(r.h.status, PC_E_BAD_ARG); T_EQ(pc_get_u16(r.p), 8);
+  b[8] = 5;  r = view_set(PC_VIEW_M_MODE, b);    T_EQ(r.h.status, PC_E_BAD_ARG); T_EQ(pc_get_u16(r.p), 8);
+  b[8] = 1; b[9] = 1; b[10] = 8;
+  r = view_set(PC_VIEW_M_MODE | PC_VIEW_M_ROLL, b);     //roll with a Spectrum mode
+  T_EQ(r.h.status, PC_E_BAD_ARG); T_EQ(pc_get_u16(r.p), 9);
+  b[9] = 2;  r = view_set(PC_VIEW_M_ROLL, b);    T_EQ(r.h.status, PC_E_BAD_ARG); T_EQ(pc_get_u16(r.p), 9);
+  b[9] = 1; b[10] = 9;
+  r = view_set(PC_VIEW_M_ROLL, b);               T_EQ(r.h.status, PC_E_BAD_ARG); T_EQ(pc_get_u16(r.p), 10);
+  b[9] = 0; b[10] = 99;
+  r = view_set(PC_VIEW_M_ROLL, b);               T_EQ(r.h.status, 0);                  //roll 0: timeperdiv ignored
+  T_EQ(pc_get_u32(r.p + 4) & PC_VIEW_E_TIMEBASE_CHANGED, 0); T_EQ(r.p[10], 24);
+  memcpy(b, r.p, PC_VIEW_LEN);
+  b[11] = 2; r = view_set(PC_VIEW_M_XY, b);       T_EQ(pc_get_u16(r.p), 11); b[11] = 0;
+  b[12] = 2; r = view_set(PC_VIEW_M_PHOSPHOR, b); T_EQ(pc_get_u16(r.p), 12); b[12] = 0;
+  b[13] = 4; r = view_set(PC_VIEW_M_PERSIST, b);  T_EQ(pc_get_u16(r.p), 13); b[13] = 1;
+  b[14] = 2; r = view_set(PC_VIEW_M_PALETTE, b);  T_EQ(pc_get_u16(r.p), 14); b[14] = 0;
+  b[17] = 3; r = view_set(PC_VIEW_M_SPEC_CHANNEL, b); T_EQ(pc_get_u16(r.p), 17); b[17] = 0;
+  b[18] = 2; r = view_set(PC_VIEW_M_SPEC_HISTORY, b); T_EQ(pc_get_u16(r.p), 18); b[18] = 0;
+  b[19] = 3; r = view_set(PC_VIEW_M_SPEC_WINDOW, b);  T_EQ(pc_get_u16(r.p), 19); b[19] = 1;
+  b[20] = 9; r = view_set(PC_VIEW_M_SPEC_FFT, b);     T_EQ(pc_get_u16(r.p), 20);
+  b[20] = 13; r = view_set(PC_VIEW_M_SPEC_FFT, b);    T_EQ(pc_get_u16(r.p), 20); b[20] = 11;
+  b[22] = 5; r = view_set(PC_VIEW_M_SPEC_AVERAGE, b); T_EQ(pc_get_u16(r.p), 22); b[22] = 1;
+  b[23] = 3; r = view_set(PC_VIEW_M_SPEC_SCALE, b);   T_EQ(pc_get_u16(r.p), 23); b[23] = 1;
+  pc_put_u16(b + 24, (uint16_t)-101); r = view_set(PC_VIEW_M_SPEC_REF, b); T_EQ(pc_get_u16(r.p), 24);
+  pc_put_u16(b + 24, 61); r = view_set(PC_VIEW_M_SPEC_REF, b); T_EQ(r.h.status, PC_E_BAD_ARG); T_EQ(pc_get_u16(r.p), 24);
+  pc_put_u16(b + 24, 0);
+  b[26] = 24; r = view_set(PC_VIEW_M_SPEC_SPAN, b);   T_EQ(r.h.status, PC_E_BAD_ARG); T_EQ(pc_get_u16(r.p), 26);
+  b[26] = 23;
+  T_EQ(mock.view_sets, 2);
+
+  //Span / centre need the spectrum shown
+  r = view_set(PC_VIEW_M_SPEC_SPAN, b);
+  T_EQ(r.h.status, PC_E_STATE); T_EQ(pc_get_u16(r.p), PC_VIEW_ST_SPEC);
+  r = view_set(PC_VIEW_M_SPEC_CENTRE, b);
+  T_EQ(r.h.status, PC_E_STATE); T_EQ(pc_get_u16(r.p), PC_VIEW_ST_SPEC);
+  T_EQ(mock.view_sets, 2);
+
+  //A channel that is off: Analyse both, the history channel
+  mock.ch[1].enable = 0;
+  b[17] = 2; r = view_set(PC_VIEW_M_SPEC_CHANNEL, b);
+  T_EQ(r.h.status, PC_E_STATE); T_EQ(pc_get_u16(r.p), PC_VIEW_ST_CH_OFF);
+  b[18] = 1; r = view_set(PC_VIEW_M_SPEC_HISTORY, b);
+  T_EQ(r.h.status, PC_E_STATE); T_EQ(pc_get_u16(r.p), PC_VIEW_ST_CH_OFF);
+  b[17] = 1; r = view_set(PC_VIEW_M_SPEC_CHANNEL, b);
+  T_EQ(r.h.status, PC_E_STATE);
+  mock.ch[0].enable = 0;                                        //both off: CH1 / CH2 accepted (the touch rule)
+  r = view_set(PC_VIEW_M_SPEC_CHANNEL, b);
+  T_EQ(r.h.status, 0); T_EQ(r.p[17], 1); T_EQ(r.p[52], 0);
+  mock.ch[0].enable = mock.ch[1].enable = 1;
+  b[17] = 0; b[18] = 0;
+  r = status();
+  seq = pc_get_u32(r.p + 32);
+
+  //Spectrum (Waterfall) with the analysis settings in one request: the view's fields are not capture settings
+  b[8] = 2; b[19] = 2; b[20] = 12; b[22] = 4; b[23] = 2; pc_put_u16(b + 24, (uint16_t)-40); b[26] = 10;
+  pc_put_u64(b + 28, 1000000000ull);
+  r = view_set(PC_VIEW_M_MODE | PC_VIEW_M_SPEC_WINDOW | PC_VIEW_M_SPEC_FFT | PC_VIEW_M_SPEC_AVERAGE | PC_VIEW_M_SPEC_SCALE |
+               PC_VIEW_M_SPEC_REF | PC_VIEW_M_SPEC_SPAN | PC_VIEW_M_SPEC_CENTRE, b);
+  T_EQ(r.h.status, 0); T_EQ(r.p[8], 2); T_EQ(r.p[16], 1); T_EQ(r.p[19], 2); T_EQ(r.p[20], 12); T_EQ(r.p[21], 11);
+  T_EQ(r.p[22], 4); T_EQ(r.p[23], 2); T_EQ((int16_t)pc_get_u16(r.p + 24), -40); T_EQ(r.p[26], 10);
+  T_EQ(pc_get_u64(r.p + 28), 1000000000ull);
+  T_EQ(pc_get_u32(r.p + 4), PC_VIEW_E_FFT_LIMITED);
+  T_EQ(mock_display_mode, 2);
+  r = status();
+  T_EQ(r.p[43], 2); T_EQ(pc_get_u32(r.p + 32), seq);
+
+  //The span stops at the ladder's end, the centre is clamped; both reported
+  b[26] = 0; pc_put_u64(b + 28, 30000000000ull);
+  r = view_set(PC_VIEW_M_SPEC_SPAN | PC_VIEW_M_SPEC_CENTRE, b);
+  T_EQ(r.h.status, 0); T_EQ(r.p[26], 3); T_EQ(pc_get_u64(r.p + 28), 25000000000ull);
+  T_EQ(pc_get_u32(r.p + 4) & (PC_VIEW_E_SPAN_LIMITED | PC_VIEW_E_CENTRE_CLAMPED), PC_VIEW_E_SPAN_LIMITED | PC_VIEW_E_CENTRE_CLAMPED);
+
+  //Roll on from the spectrum: the spectrum ends, the time base moves (settings_seq steps), SET_TIMEBASE reads it
+  memcpy(b, r.p, PC_VIEW_LEN);
+  b[9] = 1; b[10] = 4;
+  r = view_set(PC_VIEW_M_ROLL, b);
+  T_EQ(r.h.status, 0); T_EQ(r.p[8], 0); T_EQ(r.p[9], 1); T_EQ(r.p[10], 4);
+  T_EQ(pc_get_u32(r.p + 4), PC_VIEW_E_SPECTRUM_ENDED | PC_VIEW_E_TIMEBASE_CHANGED | PC_VIEW_E_FFT_LIMITED);
+  r = status();
+  T_TRUE(pc_get_u32(r.p + 32) != seq); seq = pc_get_u32(r.p + 32);
+  r = req(PC_CMD_GET_TIMEBASE, 0, 0);
+  T_EQ(r.p[0], 4); T_EQ(r.p[1], 24);
+
+  //Phosphor on while rolling: kept, not drawn (SUSPENDED); persistence and palette
+  memcpy(b, r.p, 0); r = req(PC_CMD_GET_VIEW, 0, 0); memcpy(b, r.p, PC_VIEW_LEN);
+  b[12] = 1; b[13] = 3; b[14] = 1;
+  r = view_set(PC_VIEW_M_PHOSPHOR | PC_VIEW_M_PERSIST | PC_VIEW_M_PALETTE, b);
+  T_EQ(r.h.status, 0); T_EQ(r.p[12], 1); T_EQ(r.p[13], 3); T_EQ(r.p[14], 1); T_EQ(r.p[15], 0); T_EQ(r.p[8], 0);
+  T_EQ(pc_get_u32(r.p + 4), PC_VIEW_E_PHOSPHOR_CLEARED | PC_VIEW_E_PHOSPHOR_SUSPENDED | PC_VIEW_E_FFT_LIMITED);
+
+  //Spectrum from roll: roll forced off at time base 20 (as the main menu), reported
+  memcpy(b, r.p, PC_VIEW_LEN);
+  b[8] = 1;
+  r = view_set(PC_VIEW_M_MODE, b);
+  T_EQ(r.h.status, 0); T_EQ(r.p[8], 1); T_EQ(r.p[9], 0); T_EQ(r.p[10], PC_VIEW_ROLL_OFF_TB);
+  T_EQ(pc_get_u32(r.p + 4), PC_VIEW_E_ROLL_FORCED_OFF | PC_VIEW_E_TIMEBASE_CHANGED | PC_VIEW_E_PHOSPHOR_SUSPENDED |
+                            PC_VIEW_E_FFT_LIMITED);
+
+  //Scope again: the phosphor picture comes back (the switch stayed on), X-Y
+  memcpy(b, r.p, PC_VIEW_LEN);
+  b[8] = 0; b[11] = 1;
+  r = view_set(PC_VIEW_M_MODE | PC_VIEW_M_XY, b);
+  T_EQ(r.h.status, 0); T_EQ(r.p[8], 4); T_EQ(r.p[11], 1); T_EQ(r.p[15], 3);
+  T_EQ(pc_get_u32(r.p + 4), PC_VIEW_E_PHOSPHOR_CLEARED | PC_VIEW_E_FFT_LIMITED);    //FFT_LIMITED: the state after
+  r = status();
+  T_EQ(r.p[43], 4);
+
+  //SET_TIMEBASE 0..8: roll at that time base (1.33), any index; 11..34 leaves it as before
+  memset(tp, 0, 8); pc_put_u32(tp + 4, 0);
+  r = req(PC_CMD_SET_TIMEBASE, tp, 8);
+  T_EQ(r.h.status, 0); T_EQ(r.p[0], 0); T_EQ(r.p[1], 28); T_EQ(mock.long_mode, 1); T_EQ(mock.view_mask, PC_VIEW_M_ROLL);
+  pc_put_u32(tp + 4, 21);
+  r = req(PC_CMD_SET_TIMEBASE, tp, 8);
+  T_EQ(r.h.status, 0); T_EQ(r.p[0], 21); T_EQ(mock.long_mode, 0);
+
+  //A host single pending: nothing that moves the time base (roll, span, a spectrum mode from roll); the rest is fine
+  r = req(PC_CMD_GET_VIEW, 0, 0); memcpy(b, r.p, PC_VIEW_LEN);
+  mock.polls_to_trigger = 100; mock.polls_to_done = 200;      //the single stays pending through the refusals
+  r = req(PC_CMD_ARM, 0, 0);
+  T_EQ(r.h.status, 0); T_EQ(S.acq_state, PC_ACQ_ARMED);
+  b[9] = 1; b[10] = 8;
+  r = view_set(PC_VIEW_M_ROLL, b);
+  T_EQ(r.h.status, PC_E_STATE); T_EQ(pc_get_u16(r.p), PC_VIEW_ST_HOST); T_EQ(mock.long_mode, 0);
+  pc_put_u32(tp + 4, 8);
+  r = req(PC_CMD_SET_TIMEBASE, tp, 8);
+  T_EQ(r.h.status, PC_E_STATE); T_EQ(pc_get_u16(r.p), PC_VIEW_ST_HOST); T_EQ(mock.long_mode, 0);
+  b[11] = 0;
+  r = view_set(PC_VIEW_M_XY, b);
+  T_EQ(r.h.status, 0); T_EQ(r.p[11], 0); T_EQ(S.acq_state, PC_ACQ_ARMED);
+  r = req(PC_CMD_STOP, 0, 0);
+  T_EQ(r.h.status, 0);
+
+  //The Frequency response view: SET_VIEW does not close it by itself (not F_SCOPE); MODE in the request does
+  mock.bode_view = 1;
+  r = req(PC_CMD_GET_VIEW, 0, 0);
+  T_EQ(r.p[8], 5); memcpy(b, r.p, PC_VIEW_LEN);
+  b[12] = 0;
+  r = view_set(PC_VIEW_M_PHOSPHOR, b);
+  T_EQ(r.h.status, PC_E_STATE); T_EQ(pc_get_u16(r.p), PC_VIEW_ST_BODE); T_EQ(mock.bode_view, 1);
+  b[19] = 0;
+  r = view_set(PC_VIEW_M_SPEC_WINDOW, b);                       //a spectrum setting is kept for later: allowed
+  T_EQ(r.h.status, 0); T_EQ(r.p[19], 0); T_EQ(mock.bode_view, 1);
+  b[8] = 0;
+  r = view_set(PC_VIEW_M_MODE | PC_VIEW_M_PHOSPHOR, b);
+  T_EQ(r.h.status, 0); T_EQ(mock.bode_view, 0); T_EQ(r.p[8], 0); T_EQ(r.p[12], 0);
+  T_TRUE(pc_get_u32(r.p + 4) & PC_VIEW_E_BODE_CLOSED);
+  pc_put_u32(b, PC_VIEW_M_MODE | PC_VIEW_M_PHOSPHOR);
+  pc_put_u32(b + 4, 0);
+
+  //Read-only GET_VIEW is answered inside a menu, a SET_VIEW closes it first (the generic 1.23 rules)
+  {
+    uint16_t sq;
+
+    mock.ui_modal = 1;
+    mock.ui_cancels = 0;
+    ui_run_modal(PC_MODAL_MS + 5);
+    mock_clear_resps();
+    sq = next_seq++;
+    push_frame(PC_CMD_GET_VIEW, sq, 0, 0);
+    ui_run_modal(5);
+    T_TRUE(find_resp(sq, &r)); T_EQ(r.h.status, 0); T_EQ(r.len, PC_VIEW_LEN);
+    T_EQ(mock.ui_modal, 1); T_EQ(mock.ui_cancels, 0);
+
+    mock_clear_resps();
+    sq = next_seq++;
+    push_frame(PC_CMD_SET_VIEW, sq, b, PC_VIEW_LEN);            //b's mask: MODE | PHOSPHOR, as above
+    ui_run_modal(20);
+    pc_poll(&S, PC_CTX_MAIN);
+    T_TRUE(find_resp(sq, &r)); T_EQ(r.h.status, 0); T_EQ(mock.ui_modal, 0); T_EQ(mock.ui_cancels, 1);
+  }
+
+  mock_display_mode = 0;
 }
 
 static void test_timebase_adopt(void)
@@ -4932,7 +5159,7 @@ static void test_logger(void)
 
   r = req(PC_CMD_GET_INFO, 0, 0);
   T_EQ(pc_get_u32(r.p + 20) & PC_CAP_LOGGER, PC_CAP_LOGGER);
-  T_EQ(r.p[1], 32);
+  T_EQ(r.p[1], 33);
   r = status();
   T_EQ(pc_get_u16(r.p + 44) & PC_FEAT_W_LOGGER, PC_FEAT_W_LOGGER);
 
@@ -5194,6 +5421,7 @@ int main(void)
   test_timebase_adopt();
   test_auto_set();
   test_measures();
+  test_view();
   test_trigger();
   test_trigger2();
   test_capture_and_raw();

@@ -443,6 +443,11 @@ int      pc_ui_modal_pending(const pc_session *s);        //fw 0.2.94: 1 while a
                                   //went away, and the frozen screen must not stay frozen
 #define PC_STATE_LOGGING  9       //D4 logger: E_STATE detail of a command refused while logging
 #define PC_STATE_LOG_VIEW 10      //D4 logger: E_STATE detail of LOG_START outside the Scope view
+#define PC_VIEW_LEN       64      //1.33: the GET_VIEW / SET_VIEW body (docs/protocol.md row 76)
+#define PC_VIEW_ST_HOST   0       //1.33 SET_VIEW E_STATE details: a host single pending and the time base would move,
+#define PC_VIEW_ST_BODE   1       //  the Frequency response view open (MODE not in the request),
+#define PC_VIEW_ST_SPEC   2       //  span / centre without the spectrum shown,
+#define PC_VIEW_ST_CH_OFF 3       //  an Analyse / history channel that is off
 #define PC_GEN_LEN        40      //24 up to 1.26; 1.27 (fw-d5): 0x39 status, P16, H16 (docs/protocol.md row 67)
 #define PC_COUNTER_LEN    24      //1.26 (fw-c7): GET_COUNTER: flags, seq, gate, source, E, T, W, min, max, level, hysteresis, freq_mHz
 #define PC_HEALTH_LEN     128     //96 in 1.16-1.18, 104 in 1.19-1.23, 124 in 1.24 (layout 2); layout 3: 124 built-for word,

@@ -113,6 +113,20 @@ void mock_reset(uint16_t fpga_version)
   mock.cnt.hyst   = 6;
   mock.cnt.min    = 255;
 
+  //1.33: the view's boot values (phosphor.c, spectrum.c statics)
+  mock.view.persist     = 1;
+  mock.view.spec_window = 1;
+  mock.view.spec_log2n  = 11;
+  mock.view.spec_log2n_used = 11;
+  mock.view.spec_avg    = 1;
+  mock.view.spec_scale  = 1;
+  mock.view.spec_span   = 23;
+  mock.view.spec_centre = 12500000000ull;
+  mock.view.spec_start  = 0;
+  mock.view.spec_stop   = 25000000000ull;
+  mock.view.spec_state  = 0x06;
+  mock.view.phos_state  = 0x02;
+
   mock.trg.source     = 0;
   mock.trg.edge       = 0;
   mock.trg.level      = 128;
@@ -280,7 +294,10 @@ void pc_hal_timebase_write(const pc_hw_timebase *t, int raw)
   if(raw)
     mock.tb.divider = t->divider;
   else
+  {
     mock.tb = *t;
+    mock.long_mode = 0;                //a short time base leaves roll (pc_hal_scope.c)
+  }
 
   mock.fpga_divider = t->divider;
 
@@ -642,6 +659,152 @@ void pc_hal_measures_set(const pc_hw_measures *m, uint8_t mask)
     mock.measures.flags = m->flags;
 
   mock.measure_sets++;
+}
+
+//1.33: GET_VIEW / SET_VIEW. A model of the touch paths good enough for the session tests: the main menu's mode rows
+//(Bode closed, roll off at time base 20 for the spectrum), roll on / off, the phosphor switch drawn only in the Scope
+//view without roll, a span ladder that ends at index 3 (SPAN_LIMITED) and a centre clamped to 0 .. 25 MHz
+extern uint8_t mock_display_mode;
+
+static void mock_view_tb(uint8_t tpd, uint8_t roll)
+{
+  mock.tb.timeperdiv = tpd;
+  mock.tb.samplerate = tpd_sr[tpd];
+  mock.tb.divider    = sr_div[tpd_sr[tpd]];
+  mock.fpga_divider  = mock.tb.divider;
+  mock.long_mode     = roll;
+  mock.tb_writes++;
+}
+
+//Phosphor drawn where the switch allows it (phosphor_service)
+static void mock_view_phosphor(void)
+{
+  int avail = !mock.long_mode;
+
+  mock.view.phos_state = (uint8_t)(avail ? 2 : 0);
+
+  if((mock_display_mode == 0) || (mock_display_mode == 4))
+    mock_display_mode = (mock.view.phosphor && avail) ? 4 : 0;
+
+  if(mock_display_mode == 4)
+    mock.view.phos_state |= 1;
+}
+
+void pc_hal_view_get(pc_hw_view *v)
+{
+  *v = mock.view;
+  v->mode       = mock.bode_view ? 5 : mock_display_mode;
+  v->roll       = mock.long_mode;
+  v->timeperdiv = mock.tb.timeperdiv;
+  v->ch_on      = (uint8_t)((mock.ch[0].enable ? 1 : 0) | (mock.ch[1].enable ? 2 : 0));
+  v->spec_state = (uint8_t)((mock.view.spec_state & 1) | (mock.long_mode ? 0 : 2) | (mock.ui_run ? 4 : 0));
+}
+
+uint32_t pc_hal_view_set(const pc_hw_view *w, uint32_t mask)
+{
+  pc_hw_timebase tb0 = mock.tb;
+  uint8_t        phos0 = mock.view.phos_state;
+  uint32_t       e = 0;
+
+  mock.view_sets++;
+  mock.view_mask = mask;
+  mock.under_screen += mock.ui_screen;
+
+  if(mask & PC_VIEW_M_MODE)
+  {
+    if(mock.bode_view)
+    {
+      mock.bode_view = 0;
+      mock.bode_leaves++;
+      mock.ui_run = mock.bode_saved_run;
+      e |= PC_VIEW_E_BODE_CLOSED;
+    }
+
+    if(w->mode && mock.long_mode)
+    {
+      mock_view_tb(PC_VIEW_ROLL_OFF_TB, 0);
+      e |= PC_VIEW_E_ROLL_FORCED_OFF;
+    }
+
+    mock_display_mode = w->mode;
+    if(w->mode)
+      mock.view.spec_view = (uint8_t)(w->mode - 1);
+    mock_view_phosphor();
+  }
+
+  if(mask & PC_VIEW_M_ROLL)
+  {
+    if(w->roll)
+      mock_view_tb(w->timeperdiv, 1);
+    else if(mock.long_mode)
+      mock_view_tb(PC_VIEW_ROLL_OFF_TB, 0);
+
+    if(mock.long_mode && (mock_display_mode >= 1) && (mock_display_mode <= 3))
+    {
+      mock_display_mode = 0;
+      e |= PC_VIEW_E_SPECTRUM_ENDED;
+    }
+    mock_view_phosphor();
+  }
+
+  if(mask & PC_VIEW_M_XY)       mock.view.xy = w->xy;
+  if(mask & PC_VIEW_M_PHOSPHOR) { mock.view.phosphor = w->phosphor; mock_view_phosphor(); }
+  if((mask & PC_VIEW_M_PERSIST) && (mock.view.persist != w->persist)) { mock.view.persist = w->persist; e |= PC_VIEW_E_PHOSPHOR_CLEARED; }
+  if(mask & PC_VIEW_M_PALETTE)  mock.view.palette = w->palette;
+  if(mask & PC_VIEW_M_PHOS_CLEAR) e |= PC_VIEW_E_PHOSPHOR_CLEARED;
+
+  if(mask & (PC_VIEW_M_SPEC_RESET | PC_VIEW_M_SPEC_CHANNEL | PC_VIEW_M_SPEC_HISTORY | PC_VIEW_M_SPEC_WINDOW |
+             PC_VIEW_M_SPEC_FFT | PC_VIEW_M_SPEC_AVERAGE | PC_VIEW_M_SPEC_SCALE | PC_VIEW_M_SPEC_REF |
+             PC_VIEW_M_SPEC_SPAN | PC_VIEW_M_SPEC_CENTRE))
+  {
+    if(mock.view.spec_state & 1)
+      e |= PC_VIEW_E_AUTO_ENDED;
+    mock.view.spec_state &= (uint8_t)~1;
+  }
+
+  if(mask & PC_VIEW_M_SPEC_RESET)
+  {
+    mock.view.spec_log2n = 11; mock.view.spec_window = 1; mock.view.spec_scale = 1; mock.view.spec_ref = 0;
+    mock.view.spec_avg = 1; mock.view.spec_view = 0;
+    if((mock_display_mode >= 1) && (mock_display_mode <= 3))
+      mock_display_mode = 1;
+  }
+
+  if(mask & PC_VIEW_M_SPEC_CHANNEL) mock.view.spec_channel = w->spec_channel;
+  if(mask & PC_VIEW_M_SPEC_HISTORY) mock.view.spec_history = w->spec_history;
+  if(mask & PC_VIEW_M_SPEC_WINDOW)  mock.view.spec_window  = w->spec_window;
+  if(mask & PC_VIEW_M_SPEC_FFT)     mock.view.spec_log2n   = w->spec_log2n;
+  if(mask & PC_VIEW_M_SPEC_AVERAGE) mock.view.spec_avg     = w->spec_avg;
+  if(mask & PC_VIEW_M_SPEC_SCALE)   mock.view.spec_scale   = w->spec_scale;
+  if(mask & PC_VIEW_M_SPEC_REF)     mock.view.spec_ref     = w->spec_ref;
+
+  if(mask & PC_VIEW_M_SPEC_SPAN)
+  {
+    mock.view.spec_span = (w->spec_span < 3) ? 3 : w->spec_span;
+    if(mock.view.spec_span != w->spec_span)
+      e |= PC_VIEW_E_SPAN_LIMITED;
+  }
+
+  if(mask & PC_VIEW_M_SPEC_CENTRE)
+  {
+    mock.view.spec_centre = (w->spec_centre > 25000000000ull) ? 25000000000ull : w->spec_centre;
+    if(mock.view.spec_centre != w->spec_centre)
+      e |= PC_VIEW_E_CENTRE_CLAMPED;
+  }
+
+  //The record holds 2048 (the mock's 3000 samples)
+  mock.view.spec_log2n_used = (mock.view.spec_log2n > 11) ? 11 : mock.view.spec_log2n;
+
+  if((mock.tb.timeperdiv != tb0.timeperdiv) || (mock.tb.samplerate != tb0.samplerate))
+    e |= PC_VIEW_E_TIMEBASE_CHANGED;
+  if((phos0 ^ mock.view.phos_state) & 1)
+    e |= PC_VIEW_E_PHOSPHOR_CLEARED;
+  if(mock.view.spec_log2n_used < mock.view.spec_log2n)
+    e |= PC_VIEW_E_FFT_LIMITED;
+  if(mock.view.phosphor && !(mock.view.phos_state & 1))
+    e |= PC_VIEW_E_PHOSPHOR_SUSPENDED;
+
+  return e;
 }
 
 int pc_hal_ui_autoset(void)

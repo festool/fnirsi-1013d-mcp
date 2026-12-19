@@ -39,6 +39,7 @@
 #include "trig_ui.h"
 #include "bode_view.h"
 #include "ui_menu.h"
+#include "ctrl_page.h"        //1.33: SET_VIEW redraws the CTRL page as a fold-out closing does
 #include "ui_settings.h"
 #include "ui_fmt.h"
 #include "ui_ctrl.h"
@@ -2097,6 +2098,192 @@ void pc_glue_main_menu_mode(int row)
   //fw 0.2.69: entered from roll mode, the frequency response says so
   if(a.warn_roll && a.bode)
     bode_view_note_roll();
+}
+
+//----------------------------------------------------------------------------------------------------------------------------------
+// 1.33 (cap UI_CONTROL, docs/protocol.md row 76): GET_VIEW / SET_VIEW. Every field goes through the path a touch takes;
+// pc_cmds.c checked the values and the state rules before this runs.
+
+void pc_hal_view_get(pc_hw_view *v)
+{
+  spectrum_cfg c;
+  uint16       pw = phosphor_settings_word();
+
+  v->mode       = pc_hal_display_mode();
+  v->roll       = scopesettings.long_mode ? 1 : 0;
+  v->timeperdiv = scopesettings.timeperdiv;
+  v->xy         = scopesettings.xymodedisplay ? 1 : 0;
+  v->phosphor   = (uint8_t)phosphor_switch();
+  v->persist    = (uint8_t)(pw & 3);
+  v->palette    = (uint8_t)((pw >> 2) & 1);
+  v->phos_state = (uint8_t)((phosphor_mode() ? 1 : 0) | (phosphor_available() ? 2 : 0));
+
+  spectrum_cfg_get(&c);
+  v->spec_view       = c.view;
+  v->spec_channel    = c.channel;
+  v->spec_history    = c.history;
+  v->spec_window     = c.window;
+  v->spec_log2n      = c.log2n;
+  v->spec_log2n_used = c.log2n_used;
+  v->spec_avg        = c.avg;
+  v->spec_scale      = c.scale;
+  v->spec_ref        = c.ref;
+  v->spec_span       = c.span;
+  v->spec_state      = c.state;
+  v->spec_centre     = c.centre;
+  v->spec_start      = c.start;
+  v->spec_stop       = c.stop;
+  v->ch_on           = (uint8_t)((scopesettings.channel1.enable ? 1 : 0) | (scopesettings.channel2.enable ? 2 : 0));
+}
+
+//Roll on at time base tpd (0..8). The ACQ menu's Roll box (scope_acquisition_ACQ_mode_select, menu.c) is not called: it
+//draws the menu's boxes and texts, which would land on the scope screen with the menu closed. Its state part instead
+//(long_mode, time/div, the table's rate, the FPGA rate, the ACQ chip), at the time base the roll taps would reach
+//(scope_set_timebase's long branch: the rate of the time base, the trace area preset)
+static void pc_view_roll_on(uint8 tpd)
+{
+  scopesettings.timeperdiv = tpd;
+  scopesettings.long_mode  = 1;
+  scopesettings.samplerate = time_per_div_sample_rate[tpd];
+  fpga_set_sample_rate(scopesettings.samplerate);
+  scope_preset_values();
+  scope_acqusition_settings(0);
+}
+
+uint32_t pc_hal_view_set(const pc_hw_view *w, uint32_t mask)
+{
+  DISPLAYDATA save;
+  pc_hw_view  a, b;
+  uint8       tpd0 = scopesettings.timeperdiv, sr0 = scopesettings.samplerate;
+  uint32_t    e = 0;
+  int         i;
+
+  pc_hal_view_get(&a);
+  pc_draw_begin(&save);
+
+  //The main menu's mode rows, then the Spectrum's Display variant (ctrl_page.c CP_F_SPEC_DISPLAY)
+  if(mask & PC_VIEW_M_MODE)
+  {
+    int bode = bode_view_active(), roll = scopesettings.long_mode != 0;
+
+    pc_glue_main_menu_mode(w->mode ? UI_MM_SPECTRUM : UI_MM_SCOPE);
+
+    if(w->mode)
+      spectrum_set_view(w->mode - 1);
+
+    if(bode && !bode_view_active())
+      e |= PC_VIEW_E_BODE_CLOSED;
+
+    if(roll && !scopesettings.long_mode)
+      e |= PC_VIEW_E_ROLL_FORCED_OFF;
+  }
+
+  //The ACQ menu's Roll box (and the roll taps for another roll time base); the spectrum and phosphor views end at once
+  //as the next pass's services would end them
+  if(mask & PC_VIEW_M_ROLL)
+  {
+    int sp = spectrum_mode() != SPECTRUM_MODE_SCOPE;
+
+    if(w->roll)
+    {
+      if(!scopesettings.long_mode || (scopesettings.timeperdiv != w->timeperdiv))
+        pc_view_roll_on(w->timeperdiv);
+    }
+    else if(scopesettings.long_mode)
+    {
+      pc_hw_timebase t;
+
+      t.timeperdiv = PC_ROLL_OFF_TIMEBASE;
+      t.samplerate = time_per_div_sample_rate[PC_ROLL_OFF_TIMEBASE];
+      t.divider    = 0;
+      pc_hal_timebase_write(&t, 0);
+    }
+
+    spectrum_service();
+    phosphor_service();
+
+    if(sp && (spectrum_mode() == SPECTRUM_MODE_SCOPE))
+      e |= PC_VIEW_E_SPECTRUM_ENDED;
+  }
+
+  //The CTRL page's Display fold-out
+  if(mask & PC_VIEW_M_XY)
+    scopesettings.xymodedisplay = w->xy;
+
+  if(mask & PC_VIEW_M_PHOSPHOR)
+    phosphor_set_switch(w->phosphor);
+
+  if(mask & PC_VIEW_M_PERSIST)
+    for(i = 0; (i < 4) && ((phosphor_settings_word() & 3) != w->persist); i++)
+    {
+      phosphor_param_step(PHOSPHOR_P_PERSIST);
+      e |= PC_VIEW_E_PHOSPHOR_CLEARED;
+    }
+
+  if((mask & PC_VIEW_M_PALETTE) && (((phosphor_settings_word() >> 2) & 1) != w->palette))
+    phosphor_param_step(PHOSPHOR_P_PALETTE);
+
+  if(mask & PC_VIEW_M_PHOS_CLEAR)
+  {
+    phosphor_param_step(PHOSPHOR_P_CLEAR);
+    e |= PC_VIEW_E_PHOSPHOR_CLEARED;
+  }
+
+  //The Spectrum's Analyse and Display fold-outs, then the plot's taps and drag
+  if(mask & PC_VIEW_M_SPEC_RESET)
+    spectrum_param_step(SPEC_P_RESET, 1);
+
+  if(mask & PC_VIEW_M_SPEC_CHANNEL)
+    (void)spectrum_param_set(SPEC_P_CHANNEL, w->spec_channel);
+
+  if(mask & PC_VIEW_M_SPEC_HISTORY)
+    spectrum_set_hist_channel(w->spec_history);
+
+  if(mask & PC_VIEW_M_SPEC_WINDOW)
+    (void)spectrum_param_set(SPEC_P_WINDOW, w->spec_window);
+
+  if(mask & PC_VIEW_M_SPEC_FFT)
+    (void)spectrum_param_set(SPEC_P_FFT, w->spec_log2n);
+
+  if(mask & PC_VIEW_M_SPEC_AVERAGE)
+    (void)spectrum_param_set(SPEC_P_AVG, w->spec_avg);
+
+  if(mask & PC_VIEW_M_SPEC_SCALE)
+    (void)spectrum_param_set(SPEC_P_SCALE, w->spec_scale);
+
+  if(mask & PC_VIEW_M_SPEC_REF)
+    (void)spectrum_param_set(SPEC_P_REF, w->spec_ref);
+
+  if((mask & PC_VIEW_M_SPEC_SPAN) && !spectrum_span_to(w->spec_span))
+    e |= PC_VIEW_E_SPAN_LIMITED;
+
+  if((mask & PC_VIEW_M_SPEC_CENTRE) && !spectrum_centre_to(w->spec_centre))
+    e |= PC_VIEW_E_CENTRE_CLAMPED;
+
+  //As a fold-out closing: the whole CTRL page when it shows (the right bar per mode follows in pc_glue_ui_service)
+  if(mask && (scopesettings.rightmenustate == 1) && !scopesettings.waveviewmode)
+    ctrl_page_draw();
+
+  pc_draw_end(&save);
+
+  pc_hal_view_get(&b);
+
+  if((scopesettings.timeperdiv != tpd0) || (scopesettings.samplerate != sr0))
+    e |= PC_VIEW_E_TIMEBASE_CHANGED;
+
+  if((a.phos_state ^ b.phos_state) & 1)
+    e |= PC_VIEW_E_PHOSPHOR_CLEARED;
+
+  if((a.spec_state & SPEC_CFG_AUTO) && !(b.spec_state & SPEC_CFG_AUTO))
+    e |= PC_VIEW_E_AUTO_ENDED;
+
+  if(b.spec_log2n_used < b.spec_log2n)
+    e |= PC_VIEW_E_FFT_LIMITED;
+
+  if(b.phosphor && !(b.phos_state & 1))
+    e |= PC_VIEW_E_PHOSPHOR_SUSPENDED;
+
+  return e;
 }
 
 //The right bar differs between the modes (empty slots, the CTRL page's items): redrawn whenever the spectrum view

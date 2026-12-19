@@ -102,6 +102,11 @@ typedef struct
   uint32_t autosets;              //pc_hal_ui_autoset runs (AUTO_SET, 1.31)
   pc_hw_measures measures;        //the Scope's measurement cards (GET_MEASURES / SET_MEASURES, 1.32)
   uint32_t measure_sets;          //pc_hal_measures_set calls
+  //1.33 (UI_CONTROL): the view's fields (mode comes from mock_display_mode / bode_view, roll from long_mode, timeperdiv
+  //from tb, ch_on from ch[].enable); view_sets counts pc_hal_view_set calls, view_mask the last call's mask
+  pc_hw_view view;
+  uint32_t view_sets;
+  uint32_t view_mask;
   int      autoset_rc;            //what it answers (PC_AUTOSET_*; 0 = it ran: the UI at 50 ns/div, 200 MSa/s)
   int      last_run_set;
   int      indicator;             //last pc_hal_indicator state

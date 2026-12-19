@@ -16,7 +16,7 @@
 #define PC_MAGIC0                 0xA5
 #define PC_MAGIC1                 0x13
 #define PC_PROTO_MAJOR            1
-#define PC_PROTO_MINOR            32   //1.1: GET_STATUS pass times (fw 0.1.1); 1.2: GET_LINK_STATS (fw 0.1.4);
+#define PC_PROTO_MINOR            33   //1.1: GET_STATUS pass times (fw 0.1.1); 1.2: GET_LINK_STATS (fw 0.1.4);
                                         //1.3: shared control, SET_ACQ_STATE, GET_CAPTURE_INFO (fw 0.2.0),
                                         //     SD sector commands (fw 0.2.2); 1.4: EXT trigger (FPGA 0x1533, fw 0.2.9);
                                         //1.5: GET_EVENT_LOG (fw 0.2.12); 1.6: FFT_BENCH (fw 0.2.27);
@@ -72,6 +72,9 @@
                                         //1.31 (fw 0.3.5): AUTO_SET, the Scope view's AUTO SET button from the host
                                         //1.32 (fw 0.4.1): GET_MEASURES / SET_MEASURES, the Scope's measurement cards
                                         //      (the MEASURES menu's choice and order per channel, Hide, expanded)
+                                        //1.33 (ui-control-p1): GET_VIEW / SET_VIEW, the view as the touch UI sets it
+                                        //      (display mode, roll, X-Y, phosphor, the spectrum's settings), caps bit 28
+                                        //      UI_CONTROL; SET_TIMEBASE mode 0 takes the roll time bases 0..8
 
 #define PC_HDR_SIZE               16
 #define PC_CRC_SIZE               4
@@ -114,6 +117,8 @@
 #define PC_CMD_SET_TRIGGER        0x0105
 #define PC_CMD_GET_MEASURES       0x0106     //1.32 (fw 0.4.1): the Scope's measurement cards per channel
 #define PC_CMD_SET_MEASURES       0x0107     //1.32: choose and order them, Hide, expanded
+#define PC_CMD_GET_VIEW           0x0108     //1.33: display mode, roll, X-Y, phosphor, spectrum settings (cap UI_CONTROL)
+#define PC_CMD_SET_VIEW           0x0109     //1.33: the same, masked fields, as the touch UI's paths (cap UI_CONTROL)
 #define PC_CMD_ARM                0x0200
 #define PC_CMD_FORCE              0x0201
 #define PC_CMD_STOP               0x0202
@@ -204,6 +209,8 @@
 #define PC_CAP_LOGGER                 (1u << 23)   //1.27 (D4 logger): 0x69 / 0x6A, read 0x38; LOG_START / LOG_READ / LOG_STOP (0x153D+)
                                                    //bits 24 and 27 reserved (PATTERN_GEN / PATTERN_TRIGGER of the 1.27
                                                    //      drafts, cut with 0x153D's patterns, fw-nopat)
+#define PC_CAP_UI_CONTROL             (1u << 28)   //1.33: GET_VIEW / SET_VIEW, SET_TIMEBASE roll indices 0..8 (no FPGA
+                                                   //      dependency; bits 25 and 26 keep their draft / planned names)
 
 //GET_STATUS bytes 44-45 / GET_DECIM bytes 32-33 (1.17): what the running bitstream has
 #define PC_FEAT_W_EXT_TRIGGER         0x0001       //0x1533+
