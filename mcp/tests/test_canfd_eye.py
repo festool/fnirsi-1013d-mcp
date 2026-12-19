@@ -237,8 +237,8 @@ def _case(name: str, display: int):
     return cfg, caps, ps, l1, l2
 
 
-@pytest.mark.parametrize("display", [0, E.DISP_CLASSIC, E.DISP_LINES | E.DISP_SPREAD, E.PAL_TEAL | E.DISP_LINEAR,
-                                     E.PAL_GREEN | E.DISP_LINES])
+@pytest.mark.parametrize("display", [0, E.DISP_SHARP, E.DISP_CLASSIC, E.DISP_LINES, E.PAL_TEAL | E.DISP_LINEAR,
+                                     E.PAL_GREEN | E.DISP_LINES | E.DISP_SHARP])
 @pytest.mark.parametrize("name", RENDER_CASES)
 def test_render_modes_match_c(eye_cli, name, display):
     """Map (lines or dots), counters and, for Graded, every pixel eye_render paints: Python = C."""
@@ -380,7 +380,7 @@ def test_guides_toggle_and_follow_settings():
     y1 = next(y for _, y, _, t in t_mv if t.startswith("Th "))
     assert y1 < y0
     assert E.display_describe(E.DISP_NOGUIDES | E.PAL_TEAL) == {"render": "graded", "palette": "teal",
-                                                                "intensity": "log", "interp": "dots", "vertical_spread": False,
+                                                                "intensity": "log", "interp": "glow", "glow": True,
                                                                 "guides": False}
 
 
@@ -425,7 +425,7 @@ def test_right_margin_labels_clear_of_traces(bps):
         a, b, l1, l2 = E.synth_capture(sig, rng, sample_ps=ps)
         eng.add_capture(a, b, ps, l1, l2)
     _, texts = E.panel_rgb(eng.map, cfg, eng.result())
-    lit = np.repeat(np.repeat(E.spread(eng.map) > 0, 2, 0), 2, 1)
+    lit = np.repeat(np.repeat(E.glow(eng.map) > 0, 2, 0), 2, 1)
     boxes = []
     for x, y, _, t in texts:
         if t == "1" or t.endswith(" hits"):
@@ -440,3 +440,21 @@ def test_right_margin_labels_clear_of_traces(bps):
     for i, a in enumerate(boxes):
         for b in boxes[i + 1:]:
             assert a[2] <= b[0] or b[2] <= a[0] or a[3] <= b[1] or b[3] <= a[1], (a[4], b[4])
+
+
+def test_glow_lights_only_around_measured_samples():
+    """Glow (the default) is display only: the map is the Classic / Dots map (no cell between samples), and the painted
+    cells are exactly those within one cell of a measured cell (no drawn lines); results are those of Dots."""
+    cfg, caps, ps, l1, l2 = _case(list(CASES)[0], 0)
+    g = run_py(cfg, caps, ps, l1, l2)
+    d = run_py(dataclasses.replace(cfg, display=E.DISP_SHARP), caps, ps, l1, l2)
+    assert np.array_equal(g.map, d.map) and g.result() == d.result()
+    _, painted = E.graded_565(g.map, dataclasses.replace(cfg, mask_shape=E.MASK_OFF), 0, g.map_max)
+    p = np.pad(g.map > 0, 1)
+    near = np.zeros_like(g.map, bool)
+    for dr in range(3):
+        for dc in range(3):
+            near |= p[dr:dr + E.MAP_H, dc:dc + E.MAP_W]
+    assert np.array_equal(painted, near)
+    assert E.interp_name(0) == "glow" and E.interp_name(E.DISP_SHARP) == "dots"
+    assert E.interp_name(E.INTERP_BITS["lines"]) == "lines"

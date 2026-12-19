@@ -60,10 +60,16 @@ CRIT_HITS, CRIT_WAVEFORMS = 0, 1
 FLAG_STOP_ON_FAIL = 0x01
 LIMIT_HI_OFF, LIMIT_LO_OFF = 32767, -32768
 #: canfd-render: CFG byte 62, the display style (drawing only; under M_PERSIST). Palette in bits 0-1.
-#: 0 = Graded heat, log, measured samples only (dots, no spread), guides on.
-DISP_PAL, DISP_LINEAR, DISP_SPREAD, DISP_CLASSIC, DISP_NOGUIDES, DISP_LINES = 0x03, 0x04, 0x08, 0x10, 0x20, 0x40
+#: 0 = Graded heat, log, measured samples only painted with glow (a 3 x 3 splat), guides on.
+#: Trace: glow 0, dots SHARP, lines LINES | SHARP (LINES alone: lines with glow).
+DISP_PAL, DISP_LINEAR, DISP_SHARP, DISP_CLASSIC, DISP_NOGUIDES, DISP_LINES = 0x03, 0x04, 0x08, 0x10, 0x20, 0x40
 DISP_ALL = 0x7F
-INTERP_NAMES = ("dots", "lines")
+INTERP_NAMES = ("glow", "dots", "lines")
+INTERP_BITS = {"glow": 0, "dots": DISP_SHARP, "lines": DISP_LINES | DISP_SHARP}
+
+
+def interp_name(d: int) -> str:
+    return "lines" if d & DISP_LINES else "dots" if d & DISP_SHARP else "glow"
 
 
 def fold_lines(d: int) -> bool:
@@ -322,12 +328,12 @@ CFG_ERRORS: dict[int, str] = {
 
 
 def display_describe(d: int) -> dict[str, Any]:
-    """The display byte (CFG 62) for people: render mode, palette, intensity scale, dots / lines, spread, guides."""
+    """The display byte (CFG 62) for people: render mode, palette, intensity scale, trace, glow, guides."""
     p = d & DISP_PAL
     return {"render": "classic" if d & DISP_CLASSIC else "graded",
             "palette": PALETTE_NAMES[p] if p < len(PALETTE_NAMES) else p,
-            "intensity": "linear" if d & DISP_LINEAR else "log", "interp": "lines" if d & DISP_LINES else "dots",
-            "vertical_spread": bool(d & DISP_SPREAD), "guides": not d & DISP_NOGUIDES}
+            "intensity": "linear" if d & DISP_LINEAR else "log", "interp": interp_name(d),
+            "glow": not d & DISP_SHARP, "guides": not d & DISP_NOGUIDES}
 
 
 def cfg_error_text(detail: int) -> str:
@@ -1177,7 +1183,7 @@ def suggest_sample_ps(cfg: EyeConfig) -> int:
 # --- rendering ----------------------------------------------------------------------------------------------------------
 # Classic: the renderer before canfd-render (one map cell per sample, square-root heat). Graded (canfd-render, the
 # default): line traces in the map, log2 tone mapping normalised to the 99.5th percentile of the lit cells, a step
-# palette, vertical spread, mask fill / hit colour. graded_565 is eye_render cell for cell (mcp/tests compare it with
+# palette, glow (3 x 3 splat, display only), mask fill / hit colour. graded_565 is eye_render cell for cell (mcp/tests compare it with
 # eye_cli's render); panel_rgb draws the scope's trace area (728 x 400) around it as eye_view.c does, without the fonts.
 
 LEVELS = 32                      # eye_core.h EYE_LEVELS (the scope's build); the comparison also renders 128
@@ -1243,12 +1249,13 @@ def level(count, top: int, display: int = 0, levels: int = LEVELS):
     return np.where(c > 0, lv, 0)
 
 
-def spread(m: np.ndarray) -> np.ndarray:
-    """The vertical [1 2 1] / 4 spread eye_render paints with (rows outside the map count 0)."""
+def glow(m: np.ndarray) -> np.ndarray:
+    """The glow eye_render paints with: the 3 x 3 kernel [1 2 1] x [1 2 1] / 16 of the map, rounded up (cells outside
+    the map count 0), so exactly the cells within one cell of a measured one are lit."""
     m = np.asarray(m, np.int64)
-    up = np.vstack([np.zeros((1, m.shape[1]), np.int64), m[:-1]])
-    dn = np.vstack([m[1:], np.zeros((1, m.shape[1]), np.int64)])
-    return (up + 2 * m + dn + 2) >> 2
+    p = np.pad(m, 1)
+    v = p[:-2] + 2 * p[1:-1] + p[2:]
+    return (v[:, :-2] + 2 * v[:, 1:-1] + v[:, 2:] + 15) >> 4
 
 
 def mask_cells(cfg: EyeConfig) -> np.ndarray:
@@ -1275,12 +1282,12 @@ def graded_565(m: np.ndarray, cfg: EyeConfig, mask_hits: int, map_max: int | Non
     m = np.asarray(m, np.int64)
     mx = int(m.max()) if map_max is None else int(map_max)
     d = cfg.display
-    cnt = spread(m) if d & DISP_SPREAD else m
+    cnt = m if d & DISP_SHARP else glow(m)
     pal = palette565(d, levels)
     out = pal[level(cnt, norm_top(m, mx, d), d, levels)]
     inside = mask_cells(cfg)
     lit = cnt > 0
-    out = np.where(inside & lit & (mask_hits > 0), HIT_565, out)
+    out = np.where(inside & (m > 0) & (mask_hits > 0), HIT_565, out)   # measured cells only (not their glow)
     out = np.where(inside & ~lit, FILL_565, out)
     return out, lit | inside
 

@@ -3575,12 +3575,11 @@ def build_server(cfg: ServerConfig | None = None) -> tuple[FastMCP, Session]:
                         "family, brightness rising)")] = None,
         intensity: Annotated[Literal["log", "linear"] | None, Field(
             description="graded intensity scale of the hit count (log: rare paths stay visible)")] = None,
-        interp: Annotated[Literal["dots", "lines"] | None, Field(
-            description="graded: dots = one map cell per measured sample (the default); lines = consecutive samples "
-                        "of a bit run joined by drawn 1-cell lines (not measured). Switching clears the map only")] = None,
-        spread: Annotated[bool | None, Field(
-            description="graded: paint each count spread half a row up and down (fills the stripes of the 8-bit "
-                        "codes at 1 V/div; off by default: each cell as measured)")] = None,
+        interp: Annotated[Literal["glow", "dots", "lines"] | None, Field(
+            description="graded trace: glow (the default) = the measured samples, each painted with a soft 3 x 3 "
+                        "splat (display only; nothing between samples); dots = each measured sample's cell alone; "
+                        "lines = consecutive samples of a bit run joined by drawn 1-cell lines (not measured). "
+                        "Changing to or from lines clears the map only")] = None,
         guides: Annotated[bool | None, Field(
             description="graded: draw the decision guides (Dom / Th / Rec levels, mask extent, sample point; on by "
                         "default)")] = None,
@@ -3602,7 +3601,7 @@ def build_server(cfg: ServerConfig | None = None) -> tuple[FastMCP, Session]:
             "persistence": persistence, "criterion": criterion, "fail_limit": fail_limit,
             "stop_on_fail": stop_on_fail, "test_waveforms": test_waveforms,
             "sp_tolerance_ppm": sp_tolerance_ppm, "render": render, "palette": palette,
-            "intensity": intensity, "interp": interp, "spread": spread, "guides": guides}.items() if v is not None}
+            "intensity": intensity, "interp": interp, "guides": guides}.items() if v is not None}
         if defaults:
             given["defaults"] = True
         if limits_off:
@@ -3675,7 +3674,7 @@ def build_server(cfg: ServerConfig | None = None) -> tuple[FastMCP, Session]:
                 if persistence is not None:
                     req.persist = EYE.PERSIST_NAMES.index(persistence)
                     m |= EYE.M_PERSIST
-                if any(a is not None for a in (render, palette, intensity, interp, spread, guides)):
+                if any(a is not None for a in (render, palette, intensity, interp, guides)):
                     d = req.display
                     if render is not None:
                         d = (d & ~EYE.DISP_CLASSIC) | (EYE.DISP_CLASSIC if render == "classic" else 0)
@@ -3684,9 +3683,7 @@ def build_server(cfg: ServerConfig | None = None) -> tuple[FastMCP, Session]:
                     if intensity is not None:
                         d = (d & ~EYE.DISP_LINEAR) | (EYE.DISP_LINEAR if intensity == "linear" else 0)
                     if interp is not None:
-                        d = (d & ~EYE.DISP_LINES) | (EYE.DISP_LINES if interp == "lines" else 0)
-                    if spread is not None:
-                        d = (d & ~EYE.DISP_SPREAD) | (EYE.DISP_SPREAD if spread else 0)
+                        d = (d & ~(EYE.DISP_LINES | EYE.DISP_SHARP)) | EYE.INTERP_BITS[interp]
                     if guides is not None:
                         d = (d & ~EYE.DISP_NOGUIDES) | (0 if guides else EYE.DISP_NOGUIDES)
                     req.display = d
@@ -3720,7 +3717,7 @@ def build_server(cfg: ServerConfig | None = None) -> tuple[FastMCP, Session]:
             if eff:
                 caveats.append("the eye's " + ("map and counters were" if "MAP_CLEARED" in eff else "counters were")
                                + " cleared by this change")
-            styled = any(a is not None for a in (render, palette, intensity, interp, spread, guides))
+            styled = any(a is not None for a in (render, palette, intensity, interp, guides))
             if given and styled and out.display != req.display:
                 caveats.append("the scope did not keep the display style: its firmware predates canfd-render (CFG "
                                "byte 62 is ignored there)")
@@ -3794,8 +3791,8 @@ def build_server(cfg: ServerConfig | None = None) -> tuple[FastMCP, Session]:
     @register(0, title="CAN FD eye: image", read_only=True)
     async def scope_canfd_eye_image() -> CallToolResult:
         """The eye's density map as a PNG (caps bit 30 CANFD_EYE), painted in the configured render mode (graded by
-        default, measured samples as dots, or classic; scope_canfd_eye_config render / palette / intensity / interp /
-        spread / guides): time in UI (two bits, the sample point marked), voltage in mV, the mask outline, threshold and band, the usable sample-point window, plus the numbers
+        default, measured samples with glow, or classic; scope_canfd_eye_config render / palette / intensity / interp /
+        guides): time in UI (two bits, the sample point marked), voltage in mV, the mask outline, threshold and band, the usable sample-point window, plus the numbers
         of scope_canfd_eye_result as text. About 146 KB over USB in 3 requests. Read-only."""
         tool = "scope_canfd_eye_image"
 
