@@ -15,19 +15,26 @@ carries the display style, so firmware from before this branch ignores it and an
 
 ## 2. Graded (new default)
 
-- **Lines** (fold, map content only): consecutive samples of a run are joined with an integer DDA line (minor-axis
-  cell q_k = floor((2ka + n) / (2n))); every crossed cell gets +1, the start cell excluded so a sample is counted
-  once; the first sample of a run is a dot; rows beyond the map clamp to just outside it. This is the "vectors"
-  model of digital persistence scopes. Counters, mask hits, limit hits, eye height / width, TIE and the sample-point
-  window are computed from the samples, as before: identical in both modes (tested); only `map.max` differs.
+- **Measured samples only by default** (owner decision): Graded folds one map cell per sample, the same map as
+  Classic, cell for cell (tested); what changes is the painting (tone, palette, guides). Nothing drawn between
+  samples, no vertical spread.
+- **Lines** (optional, Trace row / `interp="lines"`, bit 6): consecutive samples of a run are joined with an integer
+  DDA line (minor-axis cell q_k = floor((2ka + n) / (2n))); every crossed cell gets +1, the start cell excluded so a
+  sample is counted once; the first sample of a run is a dot; rows beyond the map clamp to just outside it (the
+  "vectors" model of digital persistence scopes). The cells between samples are drawn, not measured. Counters, mask
+  hits, limit hits, eye height / width, TIE and the sample-point window are computed from the samples: identical in
+  every mode (tested); only `map.max` differs with lines.
 - **Tone**: log2 in Q8 (CLZ plus a 64-entry table) of count against a top value = the 99.5th percentile of lit cells
   (128-bin histogram over log2), capped at `map_max`. One hit maps to step 1, the top to step `EYE_LEVELS` (32,
   compile-time constant). Bit 2 LINEAR uses count / top instead.
 - **Palette**: 32 steps from a 256-entry RGB565 table; heat (Keysight-like: dark blue, cyan, green, yellow, red, white
   core), green phosphor, teal (black, teal, cyan, green, lime, white top). Luma and value are monotonic (tested). Red
   shades are not used for anything but the heat core; mask hits are magenta `0xF81F`.
-- **Vertical spread** (render only): [1 2 1] / 4 over rows. At 1 V/div with a 10x probe the ADC code is about 40 mV,
-  so CH1 - CH2 lands on every other 20 mV row; the spread fills the gaps. Bit 3 SHARP turns it off.
+- **Vertical spread** (optional, bit 3, off by default; render only): [1 2 1] / 4 over rows. At 1 V/div with a 10x
+  probe the ADC code is about 40 mV, so CH1 - CH2 lands on every other 20 mV row and each rail shows as two thin lines;
+  the spread paints the empty neighbours. `spread_on_off.png` (2 / 5 / 8 Mb/s, one fixed top): off shows the
+  measured cells (the stripes are the 40 mV code step, real information); on makes the rails three rows thick and at
+  8 Mb/s turns the dot columns into blocks without making the edges more readable. Default off, kept as a choice.
 - **Order**: dim grid, dotted guides, traces (empty cells left untouched, so the guides stay visible under the
   traffic), mask outline, legend, numbers.
 - **Guides** (labels on the right edge, all from the configured values): `Dom` (band hi; CH2 low side), `Th`
@@ -44,14 +51,18 @@ carries the display style, so firmware from before this branch ignores it and an
 |---|---|
 | 0-1 | palette 0 heat, 1 green, 2 teal (3 rejected, E_BAD_ARG detail 62) |
 | 2 | linear intensity |
-| 3 | no vertical spread |
-| 4 | Classic render (switching it clears the map only, effect MAP_CLEARED) |
+| 3 | vertical spread (Graded; off by default) |
+| 4 | Classic render |
 | 5 | no decision guides (Graded) |
+| 6 | lines between samples (Graded; off by default = dots). The map is cleared (effect MAP_CLEARED, counters kept) only when the fold changes: Graded lines on / off, or Classic with bit 6 set; Classic <-> Graded dots keep the map |
+| 7 | reserved 0 (E_BAD_ARG detail 62) |
 
-Render, palette, intensity and guides are separate bits (orthogonal). Touch: setup row "Display" cycles Graded heat,
-green, teal, Classic and row "Guides" toggles on / off (the page has one free slot, so render and palette share a
-row), both through `pc_eye_cfg_apply`. MCP: `scope_canfd_eye_config(render, palette, intensity, guides)`, echoed in the config; `scope_canfd_eye_image` paints in the
-configured mode, pixel for pixel as the C renderer (test).
+0 = Graded heat, log, dots, no spread, guides on; RAM only, so every boot starts there. Render, palette, intensity,
+trace, spread and guides are separate bits. Touch: setup rows "Display" (Graded heat / green / teal, Classic),
+"Guides" (On / Off) and "Trace" (Dots (measured) / Lines (drawn)), all through `pc_eye_cfg_apply`; the info under the
+right column is one line now to make room. The spread has no row (no free slot): MCP only. MCP:
+`scope_canfd_eye_config(render, palette, intensity, interp, spread, guides)`, echoed in the config;
+`scope_canfd_eye_image` paints in the configured mode, pixel for pixel as the C renderer (test).
 
 ## 4. Persistence
 
@@ -76,6 +87,23 @@ of 30-60 ms. `eye_core.o` text 19,696 B (GCC10 -O3).
 - About 7 % of captures used at 5 Mb/s: the record (about 80 us) is shorter than a 64-byte data phase (110 us or more),
   so most captures lack a started-and-ended data run. Suggestions only, not done: fold partial data runs, a longer
   record or a lower sample rate, a trigger on BRS.
+
+- Short dark strokes right of the crossing, rising from the recessive rail to about 0.5-0.7 V and stopping (5 Mb/s,
+  `features-render/current`). Not a DDA or phase-wrap bug: they are measured samples of a run's **last edge**, drawn
+  joined by the lines. A run is folded from its first to its last grid edge, up to that edge's threshold crossing
+  (`run_fold` s1 = floor(e[i1].t)), so of the last edge only the part below the threshold (0.7 V, hysteresis below)
+  is folded. When that edge is not a data bit edge but the ACK edge after the CRC delimiter (driven by the receivers
+  on their nominal timing behind the loop delay), it is off the data grid and still accepted when within T / 5
+  (`EYE_TOL_DIV`), so its stub lands 0.05-0.2 UI from the crossing. Evidence: the real result shows TIE rms 1.7 ns
+  but pk-pk 45.9 ns (0.23 UI), a few outlier edges. Reproduced in the simulator (new `CanFdSignal.ack_delay_ns`,
+  scenario `data_5M_late_ack`): `hatch_ack_repro.png` (Classic / Graded dots / Graded lines / both with each run's
+  last edge left out, same seeded captures, one fixed top): with the ACK 0-250 ns late the lines show the strokes,
+  dots show a few faint cells, and leaving the last edge out removes them; TIE pk-pk goes 23 -> 79 ns. In dots mode
+  the stroke is one or two measured cells per frame (5 ns per sample on a 6-15 ns edge); the line between them was
+  drawn. Not changed (judgement): those samples also enter the mask test and TIE; in the simulation they give a few
+  mask hits (late ACK at 5M: 2, the 8M case where the delimiter happens to fit the grid: 4). Proposed: end a data
+  run at the last edge whose residual is under T / 10, or at the CRC delimiter; or fold a run only up to the sample
+  before its last edge's transition starts.
 
 ## 7. Other fixes
 
@@ -126,11 +154,13 @@ of 30-60 ms. `eye_core.o` text 19,696 B (GCC10 -O3).
 
 ## 9. To check on the panel
 
+Dots (default) readability at 5M / 8M (sparser than lines; persistence fills it), the Trace row,
 `pass_ms` with Graded at 5M and 8M, readability of faint steps and labels, legend placement against the numbers,
 the Display row, the CTRL label following a host rate change, "Accumulating..." vs "No edges".
 
 Tests: `host_tests/test_eye.c` (Classic golden hash = old code, step / log / saturation / line cells, results
 identical in both modes), `host_tests/test_ui.c`, `mcp/tests/test_canfd_eye.py` (C = Python pixels). Comparison PNGs:
-`work/p4_eye_png_new/` (per scenario `*_compare.png`; `ab_classic_graded_2M_5M_8M.png` the same seeded captures
-folded in both modes with waveforms, captures, p99.5 top and map max in the captions; `lut_32_64_128.png` the same map
+`work/p4_eye_png_new/` (per scenario `*_compare.png`: Classic, Graded dots, dots + spread, lines, lines + spread, teal,
+128 steps, linear; `spread_on_off.png`; `hatch_ack_repro.png`; `ab_classic_graded_2M_5M_8M.png` the same seeded captures
+folded as Classic, Graded dots and Graded lines with waveforms, captures, p99.5 top and map max in the captions; `lut_32_64_128.png` the same map
 and top at 32 / 64 / 128 steps; `gamma_0.6_1.0_1.3.png`).
