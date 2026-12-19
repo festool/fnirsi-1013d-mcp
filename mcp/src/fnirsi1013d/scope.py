@@ -47,6 +47,9 @@ SCALING_CAVEAT = ("Absolute volts use the per-unit calibration when one covers t
 
 #: SAVE_REPORT writes a file of a few tens of KiB through FatFs
 SAVE_REPORT_TIMEOUT_S = 15.0
+#: SAVE_PICTURE (1.37): a 750 KiB BMP and the thumbnail file (up to about 400 KB) through FatFs, then the scope's
+#: 700 ms message; the card's write speed is not measured on this unit
+SAVE_PICTURE_TIMEOUT_S = 30.0
 #: protocol 1.15: the oldest GET_CAL a conversion uses (the v4 tracker's values move with the full-rate cores)
 CAL_TRACK_AGE_S = 1.0
 #: sweep_gen: a commit still pending is waited out by sleeping when at most this much of the step in progress is left
@@ -1144,6 +1147,21 @@ class Scope:
             raise DeviceError(P.Cmd.SAVE_REPORT, P.Status.E_UNKNOWN_CMD, 0, "SAVE_REPORT needs protocol 1.16 "
                               "(firmware 0.2.52)")
         return P.SaveReportResp.unpack(self._req(P.Cmd.SAVE_REPORT, timeout=SAVE_REPORT_TIMEOUT_S))
+
+    @property
+    def has_save_picture(self) -> bool:
+        """SAVE_PICTURE (protocol 1.37, row 80): MENU > Save picture from the host (gated on the minor and SD_SECTORS;
+        no cap bit of its own)."""
+        return self.info.proto_minor >= P.SAVE_PICTURE_MINOR and bool(self.info.caps & P.Caps.SD_SECTORS)
+
+    def save_picture(self) -> P.SavePictureResp:
+        """SAVE_PICTURE (protocol 1.37): the scope saves its screen as pictures/N.bmp on the card's FAT partition (the
+        Save picture button's code, FatFs only) and answers the name; a menu open on it is closed first."""
+        if not self.has_save_picture:
+            raise DeviceError(P.Cmd.SAVE_PICTURE, P.Status.E_UNKNOWN_CMD, 0, "SAVE_PICTURE needs protocol "
+                              f"1.{P.SAVE_PICTURE_MINOR} with the SD commands (this firmware speaks "
+                              f"1.{self.info.proto_minor})")
+        return P.SavePictureResp.unpack(self._req(P.Cmd.SAVE_PICTURE, timeout=SAVE_PICTURE_TIMEOUT_S))
 
     def sd_read(self, sector: int, count: int) -> bytes:
         """SD_READ_SECTORS in pieces of 128, each CRC-checked."""

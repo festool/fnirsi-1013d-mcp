@@ -31,7 +31,7 @@ def fw_text(name: str) -> str:
 
 
 def test_numbering_constants():
-    assert P.PROTO_MINOR == P.REBOOT_MINOR == 36 and P.DISPLAY_MINOR == 34 and P.VIEW_MINOR == 33
+    assert P.REBOOT_MINOR == 36 and P.PROTO_MINOR == P.SAVE_PICTURE_MINOR == 37 and P.DISPLAY_MINOR == 34 and P.VIEW_MINOR == 33
     for bit, cap in CAP_BITS.items():
         assert cap == 1 << bit
     assert P.Caps.CANFD_EYE == 1 << 30 and P.EYE_FIRST_MINOR == 36  # canfd-p4: detected by the bit only
@@ -64,7 +64,7 @@ def test_firmware_sources_agree():
 
 def test_simulator_advertises_28_29_31(scope):
     i = scope.info
-    assert (i.proto_major, i.proto_minor) == (1, 36)
+    assert (i.proto_major, i.proto_minor) == (1, P.PROTO_MINOR)  # 1.37: SAVE_PICTURE
     for bit in CAP_BITS:
         assert i.caps >> bit & 1, bit
     assert i.caps >> 30 & 1  # canfd-p4: CANFD_EYE
@@ -97,7 +97,7 @@ def test_one_cap_cleared_leaves_the_other(sim_factory, cleared):
     srv = sim_factory(caps_clear=int(cleared))
     s = Scope.connect(srv.url)
     try:
-        assert s.info.proto_minor == 36
+        assert s.info.proto_minor == P.PROTO_MINOR
         assert s.has_reboot == (cleared != P.Caps.REBOOT) and s.has_display == (cleared != P.Caps.UI_DISPLAY)
         if cleared == P.Caps.REBOOT:
             assert s.get_display().mask == P.DISPLAY_M_ALL
@@ -137,7 +137,7 @@ def test_reboot_and_p2_coexist(sim_factory):
     RB.wait_for_scope(srv.url, t0, 5.0)
     s = Scope.connect(srv.url)
     try:
-        assert s.has_display and s.has_reboot and s.info.proto_minor == 36
+        assert s.has_display and s.has_reboot and s.info.proto_minor == P.PROTO_MINOR
         assert s.get_display().grid == 0  # the simulator keeps one live set of settings across the restart
         assert s.get_cards().mask == P.CARDS_M_ALL
     finally:

@@ -150,6 +150,7 @@ def build_host_vectors() -> list[dict[str, Any]]:
     v += build_host_vectors_1_33()
     v += build_host_vectors_1_34()
     v += build_host_vectors_1_36()
+    v += build_host_vectors_1_37()
     return v
 
 
@@ -234,6 +235,21 @@ def build_host_vectors_1_36() -> list[dict[str, Any]]:
             _vec("host_resp_reboot_e_bad_arg_magic", _f(P.Cmd.REBOOT, 84, err, status=P.Status.E_BAD_ARG,
                                                         flags=R).encode(),
                  "1.36 REBOOT refused: E_BAD_ARG detail 0, the magic is not 'BOOT' (ENTER_FEL's is refused too)")]
+
+
+def build_host_vectors_1_37() -> list[dict[str, Any]]:
+    """Protocol 1.37 (row 80): SAVE_PICTURE 0x0505 (cap SD_SECTORS), MENU > Save picture from the host."""
+    R = P.FLAG_RESPONSE
+    ok = P.SavePictureResp(P.PICTURE_FILE_BYTES, 0, 14, b"pictures/7.bmp").pack()
+    full = P.error_payload(P.PIC_E_FULL, P.PIC_TEXTS[P.PIC_E_FULL])
+    return [_vec("host_req_save_picture", _f(P.Cmd.SAVE_PICTURE, 85).encode(),
+                 "1.37 SAVE_PICTURE 0x0505: no payload; the screen as pictures/N.bmp on the card's FAT partition"),
+            _vec("host_resp_save_picture", _f(P.Cmd.SAVE_PICTURE, 85, ok, flags=R).encode(),
+                 "1.37 SAVE_PICTURE answer, 56 bytes: u32 768070 (the BMP), u16 notice 0, u16 name length 14, "
+                 "char[48] 'pictures/7.bmp' NUL-padded"),
+            _vec("host_resp_save_picture_e_io_full", _f(P.Cmd.SAVE_PICTURE, 86, full, status=P.Status.E_IO,
+                                                        flags=R).encode(),
+                 "1.37 SAVE_PICTURE refused: E_IO detail 10, the scope's picture list holds 1000 pictures")]
 
 
 def build_host_vectors_1_32() -> list[dict[str, Any]]:

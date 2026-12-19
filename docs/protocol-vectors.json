@@ -10275,6 +10275,67 @@
    ],
    "device_events": [],
    "source": "host"
+  },
+  {
+   "name": "host_req_save_picture",
+   "description": "1.37 SAVE_PICTURE 0x0505: no payload; the screen as pictures/N.bmp on the card's FAT partition",
+   "hex": "a5130100050555000000000000001d09",
+   "frames": [
+    {
+     "cmd": 1285,
+     "seq": 85,
+     "status": 0,
+     "flags": 0,
+     "len": 0,
+     "payload": ""
+    }
+   ],
+   "device_events": [
+    {
+     "cmd": 1285,
+     "seq": 85,
+     "status": 0,
+     "flags": 0,
+     "len": 0,
+     "payload": "",
+     "event": "frame"
+    }
+   ],
+   "source": "host"
+  },
+  {
+   "name": "host_resp_save_picture",
+   "description": "1.37 SAVE_PICTURE answer, 56 bytes: u32 768070 (the BMP), u16 notice 0, u16 name length 14, char[48] 'pictures/7.bmp' NUL-padded",
+   "hex": "a5130101050555000000380000007e7846b80b0000000e0070696374757265732f372e626d7000000000000000000000000000000000000000000000000000000000000000000000b1b256f3",
+   "frames": [
+    {
+     "cmd": 1285,
+     "seq": 85,
+     "status": 0,
+     "flags": 1,
+     "len": 56,
+     "payload": "46b80b0000000e0070696374757265732f372e626d7000000000000000000000000000000000000000000000000000000000000000000000"
+    }
+   ],
+   "device_events": [],
+   "source": "host"
+  },
+  {
+   "name": "host_resp_save_picture_e_io_full",
+   "description": "1.37 SAVE_PICTURE refused: E_IO detail 10, the scope's picture list holds 1000 pictures",
+   "hex": "a5130101050556000d0028000000efe50a007468756d626e61696c2066696c652069732066756c6c20283130303020706963747572657329d7df1853",
+   "frames": [
+    {
+     "cmd": 1285,
+     "seq": 86,
+     "status": 13,
+     "flags": 1,
+     "len": 40,
+     "payload": "0a007468756d626e61696c2066696c652069732066756c6c20283130303020706963747572657329"
+    }
+   ],
+   "device_events": [],
+   "source": "host"
   }
  ]
 }

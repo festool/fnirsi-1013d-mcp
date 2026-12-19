@@ -32,8 +32,9 @@ def test_constants():
     basic = {P.Cmd.PING, P.Cmd.GET_INFO, P.Cmd.GET_STATUS, P.Cmd.GET_BATTERY, P.Cmd.TEST_PATTERN, P.Cmd.GET_LINK_STATS,
              P.Cmd.GET_BAD_FRAME, P.Cmd.GET_EVENT_LOG, P.Cmd.GET_HEALTH, P.Cmd.READ_SPECTRUM, P.Cmd.SD_INFO,
              P.Cmd.SD_READ_SECTORS, P.Cmd.SD_STAGE, P.Cmd.SD_WRITE_SECTORS, P.Cmd.SAVE_REPORT, P.Cmd.GET_CAL,
-             P.Cmd.READ_SCREEN, P.Cmd.FFT_BENCH, P.Cmd.ENTER_FEL, P.Cmd.REBOOT}   # 1.36: REBOOT
-    assert P.BASIC_CMDS == frozenset(basic) and len(P.BASIC_CMDS) == 20
+             P.Cmd.READ_SCREEN, P.Cmd.FFT_BENCH, P.Cmd.ENTER_FEL, P.Cmd.REBOOT,   # 1.36: REBOOT
+             P.Cmd.SAVE_PICTURE}   # 1.37: SAVE_PICTURE
+    assert P.BASIC_CMDS == frozenset(basic) and len(P.BASIC_CMDS) == 21
     for cmd in (P.Cmd.ARM, P.Cmd.SET_TRIGGER, P.Cmd.GET_CHANNEL, P.Cmd.READ_RAW, P.Cmd.SET_REMOTE, P.Cmd.GET_DECIM):
         assert cmd not in P.BASIC_CMDS
     assert P.UI_AVERAGE_NAMES == {0: "off", 1: "mcu", 2: "hardware"}

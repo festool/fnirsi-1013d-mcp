@@ -80,7 +80,9 @@ PROTO_MAJOR = 1
 #: canfd-p4 (row 79, merged after 1.36, no minor of its own): EYE_GET_CFG 0x0600, EYE_SET_CFG 0x0601, EYE_CTRL 0x0602,
 #: EYE_GET_RESULT 0x0603, EYE_READ_MAP 0x0604, the CAN / CAN FD eye and mask test (bodies in ``canfd_eye``), caps bit 30
 #: ``CANFD_EYE``, display_mode 6: detect it by the cap bit only
-PROTO_MINOR = 36
+#: 1.37 (canfd-render, row 80): SAVE_PICTURE 0x0505, MENU > Save picture from the host (pictures/N.bmp on the card's
+#: FAT partition; cap SD_SECTORS, no new cap bit: bits 0-31 are all used, detect it by the minor); ``SavePictureResp``
+PROTO_MINOR = 37
 #: 1.30: the first protocol minor with the kept host capture
 KEPT_MINOR = 30
 #: 1.32: the first protocol minor with GET_MEASURES / SET_MEASURES
@@ -211,6 +213,8 @@ class Cmd(enum.IntEnum):
     SD_STAGE = 0x0502
     SD_WRITE_SECTORS = 0x0503
     SAVE_REPORT = 0x0504  # protocol 1.16, fw 0.2.52, cap SD_SECTORS: write reports/report-PPPPP-NN.txt on the card
+    #: protocol 1.37 (row 80): MENU > Save picture, the screen as pictures/N.bmp on the card (cap SD_SECTORS)
+    SAVE_PICTURE = 0x0505
     DEBUG_FPGA = 0x0F00
     ENTER_FEL = 0x0F01
     FFT_BENCH = 0x0F02  # protocol 1.6, fw 0.2.27: time the on-scope FFT (main loop, any bitstream)
@@ -240,7 +244,7 @@ CONTROL_CMDS = frozenset({Cmd.GET_STATUS, Cmd.STOP, Cmd.SET_REMOTE, Cmd.PING, Cm
 BASIC_CMDS = frozenset({Cmd.PING, Cmd.GET_INFO, Cmd.GET_STATUS, Cmd.GET_BATTERY, Cmd.TEST_PATTERN, Cmd.GET_LINK_STATS,
                         Cmd.GET_BAD_FRAME, Cmd.GET_EVENT_LOG, Cmd.GET_HEALTH, Cmd.READ_SPECTRUM, Cmd.SD_INFO,
                         Cmd.SD_READ_SECTORS, Cmd.SD_STAGE, Cmd.SD_WRITE_SECTORS, Cmd.SAVE_REPORT, Cmd.GET_CAL,
-                        Cmd.READ_SCREEN, Cmd.FFT_BENCH, Cmd.ENTER_FEL, Cmd.REBOOT})
+                        Cmd.READ_SCREEN, Cmd.FFT_BENCH, Cmd.ENTER_FEL, Cmd.REBOOT, Cmd.SAVE_PICTURE})
 #: fw 0.2.105 (fw-relay, owner 2026-10-22): the requests that set up or run the scope's acquisition (pc_cmds.c F_SCOPE).
 #: With the Bode view open they close it first (its settings from before come back, as Menu > Scope), then apply;
 #: SET_ACQ_STATE RUN closes it too (its handler). No Bode sweep starts from them; BODE_CTRL and the reads keep the view.
@@ -412,6 +416,7 @@ CMD_CAP: dict[Cmd, Caps] = {
     Cmd.SD_STAGE: Caps.SD_SECTORS,
     Cmd.SD_WRITE_SECTORS: Caps.SD_SECTORS,
     Cmd.SAVE_REPORT: Caps.SD_SECTORS,
+    Cmd.SAVE_PICTURE: Caps.SD_SECTORS,
     Cmd.GET_DECIM: Caps.DECIM,
     Cmd.SET_DECIM: Caps.DECIM,
     Cmd.SET_SEQ: Caps.SEQ,
@@ -627,6 +632,17 @@ REBOOT_RF_SAVE = 0x01
 REBOOT_RF_BOOT = 0x02
 #: E_BAD_ARG details: magic, flags, reserved byte, delay
 REBOOT_D_MAGIC, REBOOT_D_FLAGS, REBOOT_D_RESERVED, REBOOT_D_DELAY = 0, 4, 5, 6
+#: SAVE_PICTURE (1.37, row 80): the first minor, the BMP's size (70-byte header + 800 x 480 RGB565), the E_IO details
+#: (the scope's file message shown; 0 = no card) and texts, E_STATE 0 = the picture / waveform viewer is open
+SAVE_PICTURE_MINOR = 37
+PICTURE_FILE_BYTES = 70 + 800 * 480 * 2
+PIC_E_NO_CARD, PIC_E_CREATE, PIC_E_WRITE, PIC_E_READ, PIC_E_DIR, PIC_E_FS, PIC_E_THUMB_CORRUPT, PIC_E_FULL = \
+    0, 1, 3, 4, 7, 8, 9, 10
+PIC_TEXTS = {PIC_E_NO_CARD: "no SD card", PIC_E_CREATE: "failed to create file",
+             PIC_E_WRITE: "failed to write to file (card full?)", PIC_E_READ: "failed to read the thumbnail file",
+             PIC_E_DIR: "failed to create directory", PIC_E_FS: "file system failure",
+             PIC_E_THUMB_CORRUPT: "corrupt thumbnail file", PIC_E_FULL: "thumbnail file is full (1000 pictures)"}
+PIC_ST_VIEWER = 0
 #: the bootloader's boot-mode byte: SD sector 710 byte 31 (firmware/README.md section 3)
 BOOT_MODE_SECTOR = 710
 BOOT_MODE_OFFSET = 31
@@ -4974,6 +4990,22 @@ class SaveReportResp(Payload):
         return _cstr(self.name)
 
 
+@dataclass
+class SavePictureResp(Payload):
+    """SAVE_PICTURE response, 56 bytes (protocol 1.37): the file's bytes, a notice (``PIC_E_*`` of a message the scope
+    showed before the save went through, 0 none: 9 = the thumbnail list was corrupt and reset), the name."""
+
+    FIELDS = [("bytes_written", "I"), ("notice", "H"), ("name_len", "H"), ("name", "48s")]
+    bytes_written: int = 0
+    notice: int = 0
+    name_len: int = 0
+    name: bytes = b""
+
+    @property
+    def name_str(self) -> str:
+        return _cstr(self.name)
+
+
 ADC_CAL_MAGIC = b"ACAL"
 _ADC_CAL_CH = struct.Struct("<6H24h24h24B4HBBH")
 
@@ -5322,7 +5354,7 @@ REQUEST_SIZES: dict[Cmd, int] = {
     Cmd.READ_SCREEN: ReadScreenReq.size(), Cmd.ENTER_FEL: 4, Cmd.SET_ACQ_STATE: SetAcqStateReq.size(),
     Cmd.GET_CAPTURE_INFO: 0, Cmd.GET_EVENT_LOG: 0, Cmd.SD_INFO: 4, Cmd.SD_READ_SECTORS: 8, Cmd.SD_STAGE: 8, Cmd.SD_WRITE_SECTORS: 16,
     Cmd.READ_SPECTRUM: ReadSpectrumReq.size(), Cmd.GET_DECIM: 0, Cmd.SET_DECIM: SetDecimReq.size(),
-    Cmd.GET_HEALTH: 0, Cmd.SAVE_REPORT: 0, Cmd.SET_SEQ: SetSeqReq.size(), Cmd.GET_SEQ: 0,
+    Cmd.GET_HEALTH: 0, Cmd.SAVE_REPORT: 0, Cmd.SAVE_PICTURE: 0, Cmd.SET_SEQ: SetSeqReq.size(), Cmd.GET_SEQ: 0,
     Cmd.READ_SEQ: ReadSeqReq.size(), Cmd.BODE_CTRL: BodeCtrlReq.size(), Cmd.READ_BODE: ReadBodeReq.size(),
     Cmd.CAL_PROBE: CalProbeReq.size(), Cmd.GET_COUNTER: CounterReq.size(), Cmd.SET_TRIGGER2: Trigger2.size(),
     Cmd.LOG_START: LogStartReq.size(), Cmd.LOG_READ: LogReadReq.size(), Cmd.LOG_STOP: 0, Cmd.AUTO_SET: 0,

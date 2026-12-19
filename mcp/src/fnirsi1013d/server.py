@@ -2071,6 +2071,43 @@ def build_server(cfg: ServerConfig | None = None) -> tuple[FastMCP, Session]:
                                 "through the scope's USB mass-storage mode or a card reader"]}
         return await run("scope_save_report", 1, {}, go)
 
+    @register(1, title="Save the scope's screen as a picture on its SD card")
+    async def scope_save_picture() -> dict[str, Any]:
+        """Ask the scope to save its screen to its own SD card, as MENU > Save picture does (protocol 1.37, cap
+        SD_SECTORS): pictures/N.bmp (800 x 480 RGB565 BMP, 768,070 bytes) on the card's FAT partition, listed in the
+        scope's picture viewer. The scope's own file code through its file system (FatFs), never a raw sector write.
+        Returns the file name. Use it to keep a copy on the scope (e.g. a CAN FD eye result); to get the image on this
+        computer use scope_screenshot. A menu open on the scope is closed first, so the picture shows the screen
+        under it; the scope shows "File saved successfully" for 0.7 s (not in the picture). Fails with the scope's
+        message: no SD card, card full, thumbnail list full (1000 pictures), the picture / waveform viewer open."""
+        def go() -> dict[str, Any]:
+            s = sess.get_scope()
+            if not s.has_save_picture:
+                raise ToolError("scope_save_picture needs firmware with protocol 1.37 (this one speaks "
+                                f"1.{s.info.proto_minor}) and the SD commands; on older firmware use MENU > Save "
+                                "picture on the scope, or scope_screenshot for a PNG on this computer")
+            try:
+                r = s.save_picture()
+            except DeviceError as e:
+                if e.status == P.Status.E_IO:
+                    why = P.PIC_TEXTS.get(e.detail, f"error {e.detail}")
+                    raise ToolError(f"scope_save_picture: the scope could not save the picture: {why}") from e
+                if e.status == P.Status.E_STATE:
+                    raise ToolError("scope_save_picture: the picture / waveform viewer is open on the scope; "
+                                    "close it there first") from e
+                raise
+            caveats = ["the picture is on the scope's SD card (FAT partition), not on this computer: read it through "
+                       "the scope's USB mass-storage mode or a card reader, or take scope_screenshot for a PNG here",
+                       "a new number is taken from the scope's picture list; a file with that number that is not in "
+                       "the list (e.g. copied onto the card by hand) is overwritten, as with the button"]
+            if r.notice:
+                caveats.insert(0, "the scope showed '" + P.PIC_TEXTS.get(r.notice, f"message {r.notice}")
+                               + "' before saving: its picture list was reset, older pictures stay on the card "
+                               "but are no longer listed in the viewer")
+            return {"ok": True, "file": r.name_str, "bytes": r.bytes_written,
+                    "applied": {"file": r.name_str}, "caveats": caveats}
+        return await run("scope_save_picture", 1, {}, go)
+
     @register(0, title="Screenshot", read_only=True)
     async def scope_screenshot() -> Image:
         """PNG image of the scope's 800x480 screen. Only on firmware that reports the SCREENSHOT capability

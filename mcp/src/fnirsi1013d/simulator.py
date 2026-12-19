@@ -1105,6 +1105,13 @@ class Device:
         self.cal_prov_bad = False
         self.ident_cache: P.SdIdent | None = None
         self.reports: dict[str, str] = {}
+        #: protocol 1.37 (row 80): the pictures SAVE_PICTURE wrote (name -> the screen's RGB565 bytes, 800 x 480) in the
+        #: thumbnail list's order, newest first; test hooks: ``pic_fail`` (a PIC_E_* the save fails with, nothing
+        #: written), ``pic_notice`` (the notice of a save that goes through), ``pic_viewer`` (the viewer is open)
+        self.pictures: dict[str, bytes] = {}
+        self.pic_fail = 0
+        self.pic_notice = 0
+        self.pic_viewer = False
         #: protocol 1.17: the acquisition menu's Average (test hook; GET_STATUS 46 / 47), the host sequencer setting
         #: (a SetSeqReq; mode 0 = plain captures) and the latest capture's run (a dict from simulate_run, or None)
         self.ui_average = False
@@ -1219,6 +1226,11 @@ class Device:
     def display_on(self) -> bool:
         """Protocol 1.34 (row 77): the firmware knows GET/SET_DISPLAY and GET/SET_CARDS."""
         return not self.cfg.legacy and (self.cfg.proto_minor is None or self.cfg.proto_minor >= P.DISPLAY_MINOR)
+
+    @property
+    def save_picture_on(self) -> bool:
+        """Protocol 1.37 (row 80): SAVE_PICTURE."""
+        return not self.cfg.legacy and (self.cfg.proto_minor is None or self.cfg.proto_minor >= P.SAVE_PICTURE_MINOR)
 
     @property
     def reboot_on(self) -> bool:
@@ -2720,6 +2732,7 @@ class Device:
                 return self._done(req, self._err(req, P.Status.E_UNKNOWN_CMD, 0, f"cmd 0x{req.cmd:04X}"))
             if (cmd in (P.Cmd.GET_VIEW, P.Cmd.SET_VIEW) and not self.view_on) or (cmd == P.Cmd.REBOOT
                                                                                   and not self.reboot_on) or \
+                    (cmd == P.Cmd.SAVE_PICTURE and not self.save_picture_on) or \
                     (P.CMD_CAP.get(cmd) == P.Caps.CANFD_EYE and not self.eye_on):
                 # firmware before protocol 1.33 does not know them
                 return self._done(req, self._err(req, P.Status.E_UNKNOWN_CMD, 0, f"cmd 0x{req.cmd:04X}"))
@@ -5112,6 +5125,24 @@ class Device:
         self.reports[name] = text
         nb = name.encode()
         return self._ok(req, P.SaveReportResp(len(text), len(nb), nb).pack())
+
+    def _cmd_save_picture(self, req: P.Frame) -> P.Frame:
+        """SAVE_PICTURE (1.37): the firmware's checks in its order (card, viewer, the save's own messages), then the
+        first free number as the thumbnail list gives it (1..999)."""
+        if not self.sd.present:
+            raise _DevErr(P.Status.E_IO, P.PIC_E_NO_CARD, "no card")
+        if self.pic_viewer:
+            raise _DevErr(P.Status.E_STATE, P.PIC_ST_VIEWER, "picture / waveform viewer open")
+        if self.pic_fail:
+            raise _DevErr(P.Status.E_IO, self.pic_fail, P.PIC_TEXTS.get(self.pic_fail, "picture file"))
+        if len(self.pictures) >= 1000:
+            raise _DevErr(P.Status.E_IO, P.PIC_E_FULL, P.PIC_TEXTS[P.PIC_E_FULL])
+        used = {int(n.split("/")[1].split(".")[0]) for n in self.pictures}
+        n = next(i for i in range(1, 1000) if i not in used)
+        name = f"pictures/{n}.bmp"
+        self.pictures = {name: self._framebuffer().astype("<u2").tobytes(), **self.pictures}
+        nb = name.encode()
+        return self._ok(req, P.SavePictureResp(P.PICTURE_FILE_BYTES, self.pic_notice, len(nb), nb).pack())
 
     def _cmd_sd_read_sectors(self, req: P.Frame) -> P.Frame:
         r = P.SdReadReq.unpack(req.payload)
