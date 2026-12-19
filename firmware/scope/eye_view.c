@@ -304,6 +304,8 @@ static void ev_draw_guides(const eye_result *r)
   int32 v, v2;
   int   g;
 
+  uint32 ly[3], i, j;
+
   for(g = UI_EYE_G_DOM; g <= UI_EYE_G_REC; g++)
   {
     uint32 y;
@@ -313,7 +315,22 @@ static void ev_draw_guides(const eye_result *r)
     //all dotted and dim; the threshold a little denser
     display_set_fg_color((g == UI_EYE_G_TH) ? EV_THRESHOLD : EV_GUIDE);
     display_draw_horz_dots(y, EV_X0, EV_X0 + EV_PW - 1, (g == UI_EYE_G_TH) ? 2 : 4);
-    ev_text(EV_X0 + EV_PW - 4 - ui_text_width(&font_2, t), (y > EV_Y0 + 14) ? y - 14 : y + 2, EV_GUIDE_TEXT, t);
+    ly[g] = (y > EV_Y0 + 14) ? y - 14 : y + 2;
+  }
+
+  //Labels closer than a text line (levels under about 140 mV apart) are pushed down, in screen order
+  for(i = 0, j = 0; i < 3; i++)
+  {
+    uint32 k = 3, n, y;
+
+    for(n = 0; n < 3; n++)
+      if((ly[n] != 0xFFFFFFFF) && ((k == 3) || (ly[n] < ly[k])))
+        k = n;
+    y = (i && (ly[k] < j + 14)) ? j + 14 : ly[k];
+    j = y;
+    ui_eye_guide((int)k, &ev.cfg, &v, &v2, t);
+    ev_text(EV_X0 + EV_PW - 4 - ui_text_width(&font_2, t), y, EV_GUIDE_TEXT, t);
+    ly[k] = 0xFFFFFFFF;
   }
 
   if(ui_eye_guide(UI_EYE_G_MASK, &ev.cfg, &v, &v2, t))
@@ -329,12 +346,27 @@ static void ev_draw_guides(const eye_result *r)
     }
   }
 
-  ui_eye_guide(UI_EYE_G_SP, &ev.cfg, &v, &v2, t);
   {
-    uint32 x = ev_x_pm(v), yb = UI_EYE_NUMBERS_Y - 6;
+    uint32 mt = 0, mb = 0, x, yb = UI_EYE_NUMBERS_Y - 6;
 
+    //The SP line stops at the mask (its hits stay readable): mask extent first, the guide's v / v2 low / high
+    if(ui_eye_guide(UI_EYE_G_MASK, &ev.cfg, &v, &v2, t))
+    {
+      mt = ev_y(v2);
+      mb = ev_y(v);
+    }
+    ui_eye_guide(UI_EYE_G_SP, &ev.cfg, &v, &v2, t);
+    x = ev_x_pm(v);
     display_set_fg_color(EV_GUIDE);
-    display_draw_vert_dots(x, EV_Y0, EV_Y0 + EV_PH - 1, 2);
+    if(mb > mt + 4)
+    {
+      if(mt > EV_Y0 + 2)
+        display_draw_vert_dots(x, EV_Y0, mt - 2, 2);
+      if(mb + 2 < EV_Y0 + EV_PH - 1)
+        display_draw_vert_dots(x, mb + 2, EV_Y0 + EV_PH - 1, 2);
+    }
+    else
+      display_draw_vert_dots(x, EV_Y0, EV_Y0 + EV_PH - 1, 2);
     ev_text(x + 4, UI_EYE_NUMBERS_Y - 22, EV_GUIDE_TEXT, t);
 
     if(r->sp_lo_pm != EYE_PM_NONE)
@@ -565,7 +597,8 @@ int eye_view_display(void)
   else
   {
     ev_draw_grid();
-    ev_draw_guides(&r);
+    if(!(ev.cfg.display & EYE_DISP_NOGUIDES))
+      ev_draw_guides(&r);
     eye_render(&ev, &displaybuffertmp[EV_Y0 * 800 + EV_X0], 800, ev_pal[ev.cfg.display & EYE_DISP_PAL]);
     ev_draw_legend(ev_pal[ev.cfg.display & EYE_DISP_PAL]);
   }

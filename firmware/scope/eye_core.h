@@ -69,7 +69,8 @@
 #define EYE_DISP_LINEAR    0x04       //intensity linear in the count up to map_max instead of logarithmic
 #define EYE_DISP_SHARP     0x08       //no vertical [1 2 1] / 4 spread of the counts when painting
 #define EYE_DISP_CLASSIC   0x10       //the renderer before canfd-render: one map cell per sample, eye_render_classic
-#define EYE_DISP_ALL       0x1F       //(switching CLASSIC clears the map, not the counters: the map's meaning changes)
+#define EYE_DISP_NOGUIDES  0x20       //Graded: no decision guides (Dom / Th / Rec, mask extent, SP); drawing only
+#define EYE_DISP_ALL       0x3F       //(switching CLASSIC clears the map, not the counters: the map's meaning changes)
 #define EYE_LIMIT_HI_OFF   32767
 #define EYE_LIMIT_LO_OFF   (-32768)
 

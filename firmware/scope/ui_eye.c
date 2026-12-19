@@ -111,6 +111,7 @@ const ui_eye_row ui_eye_rows[UI_EYE_ROWS] =
   { "Mask",         UI_EYE_K_TAP,  C1, 182 },
   { "Mask margin",  UI_EYE_K_STEP, C1, 236 },
   { "Display",      UI_EYE_K_TAP,  C1, 290 },      //canfd-render
+  { "Guides",       UI_EYE_K_TAP,  C0, 344 },      //canfd-render (the left column's free slot above the defaults)
 };
 
 const char *const ui_eye_title          = "CAN FD eye setup";
@@ -318,6 +319,11 @@ int ui_eye_value(int row, const eye_cfg *c, char *buf)
              ((c->display & EYE_DISP_PAL) == EYE_PAL_LUMA) ? "Graded teal" : "Graded heat");
       return UI_SET_T_ON;
 
+    case UI_EYE_R_GUIDES:
+      //Classic draws its own threshold / band lines whatever this says: grey there
+      put(p, (c->display & EYE_DISP_NOGUIDES) ? "Off" : "On");
+      return ((c->display & (EYE_DISP_NOGUIDES | EYE_DISP_CLASSIC)) ? UI_SET_T_OFF : UI_SET_T_ON);
+
     case UI_EYE_R_MARGIN:
       if(c->mask_margin_pct > 0)
         *p++ = '+';
@@ -471,6 +477,11 @@ int ui_eye_step(const eye_cfg *cur, int row, int dir, eye_cfg *req, uint32_t *ma
         req->display = (uint8)(cur->display + 1);
       else
         req->display = (uint8)((cur->display & ~EYE_DISP_PAL) | EYE_DISP_CLASSIC);
+      *mask = EYE_M_PERSIST;
+      break;
+
+    case UI_EYE_R_GUIDES:
+      req->display = (uint8)(cur->display ^ EYE_DISP_NOGUIDES);
       *mask = EYE_M_PERSIST;
       break;
 

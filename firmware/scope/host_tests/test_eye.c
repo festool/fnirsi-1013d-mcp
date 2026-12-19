@@ -206,7 +206,8 @@ static void test_cfg(void)
   eye_cfg_defaults(&c, 0); T_EQ(c.display, 0);
   c.display = EYE_PAL_LUMA | EYE_DISP_LINEAR | EYE_DISP_SHARP | EYE_DISP_CLASSIC; T_EQ(eye_cfg_check(&c), -1);
   c.display = 3;                                                       T_EQ(eye_cfg_check(&c), 62);
-  c.display = 0x20;                                                    T_EQ(eye_cfg_check(&c), 62);
+  c.display = EYE_DISP_NOGUIDES;                                       T_EQ(eye_cfg_check(&c), -1);
+  c.display = 0x40;                                                    T_EQ(eye_cfg_check(&c), 62);
   {
     uint8_t  b[EYE_CFG_LEN];
     eye_cfg  d;
