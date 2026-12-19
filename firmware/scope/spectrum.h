@@ -67,6 +67,27 @@ void   spectrum_set_hist_channel(int ch);
 void   spectrum_param_text(int p, char *t);
 void   spectrum_param_step(int p, int dir);
 
+//Protocol 1.33 (SET_VIEW / GET_VIEW, pc_hal_scope.c): the settings as values, set as the touch steps set them (a set
+//ends a running Auto, an FFT setting recomputes). spectrum_param_set: SPEC_P_CHANNEL .. SPEC_P_REF to an explicit value
+//(channel 0 CH1, 1 CH2, 2 both, by spectrum_param_step's rule for enabled channels; FFT log2 10..12; window FX_WIN_*;
+//average 0..4; scale 0..2; ref -100..60 dBV), 0 done, -1 refused. spectrum_span_to: the plot's zoom taps towards
+//ladder index span, then the rate for the final cell (one write, when the rate is free); 1 reached, 0 stopped at an end.
+//spectrum_centre_to: the plot's pan to centre (mHz), clamped to the current rate's axis; 1 exact, 0 clamped.
+#define SPEC_CFG_AUTO         0x01          //spectrum_cfg.state: the view's Auto runs
+#define SPEC_CFG_AVAILABLE    0x02          //  not roll, not a viewer
+#define SPEC_CFG_RATE_FREE    0x04          //  a zoom step may change the rate (running or Single)
+typedef struct
+{
+  uint8  view, channel, history, window, log2n, log2n_used, avg, scale, span, state;
+  int16  ref;
+  uint64 centre, start, stop;               //mHz
+} spectrum_cfg;
+
+void   spectrum_cfg_get(spectrum_cfg *c);
+int    spectrum_param_set(int p, int v);
+int    spectrum_span_to(int span);
+int    spectrum_centre_to(uint64 centre);
+
 //READ_SPECTRUM (protocol section 14 row 45): the displayed spectrum of channel ch. Fills the 32-byte header and up to
 //max_bins levels (i16 centi-dBV, from bin first on); returns the number of bins written, or -1 when there is none.
 #define SPECTRUM_READ_HDR     32

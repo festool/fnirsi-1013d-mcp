@@ -2226,6 +2226,97 @@ void spectrum_param_step(int p, int dir)
   }
 }
 
+//Protocol 1.33 (GET_VIEW / SET_VIEW, spectrum.h): the settings as values
+void spectrum_cfg_get(spectrum_cfg *c)
+{
+  c->view       = spec.view;
+  c->channel    = spec.channel;
+  c->history    = (uint8)spec_hist_ch();
+  c->window     = spec.window;
+  c->log2n      = spec.log2n;
+  c->log2n_used = (uint8)spec_log2n();
+  c->avg        = spec.avg;
+  c->scale      = spec.scale;
+  c->ref        = spec.ref;
+  c->span       = spec.cell.span;
+  c->centre     = spec.cell.centre;
+  c->start      = spl_start(&spec.cell);
+  c->stop       = spl_stop(&spec.cell);
+  c->state      = (uint8)(((spec.active && spec.autostage) ? SPEC_CFG_AUTO : 0) | (spectrum_available() ? SPEC_CFG_AVAILABLE : 0) |
+                          (acq_view_rate_free() ? SPEC_CFG_RATE_FREE : 0));
+}
+
+//An Analyse row set to a value: the side effects of spectrum_param_step's step to it
+int spectrum_param_set(int p, int v)
+{
+  switch(p)
+  {
+    case SPEC_P_CHANNEL:
+      if((v < 0) || (v > SPEC_CH_BOTH) ||
+         ((v == SPEC_CH_BOTH) ? !(spec_ch_on(0) && spec_ch_on(1)) : (!spec_ch_on(v) && (spec_ch_on(0) || spec_ch_on(1)))))
+        return -1;
+      break;
+    case SPEC_P_FFT:    if((v < 10) || (v > LOG2N_VIEW_MAX)) return -1; break;
+    case SPEC_P_WINDOW: if((v < 0) || (v >= FX_WIN_COUNT)) return -1; break;
+    case SPEC_P_AVG:    if((v < 0) || (v > 4)) return -1; break;
+    case SPEC_P_SCALE:  if((v < 0) || (v >= (int)sizeof(spec_scales))) return -1; break;
+    case SPEC_P_REF:    if((v < REF_MIN) || (v > REF_MAX)) return -1; break;
+    default:            return -1;
+  }
+
+  spec.autostage = 0;
+  auto_refused = 0;
+
+  switch(p)
+  {
+    case SPEC_P_CHANNEL: spec.channel = (uint8)v; spec.recompute = 1; break;
+    case SPEC_P_FFT:     spec.log2n = (uint8)v;   spec.recompute = 1; break;
+    case SPEC_P_WINDOW:  spec.window = (uint8)v;  spec.recompute = 1; break;
+    case SPEC_P_AVG:     spec.avg = (uint8)v;     spec.recompute = 1; break;
+    case SPEC_P_SCALE:   spec.scale = (uint8)v;   break;
+    default:             spec.ref = (int16)v;     break;
+  }
+
+  return 0;
+}
+
+//The plot's zoom taps (spec_zoom) towards span: the cell stepped on the ladder, then the rule's rate for the final cell
+//once (spec_cell_apply); each step's rate would be overwritten by the next
+int spectrum_span_to(int span)
+{
+  int32         n;
+  const uint32 *r = spec_rates(&n);
+  int           log2n = spec_log2n(), moved = 0;
+
+  spec.autostage = 0;
+  auto_refused = 0;
+
+  while(spec.cell.span != span)
+  {
+    if(!spl_zoom(&spec.cell, (span < spec.cell.span) ? 1 : -1, log2n, spec_cap(), r, n))
+      break;
+
+    moved = 1;
+  }
+
+  if(moved)
+    spec_cell_apply();
+
+  return spec.cell.span == span;
+}
+
+//The plot's drag (spec_pan_by): the centre moved, clamped to the current rate's axis, the rate kept
+int spectrum_centre_to(uint64 centre)
+{
+  spl_cell c0 = spec.cell;
+  uint64   t = (centre > SPL_FMAX_MHZ) ? SPL_FMAX_MHZ : centre;
+
+  spec.autostage = 0;
+  auto_refused = 0;
+  (void)spec_pan_by(&c0, (int64)t - (int64)c0.centre);
+  return spec.cell.centre == centre;
+}
+
 //AUTO SET on the right bar while the view shows (fw 0.2.51; the strip's Auto field before): a tap starts the view's
 //Auto, a tap while it runs cancels it. The label change follows from the next pass (spectrum_display_body).
 int spectrum_autoset(void)
