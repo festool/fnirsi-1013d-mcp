@@ -63,7 +63,7 @@ only (ignored in requests), A = an action (the field is the action's argument; r
 | 40 | u16 | pretrigger | RO | - | `fpgasettings.settriggerpoint` |
 | 42 | u16 | samplecount | RO | - | `scopesettings.samplecount` (what the presets divide) |
 | 44 | u8 | trigger_source | RO | - | 0 CH1, 1 CH2, 2 EXT |
-| 45 | u8 | trigger_mode | RO | - | 0 Auto, 1 Single, 2 Normal |
+| 45 | u8 | trigger_mode | RO | - | 0 auto, 1 normal, 2 single (the protocol's order, as GET_TRIGGER byte 3) |
 | 46 | 18 B | reserved | - | - | 0 / ignored |
 
 Defaults (`scope_reset_config_data`, scope_functions.c:6497-6568, before the saved words override them): grid 1,

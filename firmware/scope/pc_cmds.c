@@ -2029,7 +2029,7 @@ static uint32_t pc_display_body(uint8_t *p, uint32_t effects)
   pc_put_u16(p + 40, d.pretrigger);
   pc_put_u16(p + 42, d.samplecount);
   p[44] = d.trig_source;
-  p[45] = d.trig_mode;
+  p[45] = (d.trig_mode < 3) ? pc_mode_ui_to_proto[d.trig_mode] : 0;   //the protocol's order, as GET_TRIGGER
   return PC_DISPLAY_LEN;
 }
 

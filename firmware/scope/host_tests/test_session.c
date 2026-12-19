@@ -4235,6 +4235,11 @@ static void test_display(void)
   T_EQ(pc_get_u16(r.p + 40), 1500); T_EQ(pc_get_u16(r.p + 42), 3000); T_EQ(r.p[46], 0); T_EQ(r.p[63], 0);
   memcpy(b, r.p, PC_DISPLAY_LEN);
 
+  //Byte 45 in the protocol's order (as GET_TRIGGER byte 3): UI 1 single -> 2, UI 2 normal -> 1
+  mock.trg.ui_mode = 1; r = req(PC_CMD_GET_DISPLAY, 0, 0); T_EQ(r.p[45], 2);
+  mock.trg.ui_mode = 2; r = req(PC_CMD_GET_DISPLAY, 0, 0); T_EQ(r.p[45], 1);
+  mock.trg.ui_mode = 0; r = req(PC_CMD_GET_DISPLAY, 0, 0); T_EQ(r.p[45], 0);
+
   //Mask 0: a read through SET (a GET body sent back is a valid request)
   r = disp_set(0, b);
   T_EQ(r.h.status, 0); T_EQ(r.len, PC_DISPLAY_LEN); T_EQ(pc_get_u32(r.p + 4), 0); T_EQ(mock.display_sets, 1);
