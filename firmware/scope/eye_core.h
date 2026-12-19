@@ -29,6 +29,7 @@
 #define EYE_KMAX_N         10         //longest run (bits) compatible with the nominal rate
 #define EYE_KMAX_D         5          //longest run compatible with the data rate
 #define EYE_TOL_DIV        5          //compatible: |d - k T| <= T / 5
+#define EYE_LOOKAHEAD      4          //edges skipped at most to stay on the grid (a glitch that crosses the threshold)
 #define EYE_FIT_LIM_DIV    64         //recovered T within T / 64 of the configured one, else the fixed T
 #define EYE_MIN_T_SAMPLES  4          //runs with fewer samples per UI are not folded
 #define EYE_FEW_SPU        10         //warn below 10 samples per UI
@@ -118,7 +119,7 @@ typedef struct
   int32_t  t;                       //crossing time, Q16 samples
   uint8_t  pol;                     //1 rising (to the high state), 0 falling
   uint8_t  cls;                     //class of the interval to the next edge (EYE_C_*)
-  uint16_t pad;
+  uint16_t use;                     //1: on the run's bit grid (fit and fold), 0: skipped (a glitch's edges)
 } eye_edge;
 
 typedef struct

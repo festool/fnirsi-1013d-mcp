@@ -365,7 +365,7 @@ uint32_t eye_edges(const int16_t *v, uint32_t n, int16_t thr, uint16_t hyst, eye
       e[m].t   = cand;
       e[m].pol = (uint8_t)ns;
       e[m].cls = EYE_C_NEITHER;
-      e[m].pad = 0;
+      e[m].use = 0;
       m++;
     }
 
@@ -467,23 +467,35 @@ static int sync_ok(uint8_t sync, uint8_t pol)
   return (sync == EYE_SYNC_BOTH) || ((sync == EYE_SYNC_RISING) && pol) || ((sync == EYE_SYNC_FALLING) && !pol);
 }
 
-//Fit a constant-frequency clock to edges i0..i1 and fold the samples between the first and the last edge
+//Fit a constant-frequency clock to the grid edges (use = 1) of i0..i1 and fold every sample between the first and the
+//last edge (also those of skipped glitch edges: the mask test sees them)
 static void run_fold(cap_ctx *x, uint32_t i0, uint32_t i1, uint32_t t)
 {
   eye_state      *s = x->s;
   const eye_cfg  *c = x->c;
   const eye_edge *e = s->edges;
   int64_t  t0 = e[i0].t, k = 0, n = 0, sk = 0, skk = 0, st = 0, st12 = 0, skt12 = 0, tf = t, phi, xs, q, r;
-  uint32_t i, s0, s1, p, step, uis, hit_ui;
+  uint32_t i, s0, s1, p, step, uis, hit_ui, prev, cnt = 0;
   int      rate_bad = 0;
 
-  if((i1 < i0) || (i1 - i0 + 1 < EYE_MIN_RUN_EDGES) || (t < ((uint32_t)EYE_MIN_T_SAMPLES << 16)))
+  if(i1 < i0)
     return;
 
   for(i = i0; i <= i1; i++)
+    cnt += e[i].use;
+
+  if((cnt < EYE_MIN_RUN_EDGES) || (t < ((uint32_t)EYE_MIN_T_SAMPLES << 16)))
+    return;
+
+  prev = i0;
+  for(i = i0; i <= i1; i++)
   {
+    if(!e[i].use)
+      continue;
+
     if(i > i0)
-      k += ((int64_t)(e[i].t - e[i - 1].t) + t / 2) / t;
+      k += ((int64_t)(e[i].t - e[prev].t) + t / 2) / t;
+    prev = i;
 
     if(sync_ok(c->sync_edge, e[i].pol))
     {
@@ -535,11 +547,16 @@ static void run_fold(cap_ctx *x, uint32_t i0, uint32_t i1, uint32_t t)
   phi = eye_div_round(st - tf * sk, n);
 
   //TIE of the fitted edges, in ps
-  k = 0;
+  k    = 0;
+  prev = i0;
   for(i = i0; i <= i1; i++)
   {
+    if(!e[i].use)
+      continue;
+
     if(i > i0)
-      k += ((int64_t)(e[i].t - e[i - 1].t) + t / 2) / t;
+      k += ((int64_t)(e[i].t - e[prev].t) + t / 2) / t;
+    prev = i;
 
     if(sync_ok(c->sync_edge, e[i].pol))
     {
@@ -663,23 +680,49 @@ static void run_fold(cap_ctx *x, uint32_t i0, uint32_t i1, uint32_t t)
   s->cap_uis    += uis;
 }
 
-//Edges r0 .. r1 of one bit-rate region: runs of intervals compatible with t
+//Edges r0 .. r1 of one bit-rate region: runs of edges on a grid of t. An edge off the grid is skipped when one of the
+//next EYE_LOOKAHEAD edges is on it (a glitch crossing the threshold adds two such edges); else the run ends there.
 static void region(cap_ctx *x, int32_t r0, int32_t r1, uint32_t t, int32_t kmax, uint8_t phase)
 {
-  const eye_edge *e = x->s->edges;
-  int32_t j, start = r0;
+  eye_edge *e = x->s->edges;
+  int32_t   j, start = r0, last = r0;
 
   if((phase != x->shown) || (r1 - r0 + 1 < EYE_MIN_RUN_EDGES))
     return;
 
-  for(j = r0; j < r1; j++)
-    if(!eye_compatible(e[j + 1].t - e[j].t, (int32_t)t, kmax))
-    {
-      run_fold(x, (uint32_t)start, (uint32_t)j, t);
-      start = j + 1;
-    }
+  for(j = r0; j <= r1; j++)
+    e[j].use = 0;
 
-  run_fold(x, (uint32_t)start, (uint32_t)r1, t);
+  e[r0].use = 1;
+  j = r0 + 1;
+
+  while(j <= r1)
+  {
+    int32_t look, found = -1;
+
+    for(look = 0; (look < EYE_LOOKAHEAD) && (j + look <= r1); look++)
+      if(eye_compatible(e[j + look].t - e[last].t, (int32_t)t, kmax))
+      {
+        found = j + look;
+        break;
+      }
+
+    if(found < 0)
+    {
+      run_fold(x, (uint32_t)start, (uint32_t)last, t);
+      start = last = j;
+      e[j].use = 1;
+      j++;
+    }
+    else
+    {
+      e[found].use = 1;
+      last = found;
+      j = found + 1;
+    }
+  }
+
+  run_fold(x, (uint32_t)start, (uint32_t)last, t);
 }
 
 static void segment(cap_ctx *x, int32_t j0, int32_t j1, int started, int ended)
@@ -687,17 +730,22 @@ static void segment(cap_ctx *x, int32_t j0, int32_t j1, int started, int ended)
   const eye_edge *e = x->s->edges;
   int32_t j, a = -1, b = -1, any_n = 0;
 
+  //The data region: from the first data-only interval followed by a data-compatible one to the last data-only
+  //interval preceded by one (a lone data-only interval is a glitch's in the nominal phase)
   for(j = j0; j < j1; j++)
   {
-    if(e[j].cls == EYE_C_D_ONLY)
-    {
-      if(a < 0)
-        a = j;
+    if((e[j].cls == EYE_C_D_ONLY) && (j + 1 < j1) && (e[j + 1].cls & EYE_C_D_ONLY) && (a < 0))
+      a = j;
+
+    if((e[j].cls == EYE_C_D_ONLY) && (j > j0) && (e[j - 1].cls & EYE_C_D_ONLY))
       b = j;
-    }
-    else if(e[j].cls == EYE_C_N_ONLY)
+
+    if(e[j].cls == EYE_C_N_ONLY)
       any_n = 1;
   }
+
+  if(b < a)
+    a = -1;
 
   if(a >= 0)
   {

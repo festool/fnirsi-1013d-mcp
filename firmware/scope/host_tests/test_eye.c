@@ -394,7 +394,43 @@ static void test_glitch_and_verdicts(void)
   T_EQ(r.verdict, EYE_V_FAIL);
   T_EQ(r.state, EYE_ST_RUNNING);
 
+  //A glitch that crosses the threshold (two extra edges) is still folded and tested: the grid skips its edges
+  {
+    eye_result r2;
+    int        k, at;
+
+    start(&c);
+    make_frames(200.0, 50.0, 21);
+    render(&bl, 0, 16000, 6.0, 20.0, 5);
+    for(i = 3200; i < 16000; i++)
+      if(ch1[i] < 140 && ch1[i + 100] < 140 && ch1[i + 199] < 140)
+        break;
+    at = i + 140;
+    for(k = at; k < at + 12; k++)
+      ch1[k] = (uint8_t)(128 + 900 / 20);
+    eye_add_capture(&st, ch1, ch2, 16000, 5000, lut, lut);
+    eye_result_get(&st, &r2);
+    T_TRUE(r2.mask_hits >= 6);
+    T_EQ(r2.verdict, EYE_V_FAIL);
+    T_TRUE(r2.uis_tested >= 30);
+    printf("  threshold-crossing glitch: hits %u, UIs %u / %u failed\n", r2.mask_hits, r2.uis_tested, r2.uis_failed);
+  }
+
   //A hit limit above the hits: PASS
+  start(&c);
+  make_frames(200.0, 50.0, 21);
+  render(&bl, 0, 16000, 6.0, 20.0, 5);
+  for(i = 0; i < 16000; i++)
+    if(ch1[i] > 200 && i > 3200)
+      break;
+  {
+    int k, at = i + 150;
+
+    for(k = at; k < at + 10; k++)
+      ch1[k] = (uint8_t)(128 + 700 / 20);
+  }
+  eye_add_capture(&st, ch1, ch2, 16000, 5000, lut, lut);
+  eye_result_get(&st, &r);
   c.fail_limit = (uint16_t)(r.mask_hits);
   start(&c);
   eye_add_capture(&st, ch1, ch2, 16000, 5000, lut, lut);
