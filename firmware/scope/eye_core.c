@@ -1356,31 +1356,16 @@ static const uint8_t eye_lg_frac[64] =
 
 uint32_t eye_log2_q8(uint32_t v)
 {
-  uint32_t e = 0;
+  uint32_t e;
 
   if(!v)
     return 0;
   if(v > 65536)
     v = 65536;
 
-  while((v >> e) > 1)
-    e++;
+  e = 31u - (uint32_t)__builtin_clz(v);                      //ARM926: one CLZ
 
   return (e << 8) + eye_lg_frac[(((v << 15) >> e) >> 9) & 63];
-}
-
-//The count painted at a cell: the vertical [1 2 1] / 4 spread, or the cell itself with EYE_DISP_SHARP
-static uint32_t eye_cell(const eye_state *s, uint32_t row, uint32_t x, uint8_t display)
-{
-  const uint16_t *m = &s->map[row * EYE_W + x];
-  uint32_t        u, d;
-
-  if(display & EYE_DISP_SHARP)
-    return *m;
-
-  u = row ? m[-EYE_W] : 0;
-  d = (row + 1 < EYE_H) ? m[EYE_W] : 0;
-  return (u + 2u * m[0] + d + 2) >> 2;
 }
 
 uint32_t eye_norm(const eye_state *s, uint8_t display)
@@ -1444,8 +1429,12 @@ void eye_render(const eye_state *s, uint16_t *dst, uint32_t stride, const uint16
   const eye_cfg *c = &s->cfg;
   uint8_t        disp = c->display;
   uint32_t       k = eye_level_k(eye_norm(s, disp)), row, x;
-  int32_t        hit_top = EYE_H, hit_bot = -1, span = c->v_max_mv - c->v_min_mv;
+  int32_t        hit_top = EYE_H, hit_bot = -1, span = c->v_max_mv - c->v_min_mv, dxq[EYE_UI_COLS];
   mask_geo       g;
+  uint8_t        lv[1024];                                   //the steps of counts 1 .. 1023, once per frame
+
+  for(x = 1; x < 1024; x++)
+    lv[x] = (uint8_t)eye_level_k_apply(x, k, disp);
 
   //Rows the mask covers; the cells are tested at their centres: lit cells take EYE_HIT_565 while the mask has hits,
   //empty ones the dim fill
@@ -1454,30 +1443,42 @@ void eye_render(const eye_state *s, uint16_t *dst, uint32_t stride, const uint16
   {
     hit_top = (int32_t)eye_floor_div(((int64_t)(c->v_max_mv - (g.vc + g.h))) * EYE_H, span);
     hit_bot = (int32_t)eye_floor_div(((int64_t)(c->v_max_mv - (g.vc - g.h))) * EYE_H, span);
+
+    //Phase of each column's centre in the centre copy, Q16 of the UI, from the sample point (one division per column)
+    for(x = 0; x < EYE_UI_COLS; x++)
+      dxq[x] = (int32_t)eye_floor_div(((int64_t)(2 * (int32_t)x + 1)) * 65536, 2 * EYE_UI_COLS) - g.sp;
   }
 
   for(row = 0; row < EYE_H; row++)
   {
-    uint16_t *d0 = dst + 2 * row * stride, *d1 = d0 + stride;
-    int       mrow = ((int32_t)row >= hit_top) && ((int32_t)row <= hit_bot);
-    int32_t   dy = 0;
+    static const uint16_t zero[EYE_W];
+    const uint16_t *m = &s->map[row * EYE_W], *up = row ? m - EYE_W : zero, *dn = (row + 1 < EYE_H) ? m + EYE_W : zero;
+    uint16_t       *d0 = dst + 2 * row * stride, *d1 = d0 + stride;
+    int             mrow = ((int32_t)row >= hit_top) && ((int32_t)row <= hit_bot), sharp = disp & EYE_DISP_SHARP;
+    int32_t         dy = 0;
 
     if(mrow)
       dy = c->v_max_mv - (int32_t)(((2 * row + 1) * (uint32_t)span) / (2 * EYE_H)) - g.vc;
 
+    if(sharp)
+      up = dn = zero;
+
     for(x = 0; x < EYE_W; x++)
     {
-      uint32_t cnt = eye_cell(s, row, x, disp);
+      uint32_t cnt = m[x], u = up[x], d = dn[x];
       uint16_t col;
       int      in = 0;
 
+      if(!(cnt | u | d) && !mrow)
+        continue;
+
+      //The vertical spread (eye_cell), or the cell itself with EYE_DISP_SHARP
+      if(!sharp)
+        cnt = (u + 2 * cnt + d + 2) >> 2;
+
       //The centre copy of the mask (the outline drawn): phase of the cell centre in Q16 of the UI
       if(mrow && (x >= EYE_HALF_COLS) && (x < EYE_HALF_COLS + EYE_UI_COLS))
-      {
-        int32_t ph = (int32_t)eye_floor_div(((int64_t)(2 * (int32_t)x - 2 * EYE_HALF_COLS + 1)) * 65536, 2 * EYE_UI_COLS);
-
-        in = eye_mask_inside(ph - g.sp, dy, g.w, g.c, g.h);
-      }
+        in = eye_mask_inside(dxq[x - EYE_HALF_COLS], dy, g.w, g.c, g.h);
 
       if(!cnt)
       {
@@ -1486,7 +1487,7 @@ void eye_render(const eye_state *s, uint16_t *dst, uint32_t stride, const uint16
         col = EYE_FILL_565;
       }
       else
-        col = (in && s->mask_hits) ? EYE_HIT_565 : pal[eye_level_k_apply(cnt, k, disp)];
+        col = (in && s->mask_hits) ? EYE_HIT_565 : pal[(cnt < 1024) ? lv[cnt] : eye_level_k_apply(cnt, k, disp)];
 
       d0[2 * x] = col;
       d0[2 * x + 1] = col;
