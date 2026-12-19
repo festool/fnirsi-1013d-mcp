@@ -88,6 +88,7 @@ claude mcp add --scope user fnirsi1013d -- fnirsi1013d-mcp --port auto
 | CAN FD 아이: 숫자 결과 | `scope_canfd_eye_result` | 0 | bit 30 | P4 |
 | CAN FD 아이: PNG 그림 | `scope_canfd_eye_image` | 0 | bit 30 | P4 |
 | 스코프 재시작(재부팅) | `scope_reboot` | 3 | 1.36, bit 31 `REBOOT` | `reboot-cmd` |
+| 화면을 스코프 SD 카드에 그림으로 저장 | `scope_save_picture` | 1 | 1.37 (cap 비트 없음) | `canfd-render` |
 
 참고: 버전 1.35는 쓰지 않는다. CAN FD 아이는 자기 버전 번호가 없고 caps bit 30으로만 구분한다.
 
@@ -538,7 +539,23 @@ Display -> Normal 또는 X-Y를 고르면 아이에서 나온다. 메뉴의 모�
 바로 다음 `scope_canfd_eye_config`(읽기)에 보인다. 나중에 바꾼 쪽이 이긴다.
 MCP 명령이 오면 열려 있던 설정 화면은 Back을 누른 것처럼 닫힌다(다른 메뉴와 같은 규칙).
 
-### 3.11 스코프 재부팅 (`scope_reboot`)
+### 3.11 화면 그림 저장 (`scope_save_picture`)
+
+스코프의 MENU > Save picture 버튼을 원격으로 누르는 것과 같다. 지금 화면이 스코프 SD 카드의 `pictures/N.bmp`로
+저장되고(800 x 480, 768,070바이트), 스코프의 그림 보기 목록에도 들어간다. 응답에 파일 이름이 나온다.
+
+```
+scope_save_picture {}
+→ {"file": "pictures/7.bmp", "bytes": 768070, ...}
+```
+
+- 그림은 스코프 카드에 남는다. PC에서 바로 보려면 `scope_screenshot`(PNG)을 쓴다.
+- 메뉴가 열려 있으면 먼저 닫히고, 그 아래 화면이 저장된다. 저장 뒤 "File saved successfully"가 0.7초 보인다(그림에는 안 들어간다).
+- 실패하면 스코프 메시지가 그대로 온다: SD 카드 없음, 카드 가득 참, 목록 가득 참(1000장), 그림·파형 보기 화면이 열려 있음.
+- 버튼과 같은 파일 시스템(FatFs) 경로만 쓴다. 부트 영역·설정 섹터(카드 앞 8 MiB)는 건드리지 않는다.
+- 펌웨어 프로토콜 1.37 이상이 필요하다.
+
+### 3.12 스코프 재부팅 (`scope_reboot`)
 
 **재부팅(REBOOT)**: 스코프가 스스로 다시 시작한다. 워치독(watchdog, 멈춤 감시 타이머)으로 칩을 리셋한다.
 그러면 SD 카드의 부팅 순서가 처음부터 다시 돌고, 카드 750번 섹터의 펌웨어가 실행된다.

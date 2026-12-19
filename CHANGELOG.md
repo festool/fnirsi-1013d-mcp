@@ -40,6 +40,11 @@ share one version from the first tag on. A release tag `vX.Y.Z` requires both to
   touch change goes through `pc_eye_cfg_apply`, the function EYE_SET_CFG runs, so the host reads it at once and a value
   the host would refuse is refused on the screen too. Host tests only; touch coordinates, fonts and readability not
   benched.
+- Protocol 1.37 (branch canfd-render): SAVE_PICTURE 0x0505 (cap SD_SECTORS; no cap bit, all 32 are used) runs MENU >
+  Save picture from the host: `pictures/N.bmp` through FatFs on the card's FAT partition (no sector command), the
+  messages shown for 0.7 s without a touch wait, the scope's message as the E_IO detail, E_STATE with the viewer open.
+  A BMP that comes out short (full card) now fails with "Failed to write to file" instead of "saved", for the button
+  too. Host tests only.
 - CAN FD eye colour-graded view (branch canfd-render, no protocol minor: CFG byte 62, was reserved): the new default
   "Graded" view shows the measured samples only (the same map as Classic), each painted with a soft 3 x 3 glow
   (display only, nothing between samples; setup row Trace: Glow, Dots without glow, or Lines drawn between samples;
@@ -67,6 +72,8 @@ share one version from the first tag on. A release tag `vX.Y.Z` requires both to
   `scope_canfd_eye_result` and `scope_canfd_eye_image` (tier 0; PNG of the density map with mask, threshold and
   sample-point marks). `canfd_eye.py` is a bit-exact Python mirror of the firmware engine; the simulator folds
   synthetic CAN FD traffic through it.
+- `scope_save_picture` (tier 1, protocol 1.37): the scope saves its screen to its SD card as `pictures/N.bmp` and
+  answers the name; simulator and vectors.
 - CAN FD eye render modes (branch canfd-render): `scope_canfd_eye_config` `render` (graded / classic), `palette` (heat /
   green / teal), `intensity` (log / linear), `interp` (glow / dots / lines), `guides` (on / off); `scope_canfd_eye_image` paints in the configured mode, pixel for pixel as
   the scope's `eye_render` (C = Python test); the usable sample-point window is a thin bracket instead of a thick green

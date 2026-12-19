@@ -37,7 +37,7 @@ Package layout in `mcp/`: `fnirsi/protocol.py` (frame codec, CRCs, structs), `fn
 | Tier | Name | What it changes | Examples | Default |
 |---|---|---|---|---|
 | 0 | READ_ONLY | nothing | `scope_info`, `scope_profile`, `scope_status`, `get_config`, `fetch_waveform` (LOCAL), `read_calibration`, `screenshot`, `report`, `export_csv`, `decode` and `measure` on existing data, `log_status` | allowed |
-| 1 | ACQUIRE | FPGA acquisition registers only (sample rate, trigger, memory geometry, arming); no effect outside the scope; takes the UI away from the person at the scope | `remote_session`, `set_timebase`, `set_trigger`, `capture`, `acquisition_control`, `averaged_capture`, `capture_segments`, `capture_and_fft`, `decay_fit`, `measure` / `decode` with `capture=true`, `wait_for_event`, `mask_test`, `dvm`, `log`, `log_stop`, `measures`, `view`, `spectrum_settings` (screen settings, protocol 1.33), `display`, `cursors`, `ref_math`, `cards` (protocol 1.34); reads audited as tier 0 | allowed |
+| 1 | ACQUIRE | FPGA acquisition registers only (sample rate, trigger, memory geometry, arming); no effect outside the scope; takes the UI away from the person at the scope | `remote_session`, `set_timebase`, `set_trigger`, `capture`, `acquisition_control`, `averaged_capture`, `capture_segments`, `capture_and_fft`, `decay_fit`, `measure` / `decode` with `capture=true`, `save_report`, `save_picture` (a file on the scope's card), `wait_for_event`, `mask_test`, `dvm`, `log`, `log_stop`, `measures`, `view`, `spectrum_settings` (screen settings, protocol 1.33), `display`, `cursors`, `ref_math`, `cards` (protocol 1.34); reads audited as tier 0 | allowed |
 | 2 | FRONT_END | relays (range, AC/DC) and the offset PWM; audible clicks, relay wear, a small transient at the input when AC coupling switches | `set_channel` | allowed, rate-limited to 5 relay changes per second by the server |
 | 3 | OUTPUT | drives the calibration pin (3.3 V logic square wave). If that pin is wired into the detector (e.g. as a TX gate drive), this switches real coil current | `generator`, `sweep`, `bode_sweep`, `self_test_loopback`; `reboot` (restarts the scope into its card's image: the USB link drops, a running measurement ends) | needs a confirmation token; off at server start |
 | 4 | RAW | arbitrary FPGA bus writes, rebooting into FEL | `raw_fpga`, `enter_fel` | disabled unless `FNIRSI_MCP_ENABLE_RAW=1`; needs a confirmation token |
@@ -145,6 +145,13 @@ sampling reset with its caller) before reading, omitted leaves it; it is off aft
 `reports/report-PPPPP-NN.txt` on its card's FAT partition (identity, life, USB, battery, counters, event log, both
 channels' calibration in words) and the tool returns the name and size; the file stays on the card. FatFs errors
 (no card, not ready, denied, 100 reports this power-on) come back in words.
+
+**`save_picture`** (`scope_save_picture`, tier 1, 1.37, cap SD_SECTORS). SAVE_PICTURE: the scope saves its screen as
+`pictures/N.bmp` on its card's FAT partition with MENU > Save picture's own code (FatFs; no sector write) and the tool
+returns the name; the file stays on the card (use `scope_screenshot` for a PNG on the host). A menu open on the scope
+closes first. The scope's messages come back in words: no SD card, card full, thumbnail list full (1000 pictures),
+viewer open; a reset picture list is a caveat. Tier 1 like `save_report`: one new file in the FAT area, nothing
+outside the scope.
 
 **`sd_info`** (`scope_sd_info`, tier 0, cap SD_SECTORS): card size, partition, write window, eGON headers at 16, 80
 and 750 (checksums with `verify`); from 1.16 `identify` (default true) adds `card_image`: the state of the
