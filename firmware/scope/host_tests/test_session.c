@@ -6161,6 +6161,86 @@ static void test_eye_cmds(void)
 }
 
 
+//canfd-render auto setup: a start from off applies the acquisition preset (filter off, 16382 samples, pretrigger 1500,
+//Auto trigger on the probe's channel and dominant edge, 500 ns/div at 200 MS/s, RUN) and CFG byte 63 shows PRESET |
+//MEASURING; a resume does not; flags bit 1 (Auto setup off) leaves the settings and byte 63 = 0
+static void test_eye_auto_preset(void)
+{
+  extern uint8_t mock_display_mode;
+  uint8_t  b[EYE_CFG_LEN], q[4];
+  resp_t   r;
+
+  setup(PC_FW_FPGA_VERSION);
+  mock_display_mode = 0;
+  memset(q, 0, sizeof(q));
+  q[0] = EYE_A_EXIT;
+  r = req(PC_CMD_EYE_CTRL, q, 4);
+  T_EQ(r.p[0], EYE_ST_OFF);
+
+  mock.trg.total = 3000; mock.trg.pretrigger = 100; mock.trg.ui_mode = 2; mock.trg.source = 1; mock.trg.edge = 1;
+  mock.trg.level = 140;
+  mock.tb.timeperdiv = 10;
+  mock.decim_setting = 1;
+  mock.ui_run = 0;
+  q[0] = EYE_A_START;
+  r = req(PC_CMD_EYE_CTRL, q, 4);
+  T_EQ(r.h.status, 0); T_EQ(r.p[0], EYE_ST_RUNNING);
+  T_EQ(mock.decim_setting, 0);
+  T_EQ(mock.trg.total, EYE_PRESET_TOTAL); T_EQ(mock.trg.pretrigger, EYE_PRESET_PRE);
+  T_EQ(mock.trg.ui_mode, 0); T_EQ(mock.trg.source, 0); T_EQ(mock.trg.edge, 0);
+  T_EQ(mock.trg.level, 140);                                         //the level waits for the measured bus levels
+  T_EQ(mock.tb.timeperdiv, EYE_PRESET_TIMEBASE); T_EQ(mock.fpga_divider, 0);
+  T_EQ(mock.ui_run, 1);
+  r = req(PC_CMD_EYE_GET_CFG, 0, 0);
+  T_EQ(r.p[63], EYE_AUTO_PRESET); T_EQ(r.p[53], 0);
+  memcpy(b, r.p, EYE_CFG_LEN);
+
+  //A resume keeps what the user set meanwhile
+  q[0] = EYE_A_PAUSE;
+  req(PC_CMD_EYE_CTRL, q, 4);
+  mock.trg.total = 3000; mock.tb.timeperdiv = 10;
+  q[0] = EYE_A_START;
+  r = req(PC_CMD_EYE_CTRL, q, 4);
+  T_EQ(r.p[0], EYE_ST_RUNNING); T_EQ(mock.trg.total, 3000); T_EQ(mock.tb.timeperdiv, 10);
+
+  //Auto setup off (flags bit 1 under PERSIST, no clearing): a start changes nothing, byte 63 = 0
+  q[0] = EYE_A_EXIT;
+  req(PC_CMD_EYE_CTRL, q, 4);
+  pc_put_u32(b, EYE_M_PERSIST); pc_put_u32(b + 4, 0); b[53] = EYE_FLAG_AUTO_OFF; b[63] = 0x7F;
+  r = req(PC_CMD_EYE_SET_CFG, b, EYE_CFG_LEN);
+  T_EQ(r.h.status, 0); T_EQ(pc_get_u32(r.p + 4), 0); T_EQ(r.p[53], EYE_FLAG_AUTO_OFF);
+  T_EQ(r.p[63], EYE_AUTO_PRESET);                //a request's byte 63 is ignored
+  b[53] = 4;
+  r = req(PC_CMD_EYE_SET_CFG, b, EYE_CFG_LEN);
+  T_EQ(r.h.status, PC_E_BAD_ARG); T_EQ(pc_get_u16(r.p), 53);
+  mock.ui_run = 0;
+  q[0] = EYE_A_START;
+  r = req(PC_CMD_EYE_CTRL, q, 4);
+  T_EQ(r.p[0], EYE_ST_RUNNING);
+  T_EQ(mock.trg.total, 3000); T_EQ(mock.tb.timeperdiv, 10); T_EQ(mock.ui_run, 0);
+  r = req(PC_CMD_EYE_GET_CFG, 0, 0);
+  T_EQ(r.p[63], 0); T_EQ(r.p[53], EYE_FLAG_AUTO_OFF);
+
+  //Probe CH2 (CANL): the trigger on CH2, falling (CANL falls into dominant); DEFAULTS turns auto setup back on
+  q[0] = EYE_A_EXIT;
+  req(PC_CMD_EYE_CTRL, q, 4);
+  pc_put_u32(b, EYE_M_DEFAULTS | EYE_M_PROBE); b[17] = EYE_PROBE_CH2;
+  r = req(PC_CMD_EYE_SET_CFG, b, EYE_CFG_LEN);
+  T_EQ(r.h.status, 0); T_EQ(r.p[53], 0); T_EQ(r.p[17], EYE_PROBE_CH2);
+  q[0] = EYE_A_START;
+  r = req(PC_CMD_EYE_CTRL, q, 4);
+  T_EQ(mock.trg.source, 1); T_EQ(mock.trg.edge, 1); T_EQ(mock.trg.total, EYE_PRESET_TOTAL);
+  r = req(PC_CMD_EYE_GET_CFG, 0, 0);
+  T_EQ(r.p[63], EYE_AUTO_PRESET);
+
+  //Back to the differential defaults for the tests that follow
+  q[0] = EYE_A_EXIT;
+  req(PC_CMD_EYE_CTRL, q, 4);
+  pc_put_u32(b, EYE_M_DEFAULTS | EYE_M_PROBE); b[17] = EYE_PROBE_DIFF;
+  r = req(PC_CMD_EYE_SET_CFG, b, EYE_CFG_LEN);
+  T_EQ(r.h.status, 0);
+}
+
 //canfd-ui: the touch controls and the host meet in one configuration and one state. A touch step is ui_eye_step's
 //request through pc_eye_cfg_apply (what EYE_SET_CFG runs): GET_CFG shows it at once; the host's change is what the next
 //touch step starts from (no copy on the touch side); a refused touch step writes nothing. Touch start / pause / exit
@@ -6289,6 +6369,7 @@ int main(int argc, char **argv)
     printf("test_session: no vector file given, 1.34 / 1.36 host vectors not checked\n");
 
   test_eye_cmds();
+  test_eye_auto_preset();
   test_eye_touch_path();
   test_trigger();
   test_trigger2();

@@ -40,7 +40,7 @@ uint32_t pc_auto_deadline_ms(uint32_t samples, uint32_t divider);
 #else
 #define PC_FW_VERSION_MMU ""
 #endif
-#define PC_FW_VERSION     "0.4.4" PC_FW_VERSION_MAP PC_FW_VERSION_MMU
+#define PC_FW_VERSION     "0.4.5" PC_FW_VERSION_MAP PC_FW_VERSION_MMU
 #endif
 
 //The build identity record (build_id.c, pc_ident.h; host tests: mock_hal.c)
@@ -501,6 +501,14 @@ void     pc_channel_eye_lut(int ch, int16_t *lut);           //canfd-p4: code ->
 //canfd-ui: an eye configuration change (EYE_SET_CFG's fields and mask) checked by eye_cfg_merge and written; -1 done
 //(*effects EYE_E_*), else the E_BAD_ARG detail (nothing written). The host's EYE_SET_CFG and the touch setup page call it.
 int      pc_eye_cfg_apply(uint32_t mask, uint32_t req_effects, const eye_cfg *req, uint32_t *effects);
+//canfd-render: EYE_CTRL's action (EYE_A_*) for the host and the touch controls alike. A start from off with Auto setup
+//on (CFG flags bit 1 clear) applies the acquisition preset (pc_eye_auto_preset) after pc_hal_eye_ctrl and sets the
+//status (CFG byte 63) to PRESET | MEASURING; with it off the status is 0. Any other action is pc_hal_eye_ctrl's.
+void     pc_eye_ctrl(pc_session *s, uint8_t action);
+//The preset (eye_core.h EYE_PRESET_*): filter off, record EYE_PRESET_TOTAL with EYE_PRESET_PRE before the trigger,
+//trigger on the probe's channel (CH2 for probe CH2, else CH1) at its dominant edge (CANL falls, CANH and CH1 - CH2
+//rise) in Auto mode, 200 MS/s at time/div EYE_PRESET_TIMEBASE, RUN. A pending host single is abandoned (as RUN).
+void     pc_eye_auto_preset(pc_session *s);
 void     pc_variant_init(uint16_t version, pc_variant *v);    //the word read, the fixed caps, the mismatch flag
 void     pc_variant_core_order(pc_variant *v);               //clears INTERLEAVE_UNVERIFIED when 0x33 confirmed the order at boot
 int      pc_decim_has(void);                                 //PC_DECIM_HAS_FIR | PC_DECIM_HAS_CAPSTAGES: what pc_decim_config gets

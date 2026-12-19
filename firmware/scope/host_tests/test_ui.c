@@ -2972,8 +2972,20 @@ static void test_eye_page(void)
 
     T_TRUE(r->y >= UI_SET_HDR_H + 18);
     T_TRUE(r->x + UI_SET_ROW_W <= 800);
-    T_TRUE(r->y + UI_SET_ROW_H < UI_EYE_NOTE_Y);
-    T_TRUE((r->x != UI_SET_COL1_X) || (r->y + UI_SET_ROW_H < UI_EYE_INFO_Y));
+    if(i == UI_EYE_R_AUTO)
+    {
+      //canfd-render: Auto setup sits under the note line (one 16 px line) in the right column, inside the page, level
+      //with the Defaults button in the left one (no overlap: different columns)
+      T_TRUE(r->x == UI_SET_COL1_X);
+      T_TRUE(r->y >= UI_EYE_NOTE_Y + 16);
+      T_TRUE(r->y + UI_SET_ROW_H <= 480);
+      T_TRUE(UI_EYE_DEF_X + UI_EYE_DEF_W <= r->x);
+    }
+    else
+    {
+      T_TRUE(r->y + UI_SET_ROW_H < UI_EYE_NOTE_Y);
+      T_TRUE((r->x != UI_SET_COL1_X) || (r->y + UI_SET_ROW_H < UI_EYE_INFO_Y));
+    }
     T_TRUE((r->x == UI_SET_COL0_X) || (r->x == UI_SET_COL1_X));
 
     for(j = 0; j < UI_EYE_ROWS; j++)
@@ -3229,6 +3241,43 @@ static void test_eye_steps(void)
     T_EQ(eye_do(&c, UI_EYE_R_TRACE, 1, 0), -1);  T_EQ(c.display, 0);
     c.display = EYE_DISP_CLASSIC;
     T_EQ(ui_eye_value(UI_EYE_R_TRACE, &c, t), UI_SET_T_OFF); }
+
+  //canfd-render Auto setup: On (at start) / Off, flags bit 1 under PERSIST: nothing cleared, bit 0 (stop on fail) kept
+  eye_cfg_defaults(&c, EYE_PROBE_DIFF);
+  c.flags = EYE_FLAG_STOP_ON_FAIL;
+  { char t[24];
+    uint32_t eff;
+    eye_cfg  req, n;
+
+    T_EQ(ui_eye_value(UI_EYE_R_AUTO, &c, t), UI_SET_T_ON);  T_STR(t, "On (at start)");
+    T_EQ(eye_do(&c, UI_EYE_R_AUTO, 1, &m), -1); T_EQ(c.flags, EYE_FLAG_STOP_ON_FAIL | EYE_FLAG_AUTO_OFF); T_EQ(m, EYE_M_PERSIST);
+    T_EQ(ui_eye_value(UI_EYE_R_AUTO, &c, t), UI_SET_T_OFF); T_STR(t, "Off");
+    T_TRUE(ui_eye_step(&c, UI_EYE_R_AUTO, 1, &req, &m));
+    T_EQ(eye_cfg_merge(&c, m, 0, &req, &n, &eff), -1); T_EQ(eff, 0); T_EQ(n.flags, EYE_FLAG_STOP_ON_FAIL);
+    T_EQ(eye_do(&c, UI_EYE_R_AUTO, 1, 0), -1); T_EQ(c.flags, EYE_FLAG_STOP_ON_FAIL); }
+
+  //The eye screen's auto setup line (CFG byte 63)
+  { char t[96];
+
+    eye_cfg_defaults(&c, EYE_PROBE_DIFF);
+    T_EQ(ui_eye_auto_text(&c, t), UI_EYE_AT_NONE); T_STR(t, "");
+    c.auto_status = EYE_AUTO_PRESET | EYE_AUTO_MEASURING;
+    T_EQ(ui_eye_auto_text(&c, t), UI_EYE_AT_INFO);
+    T_STR(t, "Auto setup: 200 MS/s, 16k record, Auto trigger; measuring bus levels...");
+    c.auto_status |= EYE_AUTO_NO_SIGNAL;
+    T_EQ(ui_eye_auto_text(&c, t), UI_EYE_AT_WARN); T_STR(t, "Auto setup: no signal yet: two bus levels not found");
+    c.auto_status = EYE_AUTO_PRESET | EYE_AUTO_NO_SIGNAL;
+    T_EQ(ui_eye_auto_text(&c, t), UI_EYE_AT_WARN); T_STR(t, "Auto setup: no signal found; levels left as set");
+    c.auto_status = EYE_AUTO_PRESET | EYE_AUTO_LEVELS | EYE_AUTO_TRIGGER;
+    c.threshold_mv = 1046; c.hysteresis_mv = 209;
+    T_EQ(ui_eye_auto_text(&c, t), UI_EYE_AT_INFO); T_STR(t, "Auto setup: Th 1.05 V, hyst 0.21 V, trigger set");
+    c.auto_status |= EYE_AUTO_MASK_WARN;
+    T_EQ(ui_eye_auto_text(&c, t), UI_EYE_AT_WARN);
+    T_STR(t, "Auto setup: Th 1.05 V, hyst 0.21 V, trigger set; mask does not fit the levels");
+    c.auto_status = EYE_AUTO_PRESET | EYE_AUTO_CANCELLED;
+    T_EQ(ui_eye_auto_text(&c, t), UI_EYE_AT_INFO); T_STR(t, "Auto setup: levels set by hand");
+    c.auto_status = EYE_AUTO_PRESET;
+    T_EQ(ui_eye_auto_text(&c, t), UI_EYE_AT_INFO); T_STR(t, "Auto setup: 200 MS/s, 16k record, Auto trigger"); }
 
   //Nominal: 125k / 250k / 500k / 1M, plain stops at the ends; a host value off the ladder steps to its neighbour
   eye_cfg_defaults(&c, EYE_PROBE_DIFF);

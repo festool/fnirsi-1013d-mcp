@@ -113,6 +113,7 @@ const ui_eye_row ui_eye_rows[UI_EYE_ROWS] =
   { "Display",      UI_EYE_K_TAP,  C1, 290 },      //canfd-render
   { "Guides",       UI_EYE_K_TAP,  C0, 344 },      //canfd-render (the left column's free slot above the defaults)
   { "Trace",        UI_EYE_K_TAP,  C1, 344 },      //canfd-render: measured dots / drawn lines (the info is one line)
+  { "Auto setup",   UI_EYE_K_TAP,  C1, 426 },      //canfd-render: under the info and note lines, level with Defaults
 };
 
 const char *const ui_eye_title          = "CAN FD eye setup";
@@ -328,6 +329,10 @@ int ui_eye_value(int row, const eye_cfg *c, char *buf)
                                                                                          : "Glow (measured)");
       return (c->display & EYE_DISP_CLASSIC) ? UI_SET_T_OFF : UI_SET_T_ON;
 
+    case UI_EYE_R_AUTO:
+      put(p, (c->flags & EYE_FLAG_AUTO_OFF) ? "Off" : "On (at start)");
+      return (c->flags & EYE_FLAG_AUTO_OFF) ? UI_SET_T_OFF : UI_SET_T_ON;
+
     case UI_EYE_R_MARGIN:
       if(c->mask_margin_pct > 0)
         *p++ = '+';
@@ -489,6 +494,11 @@ int ui_eye_step(const eye_cfg *cur, int row, int dir, eye_cfg *req, uint32_t *ma
       *mask = EYE_M_PERSIST;
       break;
 
+    case UI_EYE_R_AUTO:
+      req->flags = (uint8)(cur->flags ^ EYE_FLAG_AUTO_OFF);
+      *mask = EYE_M_PERSIST;
+      break;
+
     case UI_EYE_R_TRACE:
       //Dots -> Glow -> Lines -> Dots (Lines sharp: the drawn lines without glow)
       if(cur->display & EYE_DISP_LINES)
@@ -527,6 +537,72 @@ const ui_dlg_text ui_eye_dlg_defaults =
     "in use. The eye and its counters are cleared." },
   2, "Cancel", "Restore", 1
 };
+
+//mV as volts with two decimals: 1050 -> "1.05 V", -30 -> "-0.03 V"
+static char *put_volts_sp(char *p, int32 mv)
+{
+  uint32 a = (uint32)((mv < 0) ? -mv : mv), cv = (a + 5) / 10;
+
+  if((mv < 0) && cv)
+    *p++ = '-';
+
+  p = putu(p, cv / 100);
+  *p++ = '.';
+  *p++ = (char)('0' + (cv / 10) % 10);
+  *p++ = (char)('0' + cv % 10);
+  return put(p, " V");
+}
+
+int ui_eye_auto_text(const eye_cfg *c, char *buf)
+{
+  uint8 st = c->auto_status;
+  char *p  = put(buf, "Auto setup: ");
+
+  if(st & EYE_AUTO_LEVELS)
+  {
+    p = put(p, "Th ");
+    p = put_volts_sp(p, c->threshold_mv);
+    p = put(p, ", hyst ");
+    p = put_volts_sp(p, c->hysteresis_mv);
+    p = put(p, (st & EYE_AUTO_TRIGGER) ? ", trigger set" : "");
+
+    if(st & EYE_AUTO_MASK_WARN)
+    {
+      put(p, "; mask does not fit the levels");
+      return UI_EYE_AT_WARN;
+    }
+
+    return UI_EYE_AT_INFO;
+  }
+
+  if(st & EYE_AUTO_NO_SIGNAL)
+  {
+    put(p, (st & EYE_AUTO_MEASURING) ? "no signal yet: two bus levels not found" :
+                                       "no signal found; levels left as set");
+    return UI_EYE_AT_WARN;
+  }
+
+  if(st & EYE_AUTO_MEASURING)
+  {
+    put(p, "200 MS/s, 16k record, Auto trigger; measuring bus levels...");
+    return UI_EYE_AT_INFO;
+  }
+
+  if(st & EYE_AUTO_CANCELLED)
+  {
+    put(p, "levels set by hand");
+    return UI_EYE_AT_INFO;
+  }
+
+  if(st & EYE_AUTO_PRESET)
+  {
+    put(p, "200 MS/s, 16k record, Auto trigger");
+    return UI_EYE_AT_INFO;
+  }
+
+  buf[0] = 0;
+  return UI_EYE_AT_NONE;
+}
 
 const char *ui_eye_refusal(int bad)
 {

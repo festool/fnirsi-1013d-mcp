@@ -138,8 +138,15 @@ int eye_cfg_merge(const eye_cfg *cur, uint32_t mask, uint32_t req_effects, const
   if(req_effects)
     return 4;
 
+  //canfd-render: flags bits outside the known ones stay an error (CRITERION carries bit 0, PERSIST bit 1)
+  if((mask & (EYE_M_CRITERION | EYE_M_PERSIST)) && (req->flags & ~EYE_FLAGS_ALL))
+    return 53;
+
   if(mask & EYE_M_DEFAULTS)
+  {
     eye_cfg_defaults(&n, (mask & EYE_M_PROBE) ? req->probe : cur->probe);
+    n.auto_status = cur->auto_status;                        //the status is the engine's, not a setting
+  }
   if(mask & EYE_M_RATES)
   {
     n.nominal_bps = req->nominal_bps;
@@ -189,16 +196,27 @@ int eye_cfg_merge(const eye_cfg *cur, uint32_t mask, uint32_t req_effects, const
   {
     n.persist = req->persist;
     n.display = req->display;                                //canfd-render: the display style goes with it
+    n.flags   = (uint8_t)((n.flags & ~EYE_FLAG_AUTO_OFF) | (req->flags & EYE_FLAG_AUTO_OFF));   //and Auto setup
   }
   if(mask & EYE_M_CRITERION)
   {
     n.criterion      = req->criterion;
-    n.flags          = req->flags;
+    n.flags          = (uint8_t)((n.flags & ~EYE_FLAG_STOP_ON_FAIL) | (req->flags & EYE_FLAG_STOP_ON_FAIL));
     n.fail_limit     = req->fail_limit;
     n.test_waveforms = req->test_waveforms;
   }
   if(mask & EYE_M_SP_TOL)
     n.sp_tol_ppm = req->sp_tol_ppm;
+
+  //canfd-render auto setup: levels, range, probe or defaults set by hand win: measuring ends, and measured levels are
+  //no longer what the configuration shows
+  if(mask & (EYE_M_LEVELS | EYE_M_RANGE | EYE_M_PROBE | EYE_M_DEFAULTS))
+  {
+    if(n.auto_status & EYE_AUTO_MEASURING)
+      n.auto_status |= EYE_AUTO_CANCELLED;
+
+    n.auto_status &= (uint8_t)~(EYE_AUTO_MEASURING | EYE_AUTO_NO_SIGNAL | EYE_AUTO_LEVELS | EYE_AUTO_MASK_WARN);
+  }
 
   bad = eye_cfg_check(&n);
   if(bad >= 0)
@@ -281,7 +299,7 @@ int eye_cfg_check(const eye_cfg *c)
   if(c->criterion > EYE_CRIT_WAVEFORMS)
     return 52;
 
-  if(c->flags & ~EYE_FLAG_STOP_ON_FAIL)
+  if(c->flags & ~EYE_FLAGS_ALL)
     return 53;
 
   if(c->sp_tol_ppm > 50000u)
@@ -330,6 +348,7 @@ void eye_cfg_pack(const eye_cfg *c, uint8_t *p)
   put32(p + 56, c->test_waveforms);
   put16(p + 60, c->sp_tol_ppm);
   p[62] = c->display;
+  p[63] = c->auto_status;
 }
 
 void eye_cfg_unpack(eye_cfg *c, const uint8_t *p)
@@ -363,6 +382,7 @@ void eye_cfg_unpack(eye_cfg *c, const uint8_t *p)
   c->test_waveforms  = get32(p + 56);
   c->sp_tol_ppm      = (uint16_t)get16(p + 60);
   c->display         = p[62];
+  c->auto_status     = 0;                                    //byte 63 is read only
 }
 
 //----------------------------------------------------------------------------------------------------------------------------------

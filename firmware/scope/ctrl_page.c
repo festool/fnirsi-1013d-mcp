@@ -24,6 +24,9 @@
 #include "pc_hal.h"
 #include "eye_view.h"
 #include "ui_eye.h"
+#include "pc_cmds.h"
+
+pc_session *pc_glue_session(void);       //pc_hal_scope.c
 
 #define CP_XC               (UI_BAR_X + UI_BAR_W / 2)
 #define CP_EDGE_COLOR       0x00505050
@@ -503,14 +506,14 @@ static int cp_fold_tap(cp_fold *d, int row, int dir)
       //spectrum views close, roll goes off; X-Y and the phosphor switch are kept for the way back); Normal and X-Y leave it
       if(row == UI_VIEW_EYE)
       {
-        pc_hal_eye_ctrl(EYE_A_START);
+        pc_eye_ctrl(pc_glue_session(), EYE_A_START);   //canfd-render: with the auto setup
         return 1;
       }
 
       if(row < UI_VIEW_COUNT)
       {
         if(eye_view_active())
-          pc_hal_eye_ctrl(EYE_A_EXIT);
+          pc_eye_ctrl(pc_glue_session(), EYE_A_EXIT);
         scopesettings.xymodedisplay = (row == UI_VIEW_XY) ? 1 : 0;
         return 1;
       }

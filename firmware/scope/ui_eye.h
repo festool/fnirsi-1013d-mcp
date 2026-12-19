@@ -71,7 +71,9 @@ uint8       ui_eye_btn_action(int button, uint8 state);
 #define UI_EYE_R_DISPLAY      9     //canfd-render, tap: Graded heat, Graded green, Graded teal, Classic (EYE_M_PERSIST)
 #define UI_EYE_R_GUIDES       10    //canfd-render, tap: Graded decision guides On / Off (EYE_DISP_NOGUIDES, EYE_M_PERSIST)
 #define UI_EYE_R_TRACE        11    //canfd-render, tap: Graded Dots / Glow (measured samples, glow 3 x 3) / Lines (drawn)
-#define UI_EYE_ROWS           12
+#define UI_EYE_R_AUTO         12    //canfd-render, tap: Auto setup On / Off at a start (EYE_FLAG_AUTO_OFF, EYE_M_PERSIST);
+                                    //the right column under the info and note lines, level with the Defaults button
+#define UI_EYE_ROWS           13
 
 #define UI_EYE_DEFAULTS       UI_EYE_ROWS            //targets that are not rows (Back is UI_SET_BACK's rectangle)
 #define UI_EYE_BACK           (UI_EYE_ROWS + 1)
@@ -136,6 +138,14 @@ const char *ui_eye_refusal(int bad);
 
 //Rates as the rows show them: "500 kb/s", "2 Mb/s", "83.333 kb/s", "Off (CAN)" for a data rate of 0
 char *ui_eye_fmt_bps(char *p, uint32 bps);
+
+//canfd-render auto setup: the eye screen's one line about it (CFG byte 63, EYE_AUTO_*) into buf (>= 96 bytes).
+//Returns UI_EYE_AT_NONE (nothing to show), UI_EYE_AT_INFO (grey: what was set, measuring) or UI_EYE_AT_WARN (amber:
+//no signal, the mask does not fit the levels)
+#define UI_EYE_AT_NONE        0
+#define UI_EYE_AT_INFO        1
+#define UI_EYE_AT_WARN        2
+int ui_eye_auto_text(const eye_cfg *c, char *buf);
 
 //The CTRL page's analysis slot while the eye shows: "Eye" / "setup" with the shown phase's rate ("500k", "2M")
 char *ui_eye_ctrl_value(char *p, const eye_cfg *c);

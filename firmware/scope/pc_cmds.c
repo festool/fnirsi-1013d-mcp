@@ -2289,6 +2289,64 @@ int pc_eye_cfg_apply(uint32_t mask, uint32_t req_effects, const eye_cfg *req, ui
   return bad;
 }
 
+void pc_eye_auto_preset(pc_session *s)
+{
+  pc_hw_trigger  t;
+  pc_hw_timebase tb;
+  eye_cfg        c;
+
+  pc_hal_eye_cfg_get(&c);
+  pc_host_abort(s);
+  (void)pc_hal_ui_leave_bode();
+
+  //Filter off first: the longest record needs the 8-bit layout (SET_DECIM / SET_TRIGGER's rule)
+  if(pc_hal_decim_setting())
+    pc_hal_decim_set(0);
+
+  pc_hal_trigger_read(&t);
+  t.source     = (c.probe == EYE_PROBE_CH2) ? 1 : 0;
+  t.edge       = (c.probe == EYE_PROBE_CH2) ? 1 : 0;
+  t.ui_mode    = 0;
+  t.pretrigger = EYE_PRESET_PRE;
+  t.total      = EYE_PRESET_TOTAL;
+  pc_hal_trigger_write(&t, PC_TRG_SOURCE | PC_TRG_EDGE | PC_TRG_MODE | PC_TRG_PRE | PC_TRG_TOTAL);
+
+  pc_hal_timebase_read(&tb);
+  tb.timeperdiv = EYE_PRESET_TIMEBASE;
+  if(pc_hal_timebase_lookup(EYE_PRESET_TIMEBASE, &tb.samplerate, &tb.divider) == 0)
+    pc_hal_timebase_write(&tb, 0);
+  s->tb_raw = 0;
+
+  pc_hal_ui_set_run(1);
+  pc_settings_track(s);
+}
+
+void pc_eye_ctrl(pc_session *s, uint8_t action)
+{
+  eye_cfg  c;
+  uint8_t  was = pc_hal_eye_state()->state;
+  uint32_t effects;
+
+  pc_hal_eye_ctrl(action);
+
+  //canfd-render auto setup: only a start from off (not a resume) that opened the eye
+  if((action != EYE_A_START) || (was != EYE_ST_OFF) || (pc_hal_eye_state()->state == EYE_ST_OFF))
+    return;
+
+  pc_hal_eye_cfg_get(&c);
+
+  if(c.flags & EYE_FLAG_AUTO_OFF)
+    c.auto_status = 0;
+  else
+  {
+    pc_eye_auto_preset(s);
+    c.auto_status = EYE_AUTO_PRESET;
+  }
+
+  effects = 0;
+  pc_hal_eye_cfg_set(&c, effects);
+}
+
 static int h_eye_set_cfg(pc_session *s, const uint8_t *req, uint32_t len, uint8_t *resp, uint32_t *rl)
 {
   eye_cfg  r;
@@ -2328,7 +2386,7 @@ static int h_eye_ctrl(pc_session *s, const uint8_t *req, uint32_t len, uint8_t *
   }
 
   if(action != EYE_A_STATUS)
-    pc_hal_eye_ctrl(action);
+    pc_eye_ctrl(s, action);
 
   *rl = pc_eye_result_body(resp);
   return PC_OK;

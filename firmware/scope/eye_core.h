@@ -59,6 +59,25 @@
 #define EYE_CRIT_HITS      0
 #define EYE_CRIT_WAVEFORMS 1
 #define EYE_FLAG_STOP_ON_FAIL 0x01
+//canfd-render auto setup (docs/plans/canfd-eye-render.md "Auto setup"): flags bit 1 = Auto setup off (0 = on, the
+//default). Set under EYE_M_PERSIST (with the display byte: no clearing); EYE_M_CRITERION sets bit 0 only.
+#define EYE_FLAG_AUTO_OFF  0x02
+#define EYE_FLAGS_ALL      (EYE_FLAG_STOP_ON_FAIL | EYE_FLAG_AUTO_OFF)
+//CFG byte 63 (was reserved 0): the auto setup's status, read only (a request's byte 63 is ignored). The start writes
+//PRESET | MEASURING (auto setup on) or 0 (off); the engine measures the bus levels on the captures that follow.
+#define EYE_AUTO_PRESET    0x01       //the acquisition preset was applied at the last start
+#define EYE_AUTO_MEASURING 0x02       //the bus levels are being measured (each capture until two levels are found)
+#define EYE_AUTO_LEVELS    0x04       //threshold, hysteresis, band and range were set from the measured levels
+#define EYE_AUTO_NO_SIGNAL 0x08       //EYE_AUTO_NOSIG_CAPS captures without two levels (still measuring until GIVEUP)
+#define EYE_AUTO_MASK_WARN 0x10       //the mask does not fit the measured levels (centre off the threshold, or too tall)
+#define EYE_AUTO_TRIGGER   0x20       //the trigger level was set between the two levels of the trigger channel
+#define EYE_AUTO_CANCELLED 0x40       //levels, range, probe or defaults set by hand while measuring: measuring ended
+//Acquisition preset (pc_cmds.c pc_eye_ctrl): 200 MS/s (time/div index 28, 500 ns/div), filter off, the longest
+//record, a short pretrigger, Auto trigger mode (records keep coming without traffic or with a wrong level: the eye
+//aligns on its own clock, not on the trigger), the trigger channel's dominant edge, RUN
+#define EYE_PRESET_TIMEBASE 28
+#define EYE_PRESET_TOTAL   16382
+#define EYE_PRESET_PRE     1500
 //canfd-render: display style (CFG byte 62, set under EYE_M_PERSIST; 0 = the default: Graded, heat ramp, log intensity,
 //measured samples only (one cell per sample, no lines) painted with glow, guides on). Trace: Glow 0, Dots SHARP,
 //Lines LINES | SHARP (LINES without SHARP: lines with glow, MCP only). The counters and results do not depend
@@ -130,6 +149,7 @@ typedef struct
   uint32_t test_waveforms;
   uint16_t sp_tol_ppm;
   uint8_t  display;                 //canfd-render: CFG byte 62 (was reserved 0), EYE_DISP_*; drawing only
+  uint8_t  auto_status;             //canfd-render: CFG byte 63 (was reserved 0), EYE_AUTO_*; read only
 } eye_cfg;
 
 typedef struct

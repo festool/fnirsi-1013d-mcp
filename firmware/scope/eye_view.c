@@ -33,6 +33,8 @@
 #include "ui_eye.h"
 #include "touchpanel.h"
 
+pc_session *pc_glue_session(void);       //pc_hal_scope.c
+
 //The buffers (design section 5): 145,600 + 32,768 + 16,384 + 2,184 B in .bss, the two tables, the palette
 static uint16_t  ev_map[EYE_W * EYE_H] __attribute__((aligned(8)));
 static int16_t   ev_work[EYE_MAX_SAMPLES];
@@ -469,6 +471,15 @@ static void ev_draw_text(const eye_result *r)
   else if(ev.state == EYE_ST_DONE)
     ev_text(EV_X0 + 6, EV_Y0 + 36, YELLOW_COLOR, "Test done: reset to run again");
 
+  //canfd-render auto setup: what it set, or why it could not (under the state line when there is one)
+  {
+    int at = ui_eye_auto_text(&ev.cfg, t);
+
+    if(at != UI_EYE_AT_NONE)
+      ev_text(EV_X0 + 6, EV_Y0 + (((ev.state == EYE_ST_PAUSED) || (ev.state == EYE_ST_DONE)) ? 52 : 36),
+              (at == UI_EYE_AT_WARN) ? YELLOW_COLOR : 0x00909090, t);
+  }
+
   //Bottom line: the eye's numbers
   p = fmt_str(t, "Eye H ");
   if(r->eye_height_mv != EYE_HEIGHT_NONE)
@@ -644,7 +655,7 @@ int eye_view_touch(void)
   if(b == UI_EYE_B_SETUP)
     eye_setup_run();
   else
-    pc_hal_eye_ctrl(a);
+    pc_eye_ctrl(pc_glue_session(), a);     //canfd-render: a start goes through the auto setup
 
   //The new state at once (the label of the first button, the counters after Reset); the right bar follows the mode in
   //pc_glue_ui_service (pc_right_bar_follow) after Exit

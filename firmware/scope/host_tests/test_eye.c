@@ -200,7 +200,7 @@ static void test_cfg(void)
   eye_cfg_defaults(&c, 0); c.mask_margin_pct = 40;                     T_EQ(eye_cfg_check(&c), 38);
   eye_cfg_defaults(&c, 0); c.limit_hi_mv = 0; c.limit_lo_mv = 0;       T_EQ(eye_cfg_check(&c), 48);
   eye_cfg_defaults(&c, 0); c.criterion = 2;                            T_EQ(eye_cfg_check(&c), 52);
-  eye_cfg_defaults(&c, 0); c.flags = 2;                                T_EQ(eye_cfg_check(&c), 53);
+  eye_cfg_defaults(&c, 0); c.flags = 4;                                T_EQ(eye_cfg_check(&c), 53);
   eye_cfg_defaults(&c, 0); c.sp_tol_ppm = 50001;                        T_EQ(eye_cfg_check(&c), 60);
   //canfd-render: the display byte (CFG 62): palette 0..2, linear, spread, classic, no guides, lines
   eye_cfg_defaults(&c, 0); T_EQ(c.display, 0);
@@ -1096,6 +1096,56 @@ static void test_cfg_merge(void)
   T_EQ(eye_cfg_merge(&cur, EYE_M_PERSIST, 0, &req, &out, &eff), 62);
 }
 
+//canfd-render auto setup: the flags split, the status kept apart from the settings
+static void test_auto_setup(void)
+{
+  eye_cfg    cur, req, out;
+  uint8_t    p[EYE_CFG_LEN];
+  uint32_t   eff;
+
+  //Merge: levels, range, probe or defaults by hand end measuring (CANCELLED); the others keep the status; DEFAULTS
+  //keeps PRESET; PERSIST carries flags bit 1, CRITERION bit 0; other bits 53; the status is not taken from a request
+  eye_cfg_defaults(&cur, EYE_PROBE_DIFF);
+  cur.auto_status = EYE_AUTO_PRESET | EYE_AUTO_MEASURING | EYE_AUTO_NO_SIGNAL;
+  req = cur;
+  req.auto_status = 0x7F;
+  T_EQ(eye_cfg_merge(&cur, EYE_M_PERSIST, 0, &req, &out, &eff), -1);
+  T_EQ(out.auto_status, EYE_AUTO_PRESET | EYE_AUTO_MEASURING | EYE_AUTO_NO_SIGNAL);
+  T_EQ(eye_cfg_merge(&cur, EYE_M_LEVELS, 0, &req, &out, &eff), -1);
+  T_EQ(out.auto_status, EYE_AUTO_PRESET | EYE_AUTO_CANCELLED);
+  T_EQ(eye_cfg_merge(&cur, EYE_M_DEFAULTS, 0, &req, &out, &eff), -1);
+  T_EQ(out.auto_status, EYE_AUTO_PRESET | EYE_AUTO_CANCELLED);
+  cur.auto_status = EYE_AUTO_PRESET | EYE_AUTO_LEVELS | EYE_AUTO_MASK_WARN | EYE_AUTO_TRIGGER;
+  T_EQ(eye_cfg_merge(&cur, EYE_M_RANGE, 0, &req, &out, &eff), -1);
+  T_EQ(out.auto_status, EYE_AUTO_PRESET | EYE_AUTO_TRIGGER);                 //not measuring: no CANCELLED
+  T_EQ(eye_cfg_merge(&cur, EYE_M_MASK, 0, &req, &out, &eff), -1);
+  T_EQ(out.auto_status, cur.auto_status);
+  cur.flags = EYE_FLAG_STOP_ON_FAIL;
+  req.flags = EYE_FLAG_AUTO_OFF;
+  T_EQ(eye_cfg_merge(&cur, EYE_M_PERSIST, 0, &req, &out, &eff), -1);
+  T_EQ(out.flags, EYE_FLAG_STOP_ON_FAIL | EYE_FLAG_AUTO_OFF);
+  T_EQ(eff, 0);
+  T_EQ(eye_cfg_merge(&cur, EYE_M_CRITERION, 0, &req, &out, &eff), -1);
+  T_EQ(out.flags, 0);
+  cur.flags = EYE_FLAG_AUTO_OFF; req.flags = EYE_FLAG_STOP_ON_FAIL;
+  T_EQ(eye_cfg_merge(&cur, EYE_M_CRITERION, 0, &req, &out, &eff), -1);
+  T_EQ(out.flags, EYE_FLAG_STOP_ON_FAIL | EYE_FLAG_AUTO_OFF);
+  T_EQ(eye_cfg_merge(&cur, EYE_M_DEFAULTS, 0, &req, &out, &eff), -1);
+  T_EQ(out.flags, 0);                                                         //DEFAULTS: auto setup back on
+  req.flags = 4;
+  T_EQ(eye_cfg_merge(&cur, EYE_M_PERSIST, 0, &req, &out, &eff), 53);
+  T_EQ(eye_cfg_merge(&cur, EYE_M_MASK, 0, &req, &out, &eff), -1);           //flags not masked: not looked at
+
+  //Pack: byte 63 is the status; unpack (a request) ignores it
+  cur.auto_status = EYE_AUTO_PRESET | EYE_AUTO_LEVELS;
+  eye_cfg_pack(&cur, p);
+  T_EQ(p[63], EYE_AUTO_PRESET | EYE_AUTO_LEVELS);
+  T_EQ(p[53], EYE_FLAG_AUTO_OFF);
+  eye_cfg_unpack(&out, p);
+  T_EQ(out.auto_status, 0);
+  T_EQ(out.flags, EYE_FLAG_AUTO_OFF);
+}
+
 int main(void)
 {
   printf("test_eye: map %u B, work %u B, edges %u B, cols %u B, state %u B\n", (unsigned)EYE_MEM_MAP,
@@ -1121,6 +1171,7 @@ int main(void)
   test_render_hits();
   test_vectors();
   test_no_edges_latch();
+  test_auto_setup();
 
   return t_report("test_eye");
 }
