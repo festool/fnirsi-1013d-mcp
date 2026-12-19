@@ -75,6 +75,10 @@
                                         //1.33 (ui-control-p1): GET_VIEW / SET_VIEW, the view as the touch UI sets it
                                         //      (display mode, roll, X-Y, phosphor, the spectrum's settings), caps bit 28
                                         //      UI_CONTROL; SET_TIMEBASE mode 0 takes the roll time bases 0..8
+                                        //1.35 (canfd-p4, provisional row 78; 1.34 is ui-control-p2's): EYE_* 0x0600..
+                                        //      0x0604, the CAN / CAN FD eye view, caps bit 30 CANFD_EYE. Not counted
+                                        //      here: this branch stays at 33 and hosts gate on the cap bit; the merge
+                                        //      after 1.34 makes it 35 (docs/plans/canfd-eye-design.md section 7)
 
 #define PC_HDR_SIZE               16
 #define PC_CRC_SIZE               4
@@ -119,6 +123,11 @@
 #define PC_CMD_SET_MEASURES       0x0107     //1.32: choose and order them, Hide, expanded
 #define PC_CMD_GET_VIEW           0x0108     //1.33: display mode, roll, X-Y, phosphor, spectrum settings (cap UI_CONTROL)
 #define PC_CMD_SET_VIEW           0x0109     //1.33: the same, masked fields, as the touch UI's paths (cap UI_CONTROL)
+#define PC_CMD_EYE_GET_CFG        0x0600     //1.35: the CAN FD eye's configuration (cap CANFD_EYE; eye_core.h body)
+#define PC_CMD_EYE_SET_CFG        0x0601     //1.35: masked fields (eye_cfg_merge), effects map / counters cleared
+#define PC_CMD_EYE_CTRL           0x0602     //1.35: status / start / pause / reset / exit; answers the result body
+#define PC_CMD_EYE_GET_RESULT     0x0603     //1.35: counters, verdict, eye height / width, TIE, sample-point window
+#define PC_CMD_EYE_READ_MAP       0x0604     //1.35: density map rows (u16) or the column statistics
 #define PC_CMD_ARM                0x0200
 #define PC_CMD_FORCE              0x0201
 #define PC_CMD_STOP               0x0202
@@ -211,6 +220,9 @@
                                                    //      drafts, cut with 0x153D's patterns, fw-nopat)
 #define PC_CAP_UI_CONTROL             (1u << 28)   //1.33: GET_VIEW / SET_VIEW, SET_TIMEBASE roll indices 0..8 (no FPGA
                                                    //      dependency; bits 25 and 26 keep their draft / planned names)
+                                                   //bit 29 left for ui-control-p2 (1.34)
+#define PC_CAP_CANFD_EYE              (1u << 30)   //1.35 (canfd-p4): EYE_* 0x0600..0x0604, display_mode 6 (no FPGA
+                                                   //      dependency; the branch reports minor 33 with it)
 
 //GET_STATUS bytes 44-45 / GET_DECIM bytes 32-33 (1.17): what the running bitstream has
 #define PC_FEAT_W_EXT_TRIGGER         0x0001       //0x1533+

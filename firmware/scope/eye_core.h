@@ -210,6 +210,10 @@ int64_t  eye_div_round(int64_t a, int64_t b);
 int64_t  eye_floor_div(int64_t a, int64_t b);
 uint64_t eye_isqrt64(uint64_t v);
 
+//Code -> mV table of a channel at the probe tip: GET_CHANNEL's uV per code x 256 and 0 V code x 256, the probe index
+//0..6 (0.5x .. 1000x); mv = round((code x 256 - zero_q8) x uv_q8 x probe x 2 / (65536 x 1000 x 2)), clamped to i16
+void     eye_code_lut(int16_t *lut, uint32_t uv_q8, int32_t zero_q8, uint8_t probe);
+
 //Bit period in Q16 samples: 10^12 x 2^16 / (bps x sample_ps), floor
 uint32_t eye_bit_q16(uint32_t bps, uint32_t sample_ps);
 

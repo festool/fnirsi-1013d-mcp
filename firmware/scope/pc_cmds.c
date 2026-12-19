@@ -113,6 +113,7 @@ void pc_variant_init(uint16_t version, pc_variant *v)
                   PC_CAP_COUNTER |                                                                     //C7 counter
                   PC_CAP_LOGGER |                                                                      //D4 logger
                   PC_CAP_UI_CONTROL |                                                                  //1.33 view
+                  PC_CAP_CANFD_EYE |                                                                   //1.35 eye
                   PC_CAP_ENTER_FEL | PC_CAP_SHARED_MODE | PC_CAP_SD_SECTORS | PC_CAP_SCREENSHOT;
 
 #if PC_DEBUG
@@ -1988,6 +1989,176 @@ static int h_set_view(pc_session *s, const uint8_t *req, uint32_t len, uint8_t *
   *rl = pc_view_body(resp, effects);
   return PC_OK;
 }
+
+//----------------------------------------------------------------------------------------------------------------------------------
+// 1.35 (canfd-p4, cap CANFD_EYE; docs/plans/canfd-eye-design.md section 7): the CAN / CAN FD eye view. Bodies in
+// eye_core.c (eye_cfg_pack / eye_result_pack); the state is eye_view.c's (pc_hal_eye_*). GET_CFG, GET_RESULT and READ_MAP
+// read memory only (F_MODAL); SET_CFG and CTRL run in MAIN (no flags: a modal yields as for SET_VIEW).
+
+//The code -> mV table of a channel as GET_CHANNEL reports its scale (eye_view.c builds the eye's tables with it)
+void pc_channel_eye_lut(int ch, int16_t *lut)
+{
+  pc_hw_channel c;
+  uint32_t      uv;
+  int32_t       zero;
+
+  pc_hal_channel_read(ch, &c);
+  pc_channel_scaling(&c, &uv, &zero);
+  eye_code_lut(lut, uv, zero, c.probe);
+}
+
+static uint32_t pc_eye_cfg_body(uint8_t *p, uint32_t effects)
+{
+  eye_cfg c;
+
+  pc_hal_eye_cfg_get(&c);
+  eye_cfg_pack(&c, p);
+  pc_put_u32(p, EYE_M_ALL);
+  pc_put_u32(p + 4, effects);
+  return EYE_CFG_LEN;
+}
+
+static uint32_t pc_eye_result_body(uint8_t *p)
+{
+  eye_result r;
+
+  pc_hal_eye_result(&r);
+  eye_result_pack(&r, p);
+  return EYE_RESULT_LEN;
+}
+
+static int h_eye_get_cfg(pc_session *s, const uint8_t *req, uint32_t len, uint8_t *resp, uint32_t *rl)
+{
+  (void)s; (void)req; (void)len;
+  *rl = pc_eye_cfg_body(resp, 0);
+  return PC_OK;
+}
+
+//Every masked field is checked on the merged configuration before anything changes (eye_cfg_merge: E_BAD_ARG detail 0 an
+//unknown mask bit, 4 effects not 0, else the offset of the first bad field); the response is the configuration afterwards
+//with what was cleared
+static int h_eye_set_cfg(pc_session *s, const uint8_t *req, uint32_t len, uint8_t *resp, uint32_t *rl)
+{
+  eye_cfg  cur, r, n;
+  uint32_t effects = 0;
+  int      bad;
+
+  if(len != EYE_CFG_LEN)
+    return pc_error(s, PC_E_BAD_LEN, 0, "64 bytes");
+
+  pc_hal_eye_cfg_get(&cur);
+  eye_cfg_unpack(&r, req);
+  bad = eye_cfg_merge(&cur, pc_get_u32(req), pc_get_u32(req + 4), &r, &n, &effects);
+
+  if(bad >= 0)
+    return pc_error(s, PC_E_BAD_ARG, (uint16_t)bad, (bad == 0) ? "mask bits 0..12" : (bad == 4) ? "effects must be 0" :
+                    "eye configuration field");
+
+  pc_hal_eye_cfg_set(&n, effects);
+  *rl = pc_eye_cfg_body(resp, effects);
+  return PC_OK;
+}
+
+//Action 0 status, 1 start / resume, 2 pause, 3 reset, 4 exit. Start from the Scope view in roll switches roll off, which a
+//host single capture in flight forbids (E_STATE 0, as SET_VIEW's PC_VIEW_ST_HOST)
+static int h_eye_ctrl(pc_session *s, const uint8_t *req, uint32_t len, uint8_t *resp, uint32_t *rl)
+{
+  uint8_t    action = len ? req[0] : 0;
+  pc_hw_view v;
+
+  if(action > EYE_A_EXIT)
+    return pc_error(s, PC_E_BAD_ARG, 0, "action 0..4");
+
+  if(action == EYE_A_START)
+  {
+    pc_hal_view_get(&v);
+
+    if(v.roll && ((s->acq_state == PC_ACQ_ARMED) || (s->acq_state == PC_ACQ_TRIGGERED)))
+      return pc_error(s, PC_E_STATE, 0, "host capture pending: start would switch roll off");
+  }
+
+  if(action != EYE_A_STATUS)
+    pc_hal_eye_ctrl(action);
+
+  *rl = pc_eye_result_body(resp);
+  return PC_OK;
+}
+
+static int h_eye_get_result(pc_session *s, const uint8_t *req, uint32_t len, uint8_t *resp, uint32_t *rl)
+{
+  (void)s; (void)req; (void)len;
+  *rl = pc_eye_result_body(resp);
+  return PC_OK;
+}
+
+//8-byte request: what (0 map rows, 1 column statistics), 0, u16 first_row, u16 nrows (0: as many as fit), u16 0. A 16-byte
+//header {u16 width, u16 height, u16 first_row, u16 nrows, u32 largest cell, u32 seq}, then the rows (row 0 = v_max) or
+//182 x {i16 min_high, i16 max_low, u32 band, u32 total}
+#define PC_EYE_MAP_HDR   16
+#define PC_EYE_ROWS_MAX  ((PC_MAX_RESPONSE_PAYLOAD - PC_EYE_MAP_HDR) / (EYE_W * 2))
+
+static int h_eye_read_map(pc_session *s, const uint8_t *req, uint32_t len, uint8_t *resp, uint32_t *rl)
+{
+  const eye_state *e = pc_hal_eye_state();
+  uint32_t         first, n, i;
+
+  if(len < 8)
+    return pc_error(s, PC_E_BAD_LEN, 0, "8 bytes");
+
+  if(req[0] > 1)
+    return pc_error(s, PC_E_BAD_ARG, 0, "what 0..1");
+
+  first = pc_get_u16(req + 2);
+  n     = pc_get_u16(req + 4);
+
+  if(req[0] == 0)
+  {
+    if(first >= EYE_H)
+      return pc_error(s, PC_E_BAD_ARG, 2, "first_row 0..199");
+
+    if(!n || (n > PC_EYE_ROWS_MAX))
+      n = PC_EYE_ROWS_MAX;
+    if(n > EYE_H - first)
+      n = EYE_H - first;
+  }
+  else
+  {
+    first = 0;
+    n     = EYE_UI_COLS;
+  }
+
+  pc_put_u16(resp,      EYE_W);
+  pc_put_u16(resp + 2,  EYE_H);
+  pc_put_u16(resp + 4,  (uint16_t)first);
+  pc_put_u16(resp + 6,  (uint16_t)n);
+  pc_put_u32(resp + 8,  e->map_max);
+  pc_put_u32(resp + 12, e->seq);
+
+  if(req[0] == 0)
+  {
+    for(i = 0; i < n * EYE_W; i++)
+      pc_put_u16(resp + PC_EYE_MAP_HDR + 2 * i, e->map[first * EYE_W + i]);
+
+    *rl = PC_EYE_MAP_HDR + n * EYE_W * 2;
+  }
+  else
+  {
+    for(i = 0; i < n; i++)
+    {
+      uint8_t *p = resp + PC_EYE_MAP_HDR + 12 * i;
+
+      pc_put_u16(p,     (uint16_t)e->cols[i].min_hi);
+      pc_put_u16(p + 2, (uint16_t)e->cols[i].max_lo);
+      pc_put_u32(p + 4, e->cols[i].band);
+      pc_put_u32(p + 8, e->cols[i].total);
+    }
+
+    *rl = PC_EYE_MAP_HDR + n * 12;
+  }
+
+  return PC_OK;
+}
+//1.35 end
 
 //1.30: GET_CAPTURE_INFO byte 25 for capture c (PC_KEPT_F_*): 0 unless c is the host's kept capture
 static uint8_t pc_kept_flags(const pc_session *s, const pc_capture *c)
@@ -3948,6 +4119,11 @@ static const pc_cmd_entry pc_cmds[] =
   { PC_CMD_SET_MEASURES, 0,                            0, h_set_measures },                   //1.32: the cards only
   { PC_CMD_GET_VIEW,     F_MODAL,                      PC_CAP_UI_CONTROL, h_get_view },       //1.33 (memory only)
   { PC_CMD_SET_VIEW,     0,                            PC_CAP_UI_CONTROL, h_set_view },       //1.33: not F_SCOPE (row 76)
+  { PC_CMD_EYE_GET_CFG,  F_MODAL,                      PC_CAP_CANFD_EYE, h_eye_get_cfg },     //1.35 (memory only)
+  { PC_CMD_EYE_SET_CFG,  0,                            PC_CAP_CANFD_EYE, h_eye_set_cfg },     //1.35: MAIN
+  { PC_CMD_EYE_CTRL,     0,                            PC_CAP_CANFD_EYE, h_eye_ctrl },        //1.35: MAIN (views)
+  { PC_CMD_EYE_GET_RESULT, F_MODAL,                    PC_CAP_CANFD_EYE, h_eye_get_result },  //1.35 (memory only)
+  { PC_CMD_EYE_READ_MAP, F_MODAL,                      PC_CAP_CANFD_EYE, h_eye_read_map },    //1.35 (memory only)
   { PC_CMD_GET_COUNTER,  F_MODAL,                      PC_CAP_COUNTER, h_get_counter },       //C7 counter (memory only)
   { PC_CMD_LOG_START,    F_SCOPE,                      PC_CAP_LOGGER, h_log_start },          //D4 logger
   { PC_CMD_LOG_READ,     0,                            PC_CAP_LOGGER, h_log_read },           //D4 logger (MAIN: the drain's ring)

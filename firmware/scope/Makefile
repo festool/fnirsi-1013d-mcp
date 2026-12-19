@@ -63,6 +63,8 @@ PC_FIFO_MAP  ?= 0
 PC_MMU       ?= 1
 PC_MMU_SRAM  ?= 1
 SRCS += pc_protocol.c pc_cmds.c pc_transport.c pc_hal_scope.c fx_fft.c fx_fft_tables.c spectrum.c pc_decim.c phos_map.c phosphor.c pc_mmu.c pc_usbw.c
+# P4 (protocol 1.35, caps bit 30): the CAN / CAN FD eye engine (pure, host_tests/test_eye.c) and its view
+SRCS += eye_core.c eye_view.c
 # Calibration wizard: the steps (pure C, host_tests/test_cal_wizard.c) and the view with its measurements
 SRCS += cal_wiz.c cal_wiz_ui.c
 # fw 0.2.61: full-rate capture check and retry after rate changes (pure part host-tested in test_enc_heal.c)

@@ -1,0 +1,24 @@
+//----------------------------------------------------------------------------------------------------------------------------------
+// eye_view.h - CAN / CAN FD eye diagram and mask test view (protocol builds only; phase P4, protocol 1.35, caps bit 30
+// CANFD_EYE; docs/plans/canfd-eye-design.md).
+//
+// A display mode of its own (GET_STATUS display_mode 6): the trace area shows the cumulative eye of the captures the
+// scope's RUN acquisition delivers, folded by eye_core.c, with the mask, the threshold and the live counters. Entered and
+// left from the host (EYE_CTRL start / exit) in this phase; any main-menu mode row, SET_VIEW MODE and roll leave it.
+//----------------------------------------------------------------------------------------------------------------------------------
+
+#ifndef EYE_VIEW_H
+#define EYE_VIEW_H
+
+#include "eye_core.h"
+
+//GET_STATUS byte 43 / GET_VIEW byte 8 display_mode value (read-only; design section 7)
+#define EYE_DISPLAY_MODE   6
+
+int        eye_view_active(void);          //1 while the view is shown (state running, paused or done)
+eye_state *eye_view_engine(void);          //the engine's state (lazily initialised with the differential defaults)
+void       eye_view_new_data(void);        //a capture (UI or host) refilled the trace buffers
+int        eye_view_display(void);         //the UI pass: fold a new capture, draw the trace area; 0 when not shown
+void       eye_view_exit(void);            //leave the view (the data stays readable until the next start or reset)
+
+#endif

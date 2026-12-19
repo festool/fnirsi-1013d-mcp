@@ -636,6 +636,21 @@ static void test_result_pack_draw(void)
   T_TRUE(map[0] >= 500 && map[0] <= 501);
 }
 
+static void test_code_lut(void)
+{
+  int16_t lut[256];
+
+  //The Python reference's check (mcp/tests/test_canfd_eye.py test_code_lut_matches_firmware_formula)
+  eye_code_lut(lut, 20000u * 256, 64 * 256, 2);
+  T_EQ(lut[74], 2000);
+  T_EQ(lut[64], 0);
+  T_EQ(lut[54], -2000);
+  eye_code_lut(lut, 20000u * 256, 64 * 256, 0);
+  T_EQ(lut[74], 100);
+  eye_code_lut(lut, 200000u * 256, 0, 6);          //clamped
+  T_EQ(lut[255], 32767);
+}
+
 static void test_cfg_merge(void)
 {
   eye_cfg  cur, req, out;
@@ -698,6 +713,7 @@ int main(void)
   test_helpers();
   test_cfg();
   test_cfg_merge();
+  test_code_lut();
   test_edges();
   test_classify();
   test_mask();

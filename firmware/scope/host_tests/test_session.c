@@ -185,7 +185,8 @@ static void test_info(void)
   T_EQ(caps & (PC_CAP_TRIG_BOTH_CORES | PC_CAP_DEVICE_AVERAGE), 0);                  //planned, never built
   T_EQ(caps & (1u << 9), 0);                                                         //reserved (LIVE_READ, retired)
   T_EQ(caps & PC_CAP_UI_CONTROL, PC_CAP_UI_CONTROL);                                  //1.33: GET_VIEW / SET_VIEW
-  T_EQ(caps & 0xEF000000u, 0);                                                        //bits 24-27, 29-31 reserved
+  T_EQ(caps & PC_CAP_CANFD_EYE, PC_CAP_CANFD_EYE);                                    //1.35 (canfd-p4): EYE_*
+  T_EQ(caps & 0xAF000000u, 0);                                                        //bits 24-27, 29, 31 reserved
   T_EQ(pc_get_u32(r.p + 24), 200000000); T_EQ(pc_get_u16(r.p + 28), 16382); T_EQ(pc_get_u16(r.p + 30), 80);
   T_EQ(r.p[32], 0); T_EQ(r.p[35], 0);
   T_STR((char *)r.p + 36, PC_FW_VERSION);
@@ -5406,6 +5407,134 @@ static void test_relay_cycle(void)
   T_EQ(r.h.status, 0); T_EQ(mock.relay_writes, 1);
 }
 
+//1.35 (canfd-p4, cap CANFD_EYE): EYE_* on the real eye_core.c behind the mock's state
+static void test_eye_cmds(void)
+{
+  extern uint8_t mock_display_mode;
+  uint8_t  b[EYE_CFG_LEN], q[8];
+  resp_t   r;
+  eye_cfg  c;
+
+  setup(PC_FW_FPGA_VERSION);
+  mock_display_mode = 0;
+
+  //GET_CFG: the defaults, the accepted mask; answered inside a menu (F_MODAL)
+  r = req(PC_CMD_EYE_GET_CFG, 0, 0);
+  T_EQ(r.h.status, 0); T_EQ(r.len, EYE_CFG_LEN);
+  T_EQ(pc_get_u32(r.p), EYE_M_ALL); T_EQ(pc_get_u32(r.p + 4), 0);
+  T_EQ(pc_get_u32(r.p + 8), 500000); T_EQ(pc_get_u16(r.p + 20), 700);
+  r = req_ctx(PC_CMD_EYE_GET_CFG, 0, 0, PC_CTX_MODAL);
+  T_EQ(r.h.status, 0);
+  memcpy(b, r.p, EYE_CFG_LEN);
+
+  //SET_CFG errors: length, mask, effects, a field of the merged result; nothing applied
+  r = req(PC_CMD_EYE_SET_CFG, b, 63);
+  T_EQ(r.h.status, PC_E_BAD_LEN);
+  pc_put_u32(b, 0x2000);
+  r = req(PC_CMD_EYE_SET_CFG, b, EYE_CFG_LEN);
+  T_EQ(r.h.status, PC_E_BAD_ARG); T_EQ(pc_get_u16(r.p), 0);
+  pc_put_u32(b, EYE_M_PERSIST); pc_put_u32(b + 4, 1);
+  r = req(PC_CMD_EYE_SET_CFG, b, EYE_CFG_LEN);
+  T_EQ(r.h.status, PC_E_BAD_ARG); T_EQ(pc_get_u16(r.p), 4);
+  pc_put_u32(b + 4, 0);
+  pc_put_u32(b, EYE_M_LEVELS); pc_put_u16(b + 26, 400);              //band_hi below band_lo
+  r = req(PC_CMD_EYE_SET_CFG, b, EYE_CFG_LEN);
+  T_EQ(r.h.status, PC_E_BAD_ARG); T_EQ(pc_get_u16(r.p), 26);
+  T_EQ(mock_eye_sets, 0);
+
+  //Data phase at 5 Mb/s: map and counters cleared
+  pc_put_u16(b + 26, 900);
+  pc_put_u32(b, EYE_M_RATES | EYE_M_PHASE); pc_put_u32(b + 12, 5000000); b[16] = 1;
+  r = req(PC_CMD_EYE_SET_CFG, b, EYE_CFG_LEN);
+  T_EQ(r.h.status, 0); T_EQ(pc_get_u32(r.p + 4), EYE_E_MAP_CLEARED | EYE_E_COUNTS_CLEARED);
+  T_EQ(pc_get_u32(r.p + 12), 5000000); T_EQ(r.p[16], 1); T_EQ(mock_eye_sets, 1);
+  pc_hal_eye_cfg_get(&c);
+  T_EQ(c.data_bps, 5000000); T_EQ(c.phase, 1);
+
+  //CTRL: start shows the view (display_mode 6 in GET_STATUS and GET_VIEW), pause, exit; bad action
+  memset(q, 0, sizeof(q));
+  q[0] = 5;
+  r = req(PC_CMD_EYE_CTRL, q, 4);
+  T_EQ(r.h.status, PC_E_BAD_ARG); T_EQ(pc_get_u16(r.p), 0);
+  q[0] = EYE_A_START;
+  r = req(PC_CMD_EYE_CTRL, q, 4);
+  T_EQ(r.h.status, 0); T_EQ(r.len, EYE_RESULT_LEN); T_EQ(r.p[0], EYE_ST_RUNNING); T_EQ(r.p[2], 1);
+  T_EQ(pc_get_u16(r.p + 84), EYE_W); T_EQ(pc_get_u16(r.p + 86), EYE_H);
+  r = req(PC_CMD_GET_STATUS, 0, 0);
+  T_EQ(r.p[43], 6);
+  r = req(PC_CMD_GET_VIEW, 0, 0);
+  T_EQ(r.p[8], 6);
+  q[0] = EYE_A_PAUSE;
+  r = req(PC_CMD_EYE_CTRL, q, 4);
+  T_EQ(r.p[0], EYE_ST_PAUSED);
+  r = req_ctx(PC_CMD_EYE_GET_RESULT, 0, 0, PC_CTX_MODAL);
+  T_EQ(r.h.status, 0); T_EQ(r.p[0], EYE_ST_PAUSED);
+
+  //A folded record shows in READ_MAP (header, rows from first_row, at most 91 per request) and the column statistics
+  mock_eye()->map[5 * EYE_W + 7] = 9;
+  mock_eye()->map_max = 9;
+  mock_eye()->cols[3].min_hi = 1234;
+  mock_eye()->cols[3].total  = 77;
+  memset(q, 0, sizeof(q));
+  pc_put_u16(q + 2, 5); pc_put_u16(q + 4, 0);
+  r = req(PC_CMD_EYE_READ_MAP, q, 8);
+  T_EQ(r.h.status, 0); T_EQ(r.len, 16 + 91 * EYE_W * 2);
+  T_EQ(pc_get_u16(r.p), EYE_W); T_EQ(pc_get_u16(r.p + 2), EYE_H); T_EQ(pc_get_u16(r.p + 4), 5);
+  T_EQ(pc_get_u16(r.p + 6), 91); T_EQ(pc_get_u32(r.p + 8), 9); T_EQ(pc_get_u16(r.p + 16 + 14), 9);
+  pc_put_u16(q + 2, 150); pc_put_u16(q + 4, 91);
+  r = req_ctx(PC_CMD_EYE_READ_MAP, q, 8, PC_CTX_MODAL);
+  T_EQ(r.h.status, 0); T_EQ(pc_get_u16(r.p + 6), 50); T_EQ(r.len, 16 + 50 * EYE_W * 2);
+  pc_put_u16(q + 2, 200);
+  r = req(PC_CMD_EYE_READ_MAP, q, 8);
+  T_EQ(r.h.status, PC_E_BAD_ARG); T_EQ(pc_get_u16(r.p), 2);
+  q[0] = 2;
+  r = req(PC_CMD_EYE_READ_MAP, q, 8);
+  T_EQ(r.h.status, PC_E_BAD_ARG); T_EQ(pc_get_u16(r.p), 0);
+  q[0] = 1;
+  r = req(PC_CMD_EYE_READ_MAP, q, 8);
+  T_EQ(r.h.status, 0); T_EQ(r.len, 16 + EYE_UI_COLS * 12); T_EQ(pc_get_u16(r.p + 6), EYE_UI_COLS);
+  T_EQ(pc_get_u16(r.p + 16 + 36), 1234); T_EQ(pc_get_u32(r.p + 16 + 36 + 8), 77);
+  T_EQ(pc_get_u16(r.p + 16 + 2), 0x8000);                             //max_lo none = -32768
+  r = req(PC_CMD_EYE_READ_MAP, q, 7);
+  T_EQ(r.h.status, PC_E_BAD_LEN);
+
+  //Reset clears map and statistics, keeps the state; SET_VIEW MODE leaves the view
+  memset(q, 0, sizeof(q));
+  q[0] = EYE_A_RESET;
+  r = req(PC_CMD_EYE_CTRL, q, 4);
+  T_EQ(r.p[0], EYE_ST_PAUSED); T_EQ(pc_get_u32(r.p + 88), 0); T_EQ(mock_eye()->cols[3].total, 0);
+  q[0] = EYE_A_START;
+  r = req(PC_CMD_EYE_CTRL, q, 4);
+  T_EQ(r.p[0], EYE_ST_RUNNING);
+  {
+    uint8_t v[PC_VIEW_LEN];
+
+    memset(v, 0, sizeof(v));
+    pc_put_u32(v, PC_VIEW_M_MODE);
+    r = req(PC_CMD_SET_VIEW, v, PC_VIEW_LEN);
+    T_EQ(r.h.status, 0); T_EQ(r.p[8], 0);
+  }
+  r = req(PC_CMD_EYE_GET_RESULT, 0, 0);
+  T_EQ(r.p[0], EYE_ST_OFF);
+
+  //Start from roll with a host single pending: E_STATE 0, nothing changed
+  q[0] = EYE_A_EXIT;
+  r = req(PC_CMD_EYE_CTRL, q, 4);
+  T_EQ(r.p[0], EYE_ST_OFF);
+  mock.polls_to_trigger = 100; mock.polls_to_done = 200;      //the single stays pending through the refusal
+  r = req(PC_CMD_ARM, 0, 0);
+  T_EQ(r.h.status, 0); T_EQ(S.acq_state, PC_ACQ_ARMED);
+  mock.long_mode = 1;
+  q[0] = EYE_A_START;
+  r = req(PC_CMD_EYE_CTRL, q, 4);
+  T_EQ(r.h.status, PC_E_STATE); T_EQ(pc_get_u16(r.p), 0); T_EQ(mock.long_mode, 1);
+  T_EQ(mock_eye()->state, EYE_ST_OFF);
+  r = req(PC_CMD_STOP, 0, 0);
+  T_EQ(r.h.status, 0);
+  r = req(PC_CMD_EYE_CTRL, q, 4);
+  T_EQ(r.h.status, 0); T_EQ(r.p[0], EYE_ST_RUNNING); T_EQ(mock.long_mode, 0);
+}
+
 int main(void)
 {
   test_diag_wire();
@@ -5422,6 +5551,7 @@ int main(void)
   test_auto_set();
   test_measures();
   test_view();
+  test_eye_cmds();
   test_trigger();
   test_trigger2();
   test_capture_and_raw();

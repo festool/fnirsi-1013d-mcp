@@ -113,6 +113,20 @@ uint16_t eye_cfg_sp_pm(const eye_cfg *c)
   return (c->phase == EYE_PHASE_DATA) ? c->sp_data_pm : c->sp_nominal_pm;
 }
 
+void eye_code_lut(int16_t *lut, uint32_t uv_q8, int32_t zero_q8, uint8_t probe)
+{
+  static const uint16_t px2[7] = { 1, 2, 20, 40, 100, 200, 2000 };
+  int64_t  m = (int64_t)uv_q8 * ((probe < 7) ? px2[probe] : 2);
+  uint32_t c;
+
+  for(c = 0; c < 256; c++)
+  {
+    int64_t v = eye_div_round(((int64_t)c * 256 - zero_q8) * m, 65536LL * 1000 * 2);
+
+    lut[c] = (int16_t)((v > 32767) ? 32767 : (v < -32768) ? -32768 : v);
+  }
+}
+
 int eye_cfg_merge(const eye_cfg *cur, uint32_t mask, uint32_t req_effects, const eye_cfg *req, eye_cfg *out,
                   uint32_t *effects)
 {

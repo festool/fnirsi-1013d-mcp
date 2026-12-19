@@ -1,0 +1,408 @@
+//----------------------------------------------------------------------------------------------------------------------------------
+// eye_view.c - CAN / CAN FD eye diagram and mask test view (see eye_view.h, docs/plans/canfd-eye-design.md section 6).
+//
+// Per UI pass while shown: a new capture (eye_view_new_data from pc_glue_ui_capture or the host capture path) is folded
+// once by eye_core.c with the channels' code -> mV tables (GET_CHANNEL's scale, pc_channel_eye_lut) and the record's
+// sample period; the map decays for the elapsed time when a persistence is set; the trace area is painted: the map as
+// 2 x 2 pixel blocks through a heat palette, the UI grid, threshold and band, the mask outline (red once it has hits), the
+// recommended sample point, and the counters as text. RUN accumulates, STOP freezes (no new captures arrive).
+//
+// Not benched: CPU time per capture, the record length the UI captures have (scopesettings.samplecount), the decimated
+// records' 8-bit trace buffers, inverted channels (the table is not inverted) [U].
+//----------------------------------------------------------------------------------------------------------------------------------
+
+#include <stdint.h>
+#include <string.h>
+
+#include "eye_view.h"
+#include "eye_core.h"
+#include "types.h"
+#include "variables.h"
+#include "display_lib.h"
+#include "fnirsi_1013d_scope.h"
+#include "pc_hal.h"
+#include "pc_cmds.h"
+#include "spec_fmt.h"
+#include "ui_fmt.h"
+
+//The buffers (design section 5): 145,600 + 32,768 + 16,384 + 2,184 B in .bss, the two tables, the palette
+static uint16_t  ev_map[EYE_W * EYE_H] __attribute__((aligned(8)));
+static int16_t   ev_work[EYE_MAX_SAMPLES];
+static eye_edge  ev_edges[EYE_MAX_EDGES];
+static eye_col   ev_cols[EYE_UI_COLS];
+static int16_t   ev_lut[2][256];
+static uint16_t  ev_pal[256];
+static eye_state ev;
+
+static struct
+{
+  uint8  ready, fresh;
+  uint32 last_ms, seed;
+} evs;
+
+//Trace area: the map's 364 x 200 cells as 2 x 2 pixels
+#define EV_X0      2
+#define EV_Y0      49
+#define EV_PW      (2 * EYE_W)
+#define EV_PH      (2 * EYE_H)
+
+//----------------------------------------------------------------------------------------------------------------------------------
+
+//RGB565 of a 24-bit colour
+static uint16_t ev_565(uint32_t r, uint32_t g, uint32_t b)
+{
+  return (uint16_t)(((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3));
+}
+
+//Heat palette as canfd_eye.py _heat: dark blue, blue, cyan, green, yellow, red, white over 0.15 .. 1 (entry 0 = empty)
+static void ev_palette(void)
+{
+  static const uint8_t stops[7][3] = { { 0, 0, 40 }, { 0, 0, 255 }, { 0, 255, 255 }, { 0, 255, 0 }, { 255, 255, 0 },
+                                       { 255, 0, 0 }, { 255, 255, 255 } };
+  uint32_t i, c;
+
+  ev_pal[0] = 0;
+
+  for(i = 1; i < 256; i++)
+  {
+    //x = 0.15 + 0.85 (i - 1) / 254 in 1/6 steps of the stops, Q8 fraction
+    uint32_t pos = (6 * (153 * 254 + 867 * (i - 1)) * 256) / (1020 * 254), k = pos >> 8, f = pos & 255;
+    uint32_t rgb[3];
+
+    if(k >= 6)
+    {
+      k = 5;
+      f = 256;
+    }
+
+    for(c = 0; c < 3; c++)
+      rgb[c] = (stops[k][c] * (256 - f) + stops[k + 1][c] * f) >> 8;
+
+    ev_pal[i] = ev_565(rgb[0], rgb[1], rgb[2]);
+  }
+}
+
+eye_state *eye_view_engine(void)
+{
+  if(!evs.ready)
+  {
+    eye_cfg c;
+
+    eye_init(&ev, ev_map, ev_work, ev_edges, ev_cols);
+    eye_cfg_defaults(&c, EYE_PROBE_DIFF);
+    eye_set_cfg(&ev, &c);
+    ev_palette();
+    evs.ready = 1;
+  }
+
+  return &ev;
+}
+
+int eye_view_active(void)
+{
+  return evs.ready && (ev.state != EYE_ST_OFF);
+}
+
+void eye_view_new_data(void)
+{
+  evs.fresh = 1;
+}
+
+void eye_view_exit(void)
+{
+  if(evs.ready)
+    ev.state = EYE_ST_OFF;
+}
+
+//----------------------------------------------------------------------------------------------------------------------------------
+
+//The record's sample period: N x 5 ns with the decimation filter, else (divider + 1) x 5 ns (GET_TIMEBASE's rule)
+static uint32_t ev_sample_ps(void)
+{
+  pc_decim_cfg dc;
+  int          written;
+  uint64       ps;
+
+  pc_hal_decim_current(&dc, &written);
+  ps = 5000ull * (dc.k ? (uint64)dc.n : ((uint64)pc_hal_divider_now() + 1));
+  return (ps > 0xFFFFFFFFull) ? 0xFFFFFFFFu : (uint32_t)ps;
+}
+
+static void ev_fold(void)
+{
+  uint32_t n = scopesettings.samplecount;
+  int      need1 = ev.cfg.probe != EYE_PROBE_CH2, need2 = ev.cfg.probe != EYE_PROBE_CH1;
+
+  if((uint32_t)fpgasettings.totalsamples < n)
+    n = fpgasettings.totalsamples;
+  if(n > EYE_MAX_SAMPLES)
+    n = EYE_MAX_SAMPLES;
+
+  if((need1 && !scopesettings.channel1.enable) || (need2 && !scopesettings.channel2.enable))
+  {
+    ev.warn = EYE_W_CH_OFF;
+    return;
+  }
+
+  if(n < 16)
+    return;
+
+  pc_channel_eye_lut(0, ev_lut[0]);
+  pc_channel_eye_lut(1, ev_lut[1]);
+  eye_add_capture(&ev, scopesettings.channel1.tracebuffer, scopesettings.channel2.tracebuffer, n, ev_sample_ps(),
+                  ev_lut[0], ev_lut[1]);
+}
+
+//Persistence 1 / 5 / 20 s: k = tau / (tau + dt) per pass (first order), dithered
+static void ev_decay(void)
+{
+  static const uint32 tau_ms[4] = { 0, 1000, 5000, 20000 };
+  uint32 now = timer0ticks, dt = now - evs.last_ms, tau = tau_ms[ev.cfg.persist & 3];
+
+  evs.last_ms = now;
+
+  if(!tau || !dt || (ev.state != EYE_ST_RUNNING))
+    return;
+
+  evs.seed = evs.seed * 1664525u + 1013904223u;
+  eye_decay(&ev, (uint32_t)(((uint64)tau << 16) / (tau + dt)), evs.seed >> 8);
+}
+
+//----------------------------------------------------------------------------------------------------------------------------------
+// Drawing (into displaybuffertmp, then the trace area is copied to the screen as the spectrum view does)
+
+static int32 ev_clip(int32 v, int32 lo, int32 hi)
+{
+  return (v < lo) ? lo : (v > hi) ? hi : v;
+}
+
+//Screen y of a voltage (clipped into the trace area)
+static uint32 ev_y(int32 mv)
+{
+  return (uint32)ev_clip(EV_Y0 + ((eye_row_q4(&ev, mv) * 2) >> 4), EV_Y0, EV_Y0 + EV_PH - 1);
+}
+
+//Screen x of a phase in the shown UI copy, per mille (-500 .. 1500)
+static uint32 ev_x_pm(int32 pm)
+{
+  return (uint32)ev_clip(EV_X0 + ((pm + 500) * EV_PW) / 2000, EV_X0, EV_X0 + EV_PW - 1);
+}
+
+static void ev_text(uint32 x, uint32 y, uint32 color, const char *s)
+{
+  display_set_fg_color(color);
+  display_set_font(&font_2);
+  display_text(x, y, (int8 *)s);
+}
+
+//v / 10^d with d decimals ("2.000")
+static char *ev_fixed(char *p, uint32 v, uint32 d)
+{
+  uint32 div = 1, i;
+
+  for(i = 0; i < d; i++)
+    div *= 10;
+
+  p = fmt_uint(p, v / div);
+
+  if(d)
+  {
+    uint32 f = v % div;
+
+    *p++ = '.';
+    for(i = d; i > 0; i--)
+    {
+      uint32 dd = 1, j;
+
+      for(j = 1; j < i; j++)
+        dd *= 10;
+      *p++ = (char)('0' + (f / dd) % 10);
+    }
+  }
+
+  *p = 0;
+  return p;
+}
+
+//Per mille as a percentage with one decimal ("75.0 %")
+static char *ev_pct(char *p, uint32 pm)
+{
+  p = ev_fixed(p, pm, 1);
+  return fmt_str(p, " %");
+}
+
+static void ev_draw_grid(void)
+{
+  int32 q;
+
+  //Every 0.25 UI from -0.25 to 1.25; the bit boundaries 0 and 1 brighter
+  for(q = -1; q <= 5; q++)
+  {
+    uint32 x = ev_x_pm(q * 250);
+
+    display_set_fg_color(((q == 0) || (q == 4)) ? 0x00707070 : 0x00383838);
+    if((q == 0) || (q == 4))
+      display_draw_vert_line(x, EV_Y0, EV_Y0 + EV_PH - 1);
+    else
+      display_draw_vert_dots(x, EV_Y0, EV_Y0 + EV_PH - 1, 4);
+  }
+
+  //Threshold, the indeterminate band
+  display_set_fg_color(0x00508CC8);
+  display_draw_horz_line(ev_y(ev.cfg.threshold_mv), EV_X0, EV_X0 + EV_PW - 1);
+  display_draw_horz_dots(ev_y(ev.cfg.band_lo_mv), EV_X0, EV_X0 + EV_PW - 1, 3);
+  display_draw_horz_dots(ev_y(ev.cfg.band_hi_mv), EV_X0, EV_X0 + EV_PW - 1, 3);
+}
+
+static void ev_draw_mask(const eye_result *r)
+{
+  int32_t  xq[6], yq[6];
+  uint32_t n = eye_mask_outline(&ev, xq, yq), i;
+
+  if(!n)
+    return;
+
+  display_set_fg_color(r->mask_hits ? RED_COLOR : YELLOW_COLOR);
+
+  for(i = 0; i < n; i++)
+  {
+    uint32_t j = (i + 1) % n;
+    int32    x0 = ev_clip(EV_X0 + ((xq[i] * 2) >> 4), EV_X0, EV_X0 + EV_PW - 1);
+    int32    y0 = ev_clip(EV_Y0 + ((yq[i] * 2) >> 4), EV_Y0, EV_Y0 + EV_PH - 1);
+    int32    x1 = ev_clip(EV_X0 + ((xq[j] * 2) >> 4), EV_X0, EV_X0 + EV_PW - 1);
+    int32    y1 = ev_clip(EV_Y0 + ((yq[j] * 2) >> 4), EV_Y0, EV_Y0 + EV_PH - 1);
+
+    display_draw_line((uint32)x0, (uint32)y0, (uint32)x1, (uint32)y1);
+  }
+}
+
+static const char *ev_warning(uint8 w)
+{
+  if(w & EYE_W_CH_OFF)    return "Channel off: differential needs CH1 and CH2";
+  if(w & EYE_W_CLIPPED)   return "Signal clipped: increase V/div";
+  if(w & EYE_W_FEW_SPU)   return "Few samples per bit: raise the sample rate";
+  if(w & EYE_W_NO_EDGES)  return "No edges: check threshold and probe mode";
+  if(w & EYE_W_RATE)      return "Bit rate off: fixed clock used";
+  if(w & EYE_W_OVERFLOW)  return "Too many edges: part of the record skipped";
+  return 0;
+}
+
+static void ev_draw_text(const eye_result *r)
+{
+  char        t[96], *p;
+  const char *w;
+  uint32      bps = (ev.cfg.phase == EYE_PHASE_DATA) ? ev.cfg.data_bps : ev.cfg.nominal_bps, color;
+
+  //Top line 1: what is folded
+  p = fmt_str(t, (ev.cfg.data_bps > ev.cfg.nominal_bps) ? "CAN FD " : "CAN ");
+  p = fmt_str(p, (ev.cfg.phase == EYE_PHASE_DATA) ? "data " : "nominal ");
+  p = ev_fixed(p, bps / 1000, 3);
+  p = fmt_str(p, " Mb/s  SP ");
+  p = ev_pct(p, r->sp_cfg_pm);
+  fmt_str(p, (ev.cfg.mask_shape == EYE_MASK_OFF) ? "  no mask" : "  user mask");
+  ev_text(EV_X0 + 6, EV_Y0 + 4, WHITE_COLOR, t);
+
+  //Top line 2: the live counters and the verdict
+  p = fmt_str(t, "Wfm ");
+  p = fmt_uint(p, r->wfm_tested);
+  p = fmt_str(p, "/");
+  p = fmt_uint(p, r->wfm_failed);
+  p = fmt_str(p, " fail  Bits ");
+  p = fmt_uint(p, r->uis_tested);
+  p = fmt_str(p, "/");
+  p = fmt_uint(p, r->uis_failed);
+  p = fmt_str(p, "  Hits ");
+  p = fmt_uint(p, r->mask_hits + r->limit_hits);
+  p = fmt_str(p, "  ");
+  fmt_str(p, (r->verdict == EYE_V_PASS) ? "PASS" : (r->verdict == EYE_V_FAIL) ? "FAIL" : "no data");
+  color = (r->verdict == EYE_V_PASS) ? GREEN_COLOR : (r->verdict == EYE_V_FAIL) ? RED_COLOR : 0x00909090;
+  ev_text(EV_X0 + 6, EV_Y0 + 20, color, t);
+
+  if(ev.state == EYE_ST_PAUSED)
+    ev_text(EV_X0 + 6, EV_Y0 + 36, YELLOW_COLOR, "Paused");
+  else if(ev.state == EYE_ST_DONE)
+    ev_text(EV_X0 + 6, EV_Y0 + 36, YELLOW_COLOR, "Test done: reset to run again");
+
+  //Bottom line: the eye's numbers
+  p = fmt_str(t, "Eye H ");
+  if(r->eye_height_mv != EYE_HEIGHT_NONE)
+  {
+    p = ev_fixed(p, (uint32)((r->eye_height_mv > 0) ? r->eye_height_mv : 0) / 10, 2);
+    p = fmt_str(p, " V  W ");
+    p = ev_fixed(p, r->eye_width_pm, 3);
+    p = fmt_str(p, " UI");
+  }
+  else
+    p = fmt_str(p, "--");
+
+  if(r->sp_lo_pm != EYE_PM_NONE)
+  {
+    p = fmt_str(p, "  SP usable ");
+    p = ev_fixed(p, r->sp_lo_pm, 1);
+    p = fmt_str(p, "-");
+    p = ev_pct(p, r->sp_hi_pm);
+    p = fmt_str(p, "  rec. ");
+    p = ev_pct(p, r->sp_rec_pm);
+  }
+
+  p = fmt_str(p, "  TIE ");
+  p = ev_fixed(p, r->tie_rms_ps / 100, 1);
+  fmt_str(p, " ns rms");
+  ev_text(EV_X0 + 6, EV_Y0 + EV_PH - 18, WHITE_COLOR, t);
+
+  //Warning, top middle
+  w = ev_warning(r->warn);
+  if(w)
+    ev_text(EV_X0 + EV_PW / 2 + 60, EV_Y0 + 4, YELLOW_COLOR, w);
+}
+
+int eye_view_display(void)
+{
+  eye_result r;
+  uint32     y;
+
+  if(!eye_view_active())
+    return 0;
+
+  //Roll mode ends the view (the data stays readable)
+  if(scopesettings.long_mode)
+  {
+    eye_view_exit();
+    return 0;
+  }
+
+  if(evs.fresh)
+  {
+    evs.fresh = 0;
+    if(ev.state == EYE_ST_RUNNING)
+      ev_fold();
+  }
+
+  ev_decay();
+  eye_result_get(&ev, &r);
+
+  display_set_screen_buffer(displaybuffertmp);
+
+  for(y = 48; y < 480; y++)
+    memset(&displaybuffertmp[y * 800 + 2], 0, 728 * 2);
+
+  eye_render(&ev, &displaybuffertmp[EV_Y0 * 800 + EV_X0], 800, ev_pal);
+  ev_draw_grid();
+  ev_draw_mask(&r);
+
+  //The recommended sample point: a white tick across the threshold
+  if(r.sp_lo_pm != EYE_PM_NONE)
+  {
+    uint32 x = ev_x_pm(r.sp_rec_pm), yt = ev_y(ev.cfg.threshold_mv);
+
+    display_set_fg_color(WHITE_COLOR);
+    display_draw_vert_line(x, (yt > EV_Y0 + 8) ? yt - 8 : EV_Y0, (yt + 8 < EV_Y0 + EV_PH) ? yt + 8 : EV_Y0 + EV_PH - 1);
+  }
+
+  ev_draw_text(&r);
+
+  display_set_source_buffer(displaybuffertmp);
+  display_set_screen_buffer((uint16 *)maindisplaybuffer);
+  display_copy_rect_to_screen(2, 48, 728, 432);
+  return 1;
+}

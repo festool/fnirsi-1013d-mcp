@@ -228,4 +228,8 @@ extern mock_resp mock_resps[MOCK_MAX_RESP];
 extern uint32_t  mock_nresps;
 void mock_clear_resps(void);
 
+//1.35 (canfd-p4): the eye view's state (mock_hal.c) and what the handlers asked of it
+eye_state *mock_eye(void);
+extern uint32_t mock_eye_sets, mock_eye_effects, mock_eye_actions;
+
 #endif

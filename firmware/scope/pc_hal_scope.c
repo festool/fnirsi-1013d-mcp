@@ -34,6 +34,7 @@
 #include "peak_bars.h"
 #include "spectrum.h"
 #include "phosphor.h"
+#include "eye_view.h"
 #include "spec_fmt.h"
 #include "acal_live.h"
 #include "trig_ui.h"
@@ -676,6 +677,7 @@ int32_t pc_hal_trace_build(uint32_t start_word, uint32_t total_samples, uint32_t
   {
     phosphor_capture_info(1);
     phosphor_new_data();
+    eye_view_new_data();                //1.35: as the phosphor view, once per host capture
   }
 
   //scope_process_trigger looks at samples pre - 20 .. pre + 60
@@ -1984,6 +1986,10 @@ uint8_t pc_hal_display_mode(void)
   if(bode_view_active())
     return BODE_DISPLAY_MODE;
 
+  //1.35 (canfd-p4): the CAN FD eye view
+  if(eye_view_active())
+    return EYE_DISPLAY_MODE;
+
   return phosphor_mode() ? PHOSPHOR_DISPLAY_MODE : (uint8_t)spectrum_mode();
 }
 
@@ -2008,7 +2014,7 @@ int32_t pc_hal_spectrum_read(int ch, uint32_t first, uint32_t max_bins, uint8_t 
 // in the CTRL page's Display fold-out (fw 0.2.56, ctrl_page.c). The spectrum and phosphor views exclude each other.
 
 //fw 0.2.66: the Bode plot (bode_view.c) is a mode too: it draws the trace area, takes its touches and AUTO SET
-int pc_glue_spectrum_display(void) { return bode_view_display() || spectrum_display(); }
+int pc_glue_spectrum_display(void) { return bode_view_display() || eye_view_display() || spectrum_display(); }
 int pc_glue_spectrum_touch(void)   { return bode_view_touch() || spectrum_touch(); }
 int pc_glue_autoset(void)          { return bode_view_autoset() || spectrum_autoset(); }
 int pc_glue_autoset_running(void)  { return bode_view_auto_running() || spectrum_auto_running(); }
@@ -2065,6 +2071,9 @@ void pc_glue_main_menu_mode(int row)
 
   if(!ui_mm_choose(row, sp, scopesettings.long_mode != 0, phosphor_switch(), &a))
     return;
+
+  //1.35: every mode row leaves the CAN FD eye view (its data stays readable)
+  eye_view_exit();
 
   //fw 0.2.68: the Bode plot is the main menu's third mode row; any other mode row ends it (it gives its settings back)
   if(!a.bode && bode_view_active())
@@ -2142,6 +2151,7 @@ void pc_hal_view_get(pc_hw_view *v)
 //(scope_set_timebase's long branch: the rate of the time base, the trace area preset)
 static void pc_view_roll_on(uint8 tpd)
 {
+  eye_view_exit();                      //1.35: roll leaves the CAN FD eye view
   scopesettings.timeperdiv = tpd;
   scopesettings.long_mode  = 1;
   scopesettings.samplerate = time_per_div_sample_rate[tpd];
@@ -2284,6 +2294,78 @@ uint32_t pc_hal_view_set(const pc_hw_view *w, uint32_t mask)
     e |= PC_VIEW_E_PHOSPHOR_SUSPENDED;
 
   return e;
+}
+
+//----------------------------------------------------------------------------------------------------------------------------------
+// 1.35 (canfd-p4, cap CANFD_EYE): the CAN FD eye view's state for EYE_* (pc_cmds.c checked the request)
+
+void pc_hal_eye_cfg_get(eye_cfg *c)
+{
+  *c = eye_view_engine()->cfg;
+}
+
+void pc_hal_eye_cfg_set(const eye_cfg *c, uint32_t effects)
+{
+  eye_state *e = eye_view_engine();
+
+  eye_set_cfg(e, c);
+
+  if(effects & EYE_E_MAP_CLEARED)
+    eye_clear_map(e);
+  if(effects & EYE_E_COUNTS_CLEARED)
+    eye_clear_counts(e);
+}
+
+//Start shows the view as a main-menu mode row would: the Frequency response view closes (its settings come back), the
+//spectrum ends, roll goes off at time base 20; the phosphor switch is kept (its picture is not drawn under the eye)
+void pc_hal_eye_ctrl(uint8_t action)
+{
+  eye_state *e = eye_view_engine();
+
+  if(action == EYE_A_START)
+  {
+    if(e->state == EYE_ST_OFF)
+    {
+      if(bode_view_active())
+        bode_view_close();
+
+      if(spectrum_mode() != SPECTRUM_MODE_SCOPE)
+        spectrum_set_active(0);
+
+      if(scopesettings.long_mode)
+      {
+        pc_hw_timebase t;
+
+        t.timeperdiv = PC_ROLL_OFF_TIMEBASE;
+        t.samplerate = time_per_div_sample_rate[PC_ROLL_OFF_TIMEBASE];
+        t.divider    = 0;
+        pc_hal_timebase_write(&t, 0);
+      }
+
+      e->state = EYE_ST_RUNNING;
+    }
+    else if(e->state == EYE_ST_PAUSED)
+      e->state = EYE_ST_RUNNING;
+  }
+  else if((action == EYE_A_PAUSE) && (e->state == EYE_ST_RUNNING))
+    e->state = EYE_ST_PAUSED;
+  else if(action == EYE_A_RESET)
+  {
+    eye_clear_map(e);
+    eye_clear_counts(e);
+  }
+  else if(action == EYE_A_EXIT)
+    eye_view_exit();
+}
+
+void pc_hal_eye_result(eye_result *r)
+{
+  eye_result_get(eye_view_engine(), r);
+}
+
+const eye_state *pc_hal_eye_state(void)
+{
+  return eye_view_engine();
 }
 
 //The right bar differs between the modes (empty slots, the CTRL page's items): redrawn whenever the spectrum view
@@ -3151,6 +3233,7 @@ void pc_glue_ui_capture(void)
   pc_seq_ui_read_done();
   spectrum_new_data();
   phosphor_new_data();
+  eye_view_new_data();                  //1.35: the CAN FD eye folds it in its next pass
 
   if(pc_ready)
     pc_ui_capture_done(&pc_sess);

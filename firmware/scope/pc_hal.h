@@ -21,6 +21,7 @@
 #include "acal_track.h"
 #include "pc_life.h"
 #include "enc_heal.h"
+#include "eye_core.h"
 
 //----------------------------------------------------------------------------------------------------------------------------------
 // Front end channel state as the firmware keeps it (CHANNELSETTINGS subset)
@@ -341,6 +342,15 @@ typedef struct
 void     pc_hal_view_get(pc_hw_view *v);          //memory only: any context
 //[UI][FPGA] MAIN only. The caller checked every masked field and the state rules; returns PC_VIEW_E_*
 uint32_t pc_hal_view_set(const pc_hw_view *v, uint32_t mask);
+
+//1.35 (canfd-p4, cap CANFD_EYE; docs/plans/canfd-eye-design.md): the CAN / CAN FD eye view (eye_view.c, engine eye_core.c).
+//The state lives in eye_view.c; the getters are memory only (any context), the setters [UI] MAIN only, after pc_cmds.c
+//checked the request (eye_cfg_merge, the action, the state rule)
+void     pc_hal_eye_cfg_get(eye_cfg *c);
+void     pc_hal_eye_cfg_set(const eye_cfg *c, uint32_t effects);   //effects EYE_E_*: what to clear
+void     pc_hal_eye_ctrl(uint8_t action);                          //EYE_A_START .. EYE_A_EXIT (status: nothing)
+void     pc_hal_eye_result(eye_result *r);
+const eye_state *pc_hal_eye_state(void);                            //map and column statistics for EYE_READ_MAP
 uint32_t pc_hal_settings_fingerprint(void);      //hash of the capture-relevant UI settings (protocol section 14)
 void     pc_hal_indicator(int state);            //[UI] MCP chip in the top bar: 0 off, 1 on, 2 pulse
 //1.23 (fw 0.2.78): what keeps the UI from yielding to a host request now: 0 nothing (the modal loops leave by their

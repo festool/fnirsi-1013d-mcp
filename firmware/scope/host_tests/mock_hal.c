@@ -13,6 +13,8 @@
 #include "disp_rate.h"
 
 mock_state mock;
+static int mock_eye_ready;                    //1.35 (see pc_hal_eye_*)
+uint32_t   mock_eye_sets, mock_eye_effects, mock_eye_actions;
 mock_resp  mock_resps[MOCK_MAX_RESP];
 uint32_t   mock_nresps;
 const pc_image_id pc_image_ident = { PC_ID_MAGIC0, PC_ID_MAGIC1, "0.0.0-host", 0, { 26, 10, 19, 12, 0, 0 }, 1, 16 };   //build_id.c on the target
@@ -74,6 +76,8 @@ void mock_reset(uint16_t fpga_version)
   mock_clear_resps();
   memset(&mock, 0, sizeof(mock));
   mock_log_reset();                                  //D4 logger
+  mock_eye_ready = 0;                                //1.35: the eye's defaults, state off
+  mock_eye_sets = mock_eye_effects = mock_eye_actions = 0;
   disp_rate_forget();                                //fw-hostdt: no record on screen yet
   mock.now        = 5000;
   mock.version    = fpga_version;
@@ -693,7 +697,7 @@ static void mock_view_phosphor(void)
 void pc_hal_view_get(pc_hw_view *v)
 {
   *v = mock.view;
-  v->mode       = mock.bode_view ? 5 : mock_display_mode;
+  v->mode       = mock.bode_view ? 5 : pc_hal_display_mode();
   v->roll       = mock.long_mode;
   v->timeperdiv = mock.tb.timeperdiv;
   v->ch_on      = (uint8_t)((mock.ch[0].enable ? 1 : 0) | (mock.ch[1].enable ? 2 : 0));
@@ -708,6 +712,10 @@ uint32_t pc_hal_view_set(const pc_hw_view *w, uint32_t mask)
 
   mock.view_sets++;
   mock.view_mask = mask;
+
+  //1.35: a display mode or roll on leaves the eye view (its data stays)
+  if((mask & PC_VIEW_M_MODE) || ((mask & PC_VIEW_M_ROLL) && w->roll))
+    mock_eye()->state = EYE_ST_OFF;
   mock.under_screen += mock.ui_screen;
 
   if(mask & PC_VIEW_M_MODE)
@@ -1033,7 +1041,87 @@ int32_t  mock_spec_total = -1;          //bins in the mock spectrum, -1 = none s
 uint32_t mock_spec_first, mock_spec_max;
 int      mock_spec_ch;
 
-uint8_t pc_hal_display_mode(void) { return mock_display_mode; }
+//1.35 (canfd-p4): the eye view's state as eye_view.c keeps it (the engine is the real eye_core.c); start leaves the
+//Spectrum / Frequency response views and roll as the firmware's pc_hal_eye_ctrl does
+static uint16_t  mock_eye_map[EYE_W * EYE_H];
+static int16_t   mock_eye_work[EYE_MAX_SAMPLES];
+static eye_edge  mock_eye_edges[EYE_MAX_EDGES];
+static eye_col   mock_eye_cols[EYE_UI_COLS];
+static eye_state mock_eye_s;
+
+eye_state *mock_eye(void)
+{
+  if(!mock_eye_ready)
+  {
+    eye_cfg c;
+
+    eye_init(&mock_eye_s, mock_eye_map, mock_eye_work, mock_eye_edges, mock_eye_cols);
+    eye_cfg_defaults(&c, EYE_PROBE_DIFF);
+    eye_set_cfg(&mock_eye_s, &c);
+    mock_eye_ready = 1;
+  }
+
+  return &mock_eye_s;
+}
+
+void pc_hal_eye_cfg_get(eye_cfg *c) { *c = mock_eye()->cfg; }
+
+void pc_hal_eye_cfg_set(const eye_cfg *c, uint32_t effects)
+{
+  eye_state *e = mock_eye();
+
+  mock_eye_sets++;
+  mock_eye_effects = effects;
+  eye_set_cfg(e, c);
+
+  if(effects & EYE_E_MAP_CLEARED)
+    eye_clear_map(e);
+  if(effects & EYE_E_COUNTS_CLEARED)
+    eye_clear_counts(e);
+}
+
+void pc_hal_eye_ctrl(uint8_t action)
+{
+  eye_state *e = mock_eye();
+
+  mock_eye_actions++;
+
+  if(action == EYE_A_START)
+  {
+    if(e->state == EYE_ST_OFF)
+    {
+      if(mock.bode_view)
+      {
+        mock.bode_view = 0;
+        mock.bode_leaves++;
+        mock.ui_run = mock.bode_saved_run;
+      }
+
+      if((mock_display_mode >= 1) && (mock_display_mode <= 3))
+        mock_display_mode = 0;
+
+      mock.long_mode = 0;
+      e->state = EYE_ST_RUNNING;
+    }
+    else if(e->state == EYE_ST_PAUSED)
+      e->state = EYE_ST_RUNNING;
+  }
+  else if((action == EYE_A_PAUSE) && (e->state == EYE_ST_RUNNING))
+    e->state = EYE_ST_PAUSED;
+  else if(action == EYE_A_RESET)
+  {
+    eye_clear_map(e);
+    eye_clear_counts(e);
+  }
+  else if(action == EYE_A_EXIT)
+    e->state = EYE_ST_OFF;
+}
+
+void pc_hal_eye_result(eye_result *r) { eye_result_get(mock_eye(), r); }
+
+const eye_state *pc_hal_eye_state(void) { return mock_eye(); }
+
+uint8_t pc_hal_display_mode(void) { return (mock_eye()->state != EYE_ST_OFF) ? 6 : mock_display_mode; }
 
 int32_t pc_hal_spectrum_read(int ch, uint32_t first, uint32_t max_bins, uint8_t *hdr, uint8_t *levels)
 {
