@@ -524,9 +524,12 @@ Display -> Normal 또는 X-Y를 고르면 아이에서 나온다. 메뉴의 모�
 | Sample point | - / + | 보고 있는 구간의 값, 2.5 % 단위, 10 ~ 95 % |
 | Mask | 누르기 | Off -> Rectangle -> Hexagon |
 | Mask margin | - / + | 10 % 단위, -50 ~ +100 %. 마스크가 Off면 회색 |
+| Display | 누르기 | Graded heat -> Graded green -> Graded teal -> Classic (브랜치 canfd-render). 결과·카운터는 같고, Classic으로/에서 바꾸면 지도만 지운다 |
 
 아래 **Eye defaults**는 확인 창을 거쳐 지금 프로브 모드의 기본값으로 모두 되돌린다(MCP `defaults: true`와 같음).
 마스크가 비트 밖으로 나가는 값(예: 샘플 포인트 87.5 %에 육각형 마스크)은 적용하지 않고 주황색 한 줄로 이유를 보여 준다. MCP에서 같은 값을 보내면 같은 이유로 `E_BAD_ARG`(detail 38)가 난다.
+**Graded**(기본): 연속 샘플을 선으로 잇고, 히트 수를 로그 눈금 32단계 색으로 칠한다(1~2회 히트는 아주 흐리게, 많이 겹친 곳은 밝게). 그리드와 판정 기준선(Dom / Th / Rec 레벨, 마스크 범위, SP 선, 쓸 수 있는 SP 구간)은 점선으로 파형 아래에 깔리고, 오른쪽 위에 농도 범례가 있다. 마스크는 주황색, 마스크 안 히트는 자홍색. **Classic**: 이전 화면 그대로. MCP `scope_canfd_eye_config`의 `render`, `palette`, `intensity`로도 바꾼다.
+파형이 쌓이는 중에는 "No edges" 대신 회색 "Accumulating..."이 보인다("No edges"는 아직 시험한 파형이 없거나 32번 연속 에지가 없을 때만).
 지속(persistence), 리밋 라인, 판정 기준, 시험 길이, 히스테리시스·밴드 같은 나머지 설정은 MCP 도구로만 바꾼다.
 
 터치와 MCP는 **같은 설정 하나**를 쓴다. 터치의 모든 변경은 MCP `EYE_SET_CFG`와 같은 펌웨어 함수를 거치므로

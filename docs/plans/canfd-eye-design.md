@@ -224,7 +224,9 @@ rest of the UI pass dominate.
 
 - Entered from the host (`scope_canfd_eye_control(action="start")`, EYE_CTRL) and, since branch `canfd-ui`, by touch
   (section 6.1).
-- Trace area (728 x 400 at x 2, y 49): the map as 2 x 2 pixel blocks through a heat palette (square-root brightness
+- Trace area (728 x 400 at x 2, y 49). Since branch canfd-render the default is the **Graded** view (consecutive samples
+  joined by lines, log-scaled step palette, decision guides; `docs/plans/canfd-eye-render.md`); the text below is the
+  **Classic** view it keeps as a choice: the map as 2 x 2 pixel blocks through a heat palette (square-root brightness
   of count / max), the time grid at every 0.25 UI with the bit boundaries (0, 1 UI) brighter, the threshold line, the
   indeterminate band as two dim lines, the mask outline (yellow; red while it has hits) at the sample point, a white
   tick at the recommended sample point.
@@ -319,7 +321,8 @@ minor (`docs/protocol.md` section 14 row 79, `firmware/AGENTS.md` section 112).
 | 54 | u16 | fail_limit | 10 CRITERION |
 | 56 | u32 | test_waveforms 0 continuous | 10 CRITERION |
 | 60 | u16 | sp_tol_ppm 0 .. 50,000 | 11 SP_TOL |
-| 62 | u16 | reserved 0 | - |
+| 62 | u8 | display (canfd-render, `docs/plans/canfd-eye-render.md`): bits 0-1 palette heat / green / teal, 2 linear, 3 no vertical spread, 4 Classic; switching 4 clears the map | 9 PERSIST |
+| 63 | u8 | reserved 0 | - |
 
 Mask bit 12 DEFAULTS is an action: all fields to the defaults of the probe mode in the request (or the current one),
 applied before the other bits. Bits 0-5 clear the map and the counters (effects 0 and 1); bits 6-8 and 10 clear the
