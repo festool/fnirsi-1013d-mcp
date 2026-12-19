@@ -37,7 +37,7 @@ Package layout in `mcp/`: `fnirsi/protocol.py` (frame codec, CRCs, structs), `fn
 | Tier | Name | What it changes | Examples | Default |
 |---|---|---|---|---|
 | 0 | READ_ONLY | nothing | `scope_info`, `scope_profile`, `scope_status`, `get_config`, `fetch_waveform` (LOCAL), `read_calibration`, `screenshot`, `report`, `export_csv`, `decode` and `measure` on existing data, `log_status` | allowed |
-| 1 | ACQUIRE | FPGA acquisition registers only (sample rate, trigger, memory geometry, arming); no effect outside the scope; takes the UI away from the person at the scope | `remote_session`, `set_timebase`, `set_trigger`, `capture`, `acquisition_control`, `averaged_capture`, `capture_segments`, `capture_and_fft`, `decay_fit`, `measure` / `decode` with `capture=true`, `wait_for_event`, `mask_test`, `dvm`, `log`, `log_stop`, `measures`, `view`, `spectrum_settings` (screen settings, protocol 1.33; reads audited as tier 0) | allowed |
+| 1 | ACQUIRE | FPGA acquisition registers only (sample rate, trigger, memory geometry, arming); no effect outside the scope; takes the UI away from the person at the scope | `remote_session`, `set_timebase`, `set_trigger`, `capture`, `acquisition_control`, `averaged_capture`, `capture_segments`, `capture_and_fft`, `decay_fit`, `measure` / `decode` with `capture=true`, `wait_for_event`, `mask_test`, `dvm`, `log`, `log_stop`, `measures`, `view`, `spectrum_settings` (screen settings, protocol 1.33), `display`, `cursors`, `ref_math`, `cards` (protocol 1.34); reads audited as tier 0 | allowed |
 | 2 | FRONT_END | relays (range, AC/DC) and the offset PWM; audible clicks, relay wear, a small transient at the input when AC coupling switches | `set_channel` | allowed, rate-limited to 5 relay changes per second by the server |
 | 3 | OUTPUT | drives the calibration pin (3.3 V logic square wave). If that pin is wired into the detector (e.g. as a TX gate drive), this switches real coil current | `generator`, `sweep`, `bode_sweep`, `self_test_loopback` | needs a confirmation token; off at server start |
 | 4 | RAW | arbitrary FPGA bus writes, rebooting into FEL | `raw_fpga`, `enter_fel` | disabled unless `FNIRSI_MCP_ENABLE_RAW=1`; needs a confirmation token |
@@ -316,6 +316,31 @@ runs a span step may change its sample rate (TIMEBASE_CHANGED, the new rate in a
 settings read back with span / centre / start / stop in Hz, auto_running, available, rate_free), `display_mode`,
 `applied`, `effects` (SPAN_LIMITED, CENTRE_CLAMPED, FFT_LIMITED, AUTO_ENDED, ...) and caveats. A channel that is off
 is refused (both needs CH1 and CH2 on).
+
+**`display`** (tier 1 to change, 0 to read; protocol 1.34, caps UI_DISPLAY). `grid` (bool), `trace_style` "linear" /
+"dots" / "bars" (greyed in X-Y and with Sample Peak), `grid_brightness` / `screen_brightness` 0..100 %, `ui_average`
+(the ACQ menu's Average: the screen only; not in roll or with Sample Peak, not applied in trigger mode Single),
+`always_50`, `trigger_50` (the CTRL page's 50 % TRIG once: needs RUN, the Scope view, source CH1 / CH2, and in roll a
+mode other than Auto), `trigger_position` "25%" / "50%" / "75%" (the trigger menu's presets; "75%" is the record less
+1000 samples). Returns `display`, `applied`, `effects` (LEVEL_CHANGED, PRETRIGGER_CHANGED, AVERAGE_NOT_APPLIED), the
+trigger read back when a trigger field was given, and caveats. Trigger fields step settings_seq; the rest are screen
+settings.
+
+**`cursors`** (tier 1 / 0; protocol 1.34). `time_cursors`, `volt_cursors`, `move_together` (bools), `t1` / `t2`
+(screen columns 3..726, t1 < t2), `v1` / `v2` (rows 49..449, v1 < v2; a pair with one value keeps the other cursor),
+`record_position` (the trigger point's column, clamped to the record: HPOS_CLAMPED; not in roll or X-Y). The scope
+shows the readouts; captures are unchanged.
+
+**`ref_math`** (tier 1 / 0; protocol 1.34). `clear_refs` "ch1" / "ch2" / "all", `copy_to_ref` [1..8] (REF1-4 copy
+CH1, REF5-8 CH2; the channel must be on), `show_refs` [1..8] (all others hidden), `math` "off" / "a+b" / "a-b" /
+"a*b" / "a/b", `math_a` / `math_b` "ch1" / "ch2" / "ref1" / "ref2". Applied in that order. REF slots are screen
+memories; saving them to the SD card is not offered.
+
+**`cards`** (tier 1 / 0; protocol 1.34). The Spectrum view's cards per channel (`spectrum_ch1` / `spectrum_ch2`:
+Peak, Level, THD, Noise) and its own (`spectrum_view`: RBW, Span, Center, Time, Capture), the Frequency response
+view's (`frequency_response`: Level, -3dB, BW, Peak, Q, Ph45, Ph90, Ph180, Sweep, Thru), each in display order ([] for
+none), and what the Scope cards measure (`ch1_source` CH1 / REF1..4, `ch2_source` CH2 / REF5..8). The Scope view's
+card choice is `measures`.
 
 **`acquisition_control`** (tier 1). Low-level control for agents that want to arm, do something else (e.g.
 fire the detector, or let the person cause the event), then wait. From protocol 1.30 the armed single, once done,

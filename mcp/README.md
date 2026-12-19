@@ -240,6 +240,10 @@ name in docs/mcp-tools.md section 4 (`set_channel` there is `scope_set_channel` 
 | `scope_acquisition_control` | 1 | arm / wait (up to 60 s) / force / stop / run (RUN/STOP shared with the scope's button) |
 | `scope_auto_set` | 2 | the scope's AUTO SET (protocol 1.31, fw 0.3.5+): the scope picks V/div, trigger level and time/div from the signal; returns the settings it chose |
 | `scope_view` | 0 / 1 | the screen's display mode (scope / spectrum / waterfall / density), roll and its time base, X-Y, the phosphor switch / persistence / palette / clear (protocol 1.33, caps UI_CONTROL); returns the view read back and the side effects (roll forced off, Bode closed, spectrum ended, time base changed) |
+| `scope_display` | 0 / 1 | grid, trace style, grid / screen brightness, the UI's Average, Always 50 %, the one-shot 50 % trigger level and the trigger position presets (protocol 1.34, caps UI_DISPLAY) |
+| `scope_cursors` | 0 / 1 | the time / volt cursors (on, positions in screen pixels, lock) and the record position (protocol 1.34) |
+| `scope_ref_math` | 0 / 1 | REF copy / clear / show and the MATH trace (protocol 1.34) |
+| `scope_cards` | 0 / 1 | the Spectrum and Frequency response views' measurement cards and the Scope cards' sources (protocol 1.34) |
 | `scope_spectrum_settings` | 0 / 1 | the scope's spectrum view settings (protocol 1.33): analysed channel, history channel, window, FFT length, averaging, scale, ref level, span (1-2-5 ladder) and centre, Reset; a span step may change the sample rate |
 | `scope_measures` | 0 / 1 | the measurement cards on the scope's screen (protocol 1.32, fw 0.4.1+): read them, or choose and order them per channel, hide a block, expand the rows; only the screen changes |
 | `scope_wait_for_event` | 1 | sets an edge trigger and the record (pre / post), arms and waits up to 3600 s with progress notifications for an event a person causes; statistics, file, level crossings; STOP with that trigger on timeout |
