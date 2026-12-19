@@ -1,0 +1,916 @@
+# 추가 기능 안내서 (한국어, 입문자용)
+
+이 문서는 브랜치 `canfd-p4`(통합 브랜치)에 새로 들어간 기능을 설명한다.
+대상은 두 사람이다.
+
+- 며칠 지나면 세부 내용을 잊는 하드웨어 엔지니어(이 스코프의 주인)
+- 오실로스코프도, AI 에이전트도 처음인 사람
+
+문장은 짧게 썼다. 용어는 처음 나올 때 풀어 썼고, 맨 끝 8장 용어집에도 모았다.
+`[미검증]` 표시는 "실제 스코프에서 아직 확인하지 않았다"는 뜻이다. 그런 내용은 믿기 전에 직접 확인한다.
+
+기준 사실(2026-12 벤치에서 확인):
+
+- 통합 빌드 `a7543cd1`(GCC 10, 871,424 바이트)이 실제 스코프에서 부팅했다.
+- 프로토콜 버전 1.36, 기능 플래그(caps) `UI_CONTROL`, `UI_DISPLAY`, `CANFD_EYE`, `REBOOT`가 보고됐다.
+
+---
+
+## 1. 이 프로젝트가 뭔가
+
+**FNIRSI 1013D**는 태블릿 모양의 싼 2채널 오실로스코프다.
+**오실로스코프(스코프)**는 전압이 시간에 따라 어떻게 변하는지 화면에 그려 주는 측정기다.
+
+이 저장소는 세 가지를 만든다.
+
+1. **오픈 펌웨어**: 스코프 안에서 도는 프로그램. 원래 펌웨어 대신 SD 카드에서 부팅한다.
+   원래 펌웨어는 스코프 내부 플래시에 그대로 남아 있다.
+2. **MCP 서버**(`fnirsi1013d-mcp`): PC에서 도는 파이썬 프로그램.
+   USB로 스코프와 대화하고, 그 기능을 AI 에이전트가 쓸 수 있는 "도구(tool)" 묶음으로 내놓는다.
+   **MCP**(Model Context Protocol)는 AI가 외부 프로그램의 도구를 부르는 표준 방식이다.
+3. **PC용 명령줄 도구**: `fnirsi1013d-sd`(SD 카드 읽기·쓰기), `fnirsi1013d-flash`(펌웨어 올리기) 등.
+
+전체 연결은 이렇다.
+
+```
+  사람 ──(한국어로 부탁)──> AI 에이전트 (Claude Code 등)
+                               │  도구 호출 (예: scope_view {"mode": "spectrum"})
+                               v
+                        MCP 서버 fnirsi1013d-mcp  (PC, 파이썬)
+                               │  USB 시리얼 (프로토콜 1.36)
+                               v
+   터치 화면 <───────> FNIRSI 1013D 스코프 (오픈 펌웨어, SD 카드에서 부팅)
+   (사람도 동시에 조작)        │
+                               v
+                          측정 대상 회로 (프로브 CH1, CH2)
+```
+
+중요한 점: 사람과 AI는 **같은 설정**을 바꾼다. 원격 잠금이 없다.
+사람이 화면을 터치해 바꾸면 AI가 다음에 읽을 때 바뀐 값을 본다. 나중에 바꾼 쪽이 이긴다.
+
+MCP 서버 설치·연결은 [agent-setup.md](agent-setup.md)와 README의 "Let your AI agent use the scope"를 본다.
+요약하면 이렇다.
+
+```
+fnirsi1013d-mcp --list-tools
+claude mcp add --scope user fnirsi1013d -- fnirsi1013d-mcp --port auto
+```
+
+`--list-tools`는 스코프에 연결하지 않고 도구 목록만 보여 준다. 이 브랜치에서는 53개 도구가 나온다(최대 tier 3 기준).
+
+---
+
+## 2. 새로 추가된 기능 한눈에
+
+**tier(안전 등급)**는 도구가 얼마나 "위험한" 일을 하는지 나타낸다([mcp-tools.md](mcp-tools.md) 2장).
+
+- tier 0: 읽기만 한다.
+- tier 1: 스코프 설정·화면을 바꾼다. 스코프 밖에는 영향이 없다.
+- tier 3: 밖으로 영향이 있거나 되돌리기 번거로운 일. **확인 토큰**이 있어야 실행된다.
+
+아래 표의 tier 1 도구는 인자 없이 부르면 tier 0처럼 읽기만 한다.
+
+**caps 비트**는 펌웨어가 "나는 이 기능이 있다"고 알리는 플래그다. 도구는 이 비트를 보고, 없으면 바로 거절한다.
+
+| 기능 | MCP 도구 | tier | 프로토콜 / caps 비트 | 처음 들어온 브랜치 |
+|---|---|---|---|---|
+| 화면 모드 전환: Scope / Spectrum / Waterfall / Density | `scope_view` | 1 | 1.33, bit 28 `UI_CONTROL` | `ui-control-p1` (P1) |
+| 디지털 포스퍼(잔상 표시), 지속 시간, 팔레트 | `scope_view` | 1 | 1.33, bit 28 | P1 |
+| Roll 모드와 roll 시간축 | `scope_view` | 1 | 1.33, bit 28 | P1 |
+| X-Y 표시 | `scope_view` | 1 | 1.33, bit 28 | P1 |
+| 스펙트럼 설정(채널, 창 함수, FFT 길이, 평균, 스케일, span, 중심) | `scope_spectrum_settings` | 1 | 1.33, bit 28 | P1 |
+| 그리드, 선 모양, 밝기, UI Average, Always 50 %, 50 % 트리거, 위치 프리셋 | `scope_display` | 1 | 1.34, bit 29 `UI_DISPLAY` | `ui-control-p2` (P2) |
+| 커서(시간·전압), 커서 잠금, 레코드 위치 | `scope_cursors` | 1 | 1.34, bit 29 | P2 |
+| REF(기준 파형) 복사·표시·지우기, MATH | `scope_ref_math` | 1 | 1.34, bit 29 | P2 |
+| Spectrum / Frequency response 측정 카드, Scope 카드의 소스 | `scope_cards` | 1 | 1.34, bit 29 | P2 |
+| CAN FD 아이 다이어그램: 설정 | `scope_canfd_eye_config` | 1 | bit 30 `CANFD_EYE` (버전은 1.36 그대로) | `canfd-p4` (P4) |
+| CAN FD 아이: 시작·일시정지·리셋·종료 | `scope_canfd_eye_control` | 1 | bit 30 | P4 |
+| CAN FD 아이: 숫자 결과 | `scope_canfd_eye_result` | 0 | bit 30 | P4 |
+| CAN FD 아이: PNG 그림 | `scope_canfd_eye_image` | 0 | bit 30 | P4 |
+| 스코프 재시작(재부팅) | `scope_reboot` | 3 | 1.36, bit 31 `REBOOT` | `reboot-cmd` |
+
+참고: 버전 1.35는 쓰지 않는다. CAN FD 아이는 자기 버전 번호가 없고 caps bit 30으로만 구분한다.
+
+PC 도구 쪽 추가: `fnirsi1013d-sd write ... --reboot`, `fnirsi1013d-flash --persist-only --reboot`(4장).
+
+---
+
+## 3. 각 기능 사용법
+
+형식은 모두 같다.
+
+- **AI에게 이렇게 말한다**: 한국어 부탁 예시
+- **AI가 부르는 도구**: 도구 이름과 JSON 인자. 직접 MCP 클라이언트로 불러도 된다.
+- **보게 될 것**: 스코프 화면과 도구 응답에 나타나는 것
+
+모든 도구는 응답에 `caveats`(주의 사항 목록)를 넣는다. 화면을 바꾸면
+"the scope's screen was changed: tell the person what and why"가 들어간다. AI는 무엇을 왜 바꿨는지 알려 줘야 한다.
+
+현재 상태만 보고 싶으면 인자 없이 부른다. 예: `scope_view {}`
+
+### 3.1 화면 모드: 스펙트럼, 워터폴, 밀도 (`scope_view`)
+
+- **스펙트럼(Spectrum)**: 신호를 주파수별 세기로 보여 준다. FFT(고속 푸리에 변환)로 계산한다.
+- **워터폴(Waterfall)**: 스펙트럼을 시간 순서로 쌓아 색으로 보여 준다. 주파수가 시간에 따라 변하는 걸 본다.
+- **밀도(Density)**: 스펙트럼의 각 점이 얼마나 자주 나왔는지 색으로 보여 준다.
+
+AI에게:
+
+> 스펙트럼 화면으로 바꿔줘.
+
+```json
+scope_view {"mode": "spectrum"}
+```
+
+> 워터폴로 보여줘. / 밀도 화면으로. / 다시 보통 파형 화면으로.
+
+```json
+scope_view {"mode": "waterfall"}
+scope_view {"mode": "density"}
+scope_view {"mode": "scope"}
+```
+
+보게 될 것:
+
+- 스코프 화면이 해당 모드로 바뀐다.
+- 응답의 `view.display_mode`가 바뀐 모드를 보여 준다.
+- roll이 켜져 있었다면 꺼지고 `effects`에 `ROLL_FORCED_OFF`가 붙는다. 스펙트럼과 roll은 함께 켤 수 없다.
+- Frequency response(보드 선도) 화면이 열려 있었다면 닫히고 `BODE_CLOSED`가 붙는다.
+
+### 3.2 스펙트럼 세부 설정 (`scope_spectrum_settings`)
+
+- **창 함수(window)**: FFT 전에 신호 양 끝을 부드럽게 줄이는 방법. `rect`, `hann`, `flattop`.
+  진폭을 정확히 읽으려면 `flattop`, 일반적으로는 `hann`.
+- **FFT 길이**: 1024, 2048, 4096. 길수록 주파수 해상도가 좋다.
+- **span**: 화면에 보이는 주파수 폭. **centre**: 그 가운데 주파수.
+
+AI에게:
+
+> CH1 스펙트럼을 flat-top 창, 4096점, 16회 평균으로 해줘.
+
+```json
+scope_spectrum_settings {"analyse": "ch1", "window": "flattop", "fft_length": 4096, "average": 16}
+```
+
+> 스펙트럼을 보여주고 0~100 kHz 근처만 확대해줘.
+
+```json
+scope_spectrum_settings {"mode": "spectrum", "span": "100kHz", "centre": "50kHz"}
+```
+
+> 스펙트럼 설정 초기화해줘.
+
+```json
+scope_spectrum_settings {"reset": true}
+```
+
+인자 값 메모(도구 정의 그대로):
+
+- `average`: `"off"`, `4`, `16`, `64`, `"max_hold"`
+- `scale_db_per_div`: `5`, `10`, `20`
+- `ref_level_db`: -100 ~ 60 (dBV)
+- `span`: Hz 숫자(`10e3`) 또는 문자열(`"10kHz"`), 또는 `"full"`. 1-2-5 단계로 맞춰진다.
+- `history_channel`: 워터폴·밀도가 보여 줄 채널 `"ch1"` / `"ch2"`
+
+보게 될 것:
+
+- `spectrum` 안에 실제 적용된 값이 다시 읽혀 나온다(`fft_length_used`, `span_hz`, `centre_hz` 등).
+- span을 1-2-5 단계에 맞추면 caveat에 "snapped to the ladder"가 붙는다.
+- span 변경이 샘플링 속도를 바꾸면 `effects`에 `TIMEBASE_CHANGED`가 붙는다.
+- 스펙트럼이 화면에 없는데 span/centre만 주면 거절된다. `mode`를 같이 준다.
+
+### 3.3 디지털 포스퍼 (`scope_view`)
+
+**디지털 포스퍼(phosphor)**: 옛 아날로그 스코프의 형광 잔상처럼, 자주 지나간 픽셀은 밝게, 드물게 지나간 픽셀은 어둡게 그린다.
+가끔 튀는 글리치를 찾을 때 쓴다.
+
+AI에게:
+
+> 포스퍼 켜고 잔상 1초, heat 색으로 해줘.
+
+```json
+scope_view {"phosphor": true, "persistence": "1s", "palette": "heat"}
+```
+
+> 포스퍼 화면 지워줘. / 포스퍼 꺼줘.
+
+```json
+scope_view {"clear_phosphor": true}
+scope_view {"phosphor": false}
+```
+
+값: `persistence`는 `"0.2s"`, `"1s"`, `"5s"`, `"infinite"`. `palette`는 `"mono"`, `"heat"`.
+
+보게 될 것:
+
+- Scope 화면의 파형이 색 단계로 그려진다.
+- 포스퍼는 Scope 화면이고 roll이 꺼져 있을 때만 그려진다. 아니면 스위치만 켜진 채로 남고
+  `PHOSPHOR_SUSPENDED` 관련 caveat가 붙는다.
+
+### 3.4 Roll 모드 (`scope_view`)
+
+**Roll 모드**: 차트 기록계처럼 파형이 화면을 계속 흘러간다. 아주 느린 신호(초 단위)를 볼 때 쓴다.
+
+AI에게:
+
+> 1초/칸 roll 모드로 해줘.
+
+```json
+scope_view {"roll_time_per_div": "1s"}
+```
+
+> roll 꺼줘.
+
+```json
+scope_view {"roll": false}
+```
+
+값: `roll_time_per_div`는 `"50s"`, `"20s"`, `"10s"`, `"5s"`, `"2s"`, `"1s"`, `"500ms"`, `"200ms"`, `"100ms"`.
+이 값을 주면 roll이 자동으로 켜진다. `roll: false`와 같이 주면 오류다.
+
+보게 될 것:
+
+- 화면이 오른쪽에서 왼쪽으로 흘러간다.
+- roll을 끄면 200 us/div로 돌아간다.
+- roll 중에는 caveat가 붙는다: 호스트 캡처(`scope_capture`)나 `scope_log`는 흐르는 화면을 멈추고,
+  `scope_auto_set`, `scope_spectrum`은 쓸 수 없다.
+
+### 3.5 X-Y 표시 (`scope_view`)
+
+**X-Y**: 가로축을 시간 대신 CH1 전압, 세로축을 CH2 전압으로 그린다. 위상 비교(리사주 도형)에 쓴다.
+**CH2가 켜져 있어야** 의미가 있다.
+
+AI에게:
+
+> CH2 켜고 X-Y 모드로 보여줘.
+
+```json
+scope_set_channel {"channel": "CH2", "enabled": true}
+scope_view {"xy": true}
+```
+
+> X-Y 꺼줘.
+
+```json
+scope_view {"xy": false}
+```
+
+보게 될 것:
+
+- 화면이 CH1 대 CH2 그림으로 바뀐다.
+- caveat: "X-Y display: the screen plots CH1 against CH2; captures and measurements are unchanged".
+  즉 화면만 바뀌고, 캡처 데이터와 측정값은 그대로다.
+
+### 3.6 화면 모양과 트리거 도우미 (`scope_display`)
+
+AI에게, 그리고 도구 호출:
+
+| 부탁 | 도구 호출 |
+|---|---|
+| 그리드 꺼줘 | `scope_display {"grid": false}` |
+| 파형을 점으로 그려줘 | `scope_display {"trace_style": "dots"}` (`"linear"`, `"dots"`, `"bars"`) |
+| 화면 밝기 60 %로 | `scope_display {"screen_brightness": 60}` |
+| 그리드 밝기 30 %로 | `scope_display {"grid_brightness": 30}` |
+| 화면 평균(Average) 켜줘 | `scope_display {"ui_average": true}` |
+| 트리거 레벨을 항상 신호 가운데로 | `scope_display {"always_50": true}` |
+| 트리거 레벨을 지금 한 번만 50 %로 | `scope_display {"trigger_50": true}` |
+| 트리거를 화면 왼쪽 25 % 위치로 | `scope_display {"trigger_position": "25%"}` (`"25%"`, `"50%"`, `"75%"`) |
+
+용어:
+
+- **UI Average**: 화면에 여러 번 찍은 파형의 평균을 보여 준다. 화면 전용이다. 호스트 캡처는 평균되지 않는다.
+  roll 중, Sample Peak 중, 트리거 Single 모드에서는 적용되지 않는다.
+- **Always 50 %**: 스코프가 트리거 레벨을 계속 신호의 중간값에 맞춘다.
+- **50 % 트리거(`trigger_50`)**: 한 번만 맞춘다. RUN 상태, Scope 화면, 트리거 소스 CH1/CH2일 때만 된다.
+
+보게 될 것:
+
+- `display` 안에 다시 읽은 값. 트리거를 건드렸으면 `trigger` 요약도 나온다.
+- `effects`: `LEVEL_CHANGED`(레벨 이동), `PRETRIGGER_CHANGED`, `AVERAGE_NOT_APPLIED`(켰지만 지금은 적용 안 됨).
+- `screen_brightness: 0`은 허용되지만 화면이 거의 꺼진다. caveat가 붙는다.
+
+### 3.7 커서와 레코드 위치 (`scope_cursors`)
+
+**커서**: 화면에 긋는 기준선. 시간 커서 2개(세로선), 전압 커서 2개(가로선).
+스코프가 두 선 사이의 시간 차이(T), 그 역수인 주파수(F), 전압 차이(Y)를 화면에 보여 준다.
+
+위치는 **화면 픽셀**로 준다.
+
+- 시간 커서 `t1`, `t2`: 열(column) 3 ~ 726. 3번 열부터 한 칸(division)이 50 픽셀. `t1 < t2`.
+- 전압 커서 `v1`, `v2`: 행(row) 49 ~ 449. 49번 행이 맨 위. 한 칸이 50 픽셀. `v1 < v2`.
+
+AI에게:
+
+> 시간 커서를 켜서 2번째 칸부터 4번째 칸 사이를 재줘.
+
+```json
+scope_cursors {"time_cursors": true, "t1": 103, "t2": 203}
+```
+
+(3 + 2 x 50 = 103, 3 + 4 x 50 = 203)
+
+> 전압 커서도 켜고, 위에서 2칸, 4칸 위치에 둬.
+
+```json
+scope_cursors {"volt_cursors": true, "v1": 149, "v2": 249}
+```
+
+> 커서 한 쌍을 같이 움직이게 해줘.
+
+```json
+scope_cursors {"move_together": true}
+```
+
+> 레코드의 다른 부분을 보여줘(트리거 지점을 화면 400번 열로).
+
+```json
+scope_cursors {"record_position": 400}
+```
+
+보게 될 것:
+
+- 화면에 커서 선과 T / F / Y 값이 나온다(벤치에서 확인).
+- 한 쌍 중 하나만 주면 다른 하나는 제자리에 있다.
+- `record_position`이 레코드 밖이면 잘리고 `effects`에 `HPOS_CLAMPED`가 붙는다. roll·X-Y에서는 안 된다.
+- Spectrum이나 Frequency response 화면이면 커서가 지금 보이지 않는다는 caveat가 붙는다.
+
+### 3.8 REF와 MATH (`scope_ref_math`)
+
+- **REF(기준 파형)**: 지금 화면의 파형을 메모리에 찍어 두고 겹쳐 보는 기능. 슬롯 8개.
+  REF1~4는 CH1을, REF5~8은 CH2를 복사한다. SD 카드에 저장되지는 않는다.
+- **MATH**: 두 파형의 합·차·곱·나눗셈을 새 파형으로 그린다.
+
+AI에게:
+
+> 지금 CH1 파형을 REF1에 저장해서 보여줘.
+
+```json
+scope_ref_math {"copy_to_ref": [1]}
+```
+
+> REF 다 숨겨줘. / REF 전부 지워줘.
+
+```json
+scope_ref_math {"show_refs": []}
+scope_ref_math {"clear_refs": "all"}
+```
+
+> CH1에서 CH2를 뺀 MATH 파형을 보여줘.
+
+```json
+scope_ref_math {"math": "a-b", "math_a": "ch1", "math_b": "ch2"}
+```
+
+값: `math`는 `"off"`, `"a+b"`, `"a-b"`, `"a*b"`, `"a/b"`. 소스는 `"ch1"`, `"ch2"`, `"ref1"`, `"ref2"`.
+`clear_refs`는 `"ch1"`(REF1~4), `"ch2"`(REF5~8), `"all"`.
+
+한 번의 호출 안에서는 지우기 -> 복사 -> 표시 -> MATH 순서로 처리된다.
+
+보게 될 것:
+
+- 응답의 `ref_on`, `math`에 현재 상태.
+- 스코프가 STOP이면 "the REF copy holds the last trace on the screen" caveat. 마지막 화면 파형이 복사된다.
+
+### 3.9 측정 카드 (`scope_cards`)
+
+**측정 카드**: 화면 아래에 뜨는 작은 측정값 상자. 앞에 둔 카드가 먼저 보인다. 중요한 것부터 순서대로 준다.
+(Scope 화면의 일반 카드 선택은 기존 도구 `scope_measures`가 맡는다.)
+
+AI에게:
+
+> 스펙트럼 화면 CH1 카드는 Peak, THD만 보여줘.
+
+```json
+scope_cards {"spectrum_ch1": ["Peak", "THD"]}
+```
+
+> 주파수 응답 화면 카드는 -3dB, Q, Peak 순서로.
+
+```json
+scope_cards {"frequency_response": ["-3dB", "Q", "Peak"]}
+```
+
+> Scope 화면 CH1 카드가 REF1을 재게 해줘.
+
+```json
+scope_cards {"ch1_source": "REF1"}
+```
+
+카드 이름(대소문자 무시):
+
+- `spectrum_ch1` / `spectrum_ch2`: `Peak`, `Level`, `THD`, `Noise`
+- `spectrum_view`: `RBW`, `Span`, `Center`, `Time`, `Capture`
+- `frequency_response`: `Level`, `-3dB`, `BW`, `Peak`, `Q`, `Ph45`, `Ph90`, `Ph180`, `Sweep`, `Thru`
+- `ch1_source`: `CH1`, `REF1`~`REF4` / `ch2_source`: `CH2`, `REF5`~`REF8`
+
+빈 목록 `[]`은 카드 없음이다. 같은 이름을 두 번 쓰면 오류다.
+
+### 3.10 CAN FD 아이 다이어그램 (`scope_canfd_eye_*`)
+
+용어:
+
+- **CAN / CAN FD**: 자동차에서 많이 쓰는 통신 버스. 두 선 CANH, CANL의 전압 차이로 0과 1을 보낸다.
+  CAN FD는 데이터 구간을 더 빠른 속도로 보낸다(중재 구간 = nominal, 데이터 구간 = data).
+- **아이 다이어그램(eye diagram)**: 수많은 비트를 한 비트 길이(UI) 단위로 잘라 겹쳐 그린 그림.
+  가운데가 눈처럼 크게 열려 있으면 신호가 깨끗하다.
+- **마스크(mask)**: 눈 가운데에 그리는 "들어오면 안 되는" 영역. 파형이 닿으면 hit(위반)으로 센다.
+- **UI**(unit interval): 한 비트의 시간.
+
+**주의**: 이 기능은 실제 CAN FD 버스에서 시험하지 않았다(6장). 터치 화면에는 이 화면으로 들어가는 메뉴가 없다.
+MCP 도구로만 켤 수 있다.
+
+#### 순서
+
+1단계. 프로브 연결: CH1을 CANH, CH2를 CANL에. 두 채널 같은 프로브 배율. 0.5~1 V/div 정도.
+
+```json
+scope_set_channel {"channel": "CH1", "enabled": true, "volts_per_div": 1}
+scope_set_channel {"channel": "CH2", "enabled": true, "volts_per_div": 1}
+scope_set_trigger {"total_samples": 16000}
+```
+
+2단계. 아이 설정. AI에게:
+
+> CAN FD 아이 설정해줘. 중재 500 kbit/s, 데이터 2 Mbit/s, 차동 측정, 데이터 구간을 봐줘.
+
+```json
+scope_canfd_eye_config {"defaults": true, "probe": "diff", "nominal_bps": 500000, "data_bps": 2000000, "phase": "data"}
+```
+
+응답의 `suggested_sample_rate`에 권장 샘플링 속도와 비트당 샘플 수가 나온다. 이 값으로 `scope_set_timebase`를 맞춘다.
+
+3단계. 시작. 스코프가 RUN 상태여야 아이가 쌓인다.
+
+> 아이 다이어그램 시작해줘.
+
+```json
+scope_acquisition_control {"action": "run"}
+scope_canfd_eye_control {"action": "start"}
+```
+
+4단계. 결과 보기.
+
+> 아이 결과 알려줘. / 아이 그림 보여줘.
+
+```json
+scope_canfd_eye_result {}
+scope_canfd_eye_result {"columns": true}
+scope_canfd_eye_image {}
+```
+
+5단계. 정리.
+
+```json
+scope_canfd_eye_control {"action": "pause"}
+scope_canfd_eye_control {"action": "reset"}
+scope_canfd_eye_control {"action": "exit"}
+```
+
+`action` 값: `"status"`(읽기만), `"start"`, `"resume"`, `"pause"`, `"reset"`(지도·카운터 초기화), `"exit"`(Scope 화면으로).
+
+자주 쓰는 설정 인자(전체는 도구 정의 참고):
+
+- `mask`: `"off"`, `"rect"`, `"hexagon"`. `mask_margin_pct`: -50 ~ 100.
+- `clock`: `"recovered"`(송신기 클럭을 따라감) / `"fixed"`(설정한 속도 고정, 속도 오차가 눈이 흐르는 모습으로 보임).
+- `persistence`: `"infinite"`, `"1s"`, `"5s"`, `"20s"`.
+- `criterion`: `"hits"` / `"waveforms"`, `fail_limit`, `stop_on_fail`, `test_waveforms`.
+- `sample_point_pct`: 10 ~ 95.
+
+보게 될 것:
+
+- `start`하면 스코프 화면이 아이 화면으로 바뀐다. Spectrum·Frequency response 화면은 닫히고 roll은 꺼진다.
+- 화면에 밀도 지도, 마스크, 카운터(검사한 파형 수, 실패 수, 비트 수, hit, PASS/FAIL)가 실시간으로 바뀐다.
+  벤치에서 카운터가 81 -> 208 파형으로 늘어나는 것을 확인했다(1 kHz 사각파 입력).
+- `scope_canfd_eye_image`는 PNG 그림과 숫자 결과를 함께 돌려준다. USB로 약 146 KB.
+- 설정 응답에는 항상 "defaults ... source is unverified (no ISO 11898 text checked)" caveat가 붙는다.
+- 속도·위상·프로브·클럭·레벨·범위를 바꾸면 지도와 카운터가 지워진다(`MAP_CLEARED`).
+  샘플 포인트·마스크·리밋·판정 기준은 카운터만 지운다(`COUNTS_CLEARED`).
+
+### 3.11 스코프 재부팅 (`scope_reboot`)
+
+**재부팅(REBOOT)**: 스코프가 스스로 다시 시작한다. 워치독(watchdog, 멈춤 감시 타이머)으로 칩을 리셋한다.
+그러면 SD 카드의 부팅 순서가 처음부터 다시 돌고, 카드 750번 섹터의 펌웨어가 실행된다.
+새 펌웨어를 카드에 쓴 뒤 전원을 손으로 껐다 켜지 않아도 된다.
+
+tier 3이라 **두 번** 불러야 한다.
+
+AI에게:
+
+> 스코프 재부팅해줘.
+
+1번째 호출(아무 일도 안 일어난다, 토큰만 받는다):
+
+```json
+scope_reboot {}
+```
+
+응답 예:
+
+```json
+{"confirmation_required": true, "token": "1a2b3c4d", "summary": "restart the scope (fw ... now); next boot: boot mode 4: the boot menu, ... preselected; ...; the USB port drops"}
+```
+
+2번째 호출(같은 인자 + 토큰, 120초 안에):
+
+```json
+scope_reboot {"confirm_token": "1a2b3c4d"}
+```
+
+다른 인자: `save_settings`(기본 true, 재부팅 전에 설정을 카드에 저장), `delay_ms`(0~5000),
+`wait`(기본 true, 돌아올 때까지 기다림), `timeout_s`(기본 30, 최대 120).
+
+부트 모드 바이트를 바꾸고 싶을 때만(영구 변경, 토큰 2개):
+
+```json
+scope_reboot {"set_boot_mode": "open_firmware"}
+scope_reboot {"set_boot_mode": "open_firmware", "confirm_token": "...", "boot_mode_token": "..."}
+```
+
+`set_boot_mode`: `"open_firmware"`(값 0) 또는 `"menu_then_open_firmware"`(값 4). 부트 모드는 4장에서 설명한다.
+
+보게 될 것:
+
+- USB가 잠깐 끊긴다. 스코프 화면이 꺼졌다가 부트 메뉴(모드 4)가 잠깐 보이고, 오픈 펌웨어가 저절로 뜬다.
+- 응답에 새 펌웨어 버전·빌드가 나온다. 벤치에서는 7.9초 만에 돌아왔다.
+- 버전·빌드가 이전과 같으면 "came back with the same firmware version and build" caveat가 붙는다.
+- 카드 750번에 올바른 이미지가 없으면 재부팅을 거절한다.
+
+---
+
+## 4. 펌웨어 업데이트 방법
+
+### 4.1 SD 카드 구조
+
+스코프는 SD 카드 앞부분의 정해진 **섹터**(512바이트 단위 칸)에서 부팅 프로그램을 읽는다.
+이 영역은 파일 시스템(FAT32) 앞에 있어서 PC 탐색기에서 보이지 않는다.
+
+| 섹터 | 내용 | 메모 |
+|---|---|---|
+| 0 | MBR(파티션 표) | 건드리지 않는다 |
+| 16 ~ 79 | 부트로더(bootloader) | 스코프가 켜지면 가장 먼저 도는 프로그램 |
+| 80 ~ 707 | 업데이터(updater) | |
+| 708 | 캘리브레이션(보정값) | **잃으면 보정 마법사를 다시 해야 한다** |
+| 709 | 스코프 설정 | |
+| 710 | 화면/터치 설정 + **부트 모드 바이트**(오프셋 31, 0부터 셈) | |
+| 750 ~ | 스코프 펌웨어(오픈 펌웨어 이미지) | 업데이트할 곳은 여기뿐 |
+| 16384 ~ | FAT32 파티션(사진·파형 저장) | 8 MiB 위치부터 |
+
+> **절대 하지 말 것**: 릴리스의 SD 패키지 전체를 `dd`로 카드에 쓰지 않는다.
+> 패키지 안의 708~710 자리는 0으로 차 있어서, 캘리브레이션·설정·부트 모드가 모두 지워진다.
+> 업데이트는 항상 750번 섹터에 스코프 이미지만 쓴다.
+
+### 4.2 부트 모드 바이트 (0과 4)
+
+섹터 710의 오프셋 31 바이트(0부터 셈)가 "켜질 때 무엇을 실행할지"를 정한다
+(`firmware/tools/make_sd_image.py` 설명, `protocol.boot_path` 기준).
+
+| 값 | 뜻 |
+|---|---|
+| 0 | 메뉴 없이 바로 오픈 펌웨어(섹터 750) |
+| 1 | 원래(stock) FNIRSI 펌웨어 |
+| 2 | FEL(칩의 USB 복구 모드) |
+| 3 | 업데이터(섹터 80) |
+| 4 이상 | 터치 부트 메뉴를 보여 준다. 미리 선택된 항목은 `값 & 3`. **4면 오픈 펌웨어가 선택된 상태** |
+
+쉽게 말하면:
+
+- **0**: 켜면 곧장 오픈 펌웨어. 메뉴가 안 보인다.
+- **4**(보통 카드): 켜면 메뉴가 잠깐 뜨고, 아무것도 안 누르면 몇 초 뒤 오픈 펌웨어가 저절로 시작한다.
+  필요하면 그 사이에 원래 펌웨어나 FEL을 고를 수 있다. 그래서 4가 더 안전하다.
+
+재부팅(REBOOT)은 이 바이트를 바꾸지 않는다. 읽어서 "다음 부팅이 어디로 가는지"만 알려 준다.
+1·2·3으로 가면 USB가 돌아오지 않는다.
+
+### 4.3 준비
+
+1. 펌웨어를 빌드한다(`firmware/scope`에서 `make gcc10`). 결과물: `firmware/scope/build-gcc10-pc/fnirsi_1013d.bin`.
+   자세한 건 [development.md](development.md).
+2. 스코프를 USB로 PC에 연결하고 오픈 펌웨어가 돌고 있어야 한다.
+3. **AI 에이전트의 MCP 서버를 잠시 멈춘다.** 시리얼 포트는 한 프로그램만 쓸 수 있다.
+   (MCP 서버는 30초 동안 쓰지 않으면 포트를 놓는다. `FNIRSI_MCP_IDLE_CLOSE_S`)
+4. 포트는 자동으로 찾는다(USB ID `1209:0001`). 못 찾으면 `--port /dev/cu.usbmodemXXXX`처럼 직접 준다.
+
+### 4.4 USB로 업데이트하기 (`fnirsi1013d-sd`)
+
+카드를 빼지 않고 USB로 쓴다. 저장소 체크아웃 안에서 실행한다고 가정한다.
+
+**1) 카드 상태 확인**
+
+```
+fnirsi1013d-sd info
+fnirsi1013d-sd info --verify
+```
+
+보게 될 것(형식 예시, 숫자는 카드마다 다르다):
+
+```
+card 31116288 sectors (15193 MiB), partition at 16384, write window [16, 16384), stage ... B
+  sector 16: eGON.BT0, length ..., checksum 0x........, checksum ok
+  sector 80: eGON.EXE, ...
+  sector 750: eGON.EXE, length 871424, checksum 0x........, checksum ok
+```
+
+`--verify`는 카드 위 이미지의 체크섬을 다시 계산한다. `checksum ok`이면 정상이다.
+
+**2) 리허설(dry run): 아무것도 쓰지 않는다**
+
+```
+fnirsi1013d-sd write firmware/scope/build-gcc10-pc/fnirsi_1013d.bin --sector 750 --dry-run
+```
+
+보게 될 것:
+
+```
+plan: 1702 sectors at 750 in ... piece(s), flags 0x0
+dry run: the firmware would accept this write; nothing written
+```
+
+(871,424 바이트 이미지 = 1702 섹터. 숫자는 이미지 크기에 따라 다르다.)
+
+**3) 실제 쓰기**
+
+```
+fnirsi1013d-sd write firmware/scope/build-gcc10-pc/fnirsi_1013d.bin --sector 750 --yes
+```
+
+- `--yes`가 없으면 "a real write needs --yes (try --dry-run first)"로 거절한다.
+- 그 다음 **직접 타자로 확인 문구를 입력**해야 한다. 키보드(표준 입력, stdin)에서 읽는다.
+
+```
+type 'WRITE 1702@750' to write the card: WRITE 1702@750
+```
+
+  문구는 `WRITE <섹터 수>@<시작 섹터>` 형식이다. 화면에 나온 그대로 입력한다. 다르면 "not confirmed; nothing written".
+
+- 쓰기 전에 그 자리의 원래 내용을 **백업**하고 검증한다.
+
+```
+backup verified: backups/sdcard/sd_750-2452_20261219-224828.bin sha256 ...
+written .../871424 B
+...
+written and read back identically: write ... s, compare ... s, total ... s
+```
+
+- 마지막 줄 "written and read back identically"는 다시 읽어서(read-back) 한 바이트도 다르지 않다는 뜻이다.
+- 실패하면 `FAILED:`로 시작하는 한 줄이 나오고 종료 코드 7(인자 오류는 2)이다.
+
+백업 폴더:
+
+- 기본: 저장소 체크아웃의 `backups/sdcard/`(체크아웃에서 실행할 때).
+- `--backup-dir <폴더>`로 바꿀 수 있다. wheel로 설치해서 체크아웃 밖에서 실행하면 `--backup-dir`가 필수다.
+- 파일 이름: `sd_<시작>-<끝>_<날짜-시각>.bin`. 이 벤치에서는 워크트리 위 작업 폴더의 `backups/`에
+  `sd_750-2394_...bin`, `sd_750-2452_...bin`이 남아 있다.
+
+**4) 새 펌웨어로 다시 시작**
+
+실행 중인 펌웨어에 REBOOT가 있으면(프로토콜 1.36 이상, caps `REBOOT`), 쓰기와 재시작을 한 번에 한다.
+
+```
+fnirsi1013d-sd write firmware/scope/build-gcc10-pc/fnirsi_1013d.bin --sector 750 --yes --reboot
+```
+
+- 검증된 쓰기 뒤에 스코프를 재시작하고, 포트가 돌아오길 기다린 뒤 새 버전·빌드를 출력한다.
+- 기다리는 시간은 `--reboot-timeout`(기본 30초).
+- `--dry-run`과 `--reboot`는 함께 못 쓴다.
+
+같은 일을 `fnirsi1013d-flash`로도 할 수 있다(이미지 기본값이 위 빌드 결과물이다).
+
+```
+fnirsi1013d-flash --persist-only --reboot
+```
+
+### 4.5 처음 한 번은 전원을 손으로 껐다 켠다
+
+지금 스코프에서 도는 펌웨어에 아직 REBOOT가 없으면(예: 릴리스 0.4.4, 프로토콜 1.32), `--reboot`는 쓸 수 없다.
+
+```
+FAILED: --reboot: firmware 0.4.4 has no REBOOT (protocol 1.36); nothing written
+```
+
+이때는 이렇게 한다.
+
+1. `--reboot` 없이 쓴다: `fnirsi1013d-sd write ... --sector 750 --yes`
+2. 스코프 전원을 손으로 끄고 다시 켠다.
+3. 부트 메뉴가 뜨면(모드 4) 기다리거나 오픈 펌웨어를 누른다.
+4. 새 펌웨어가 뜨면 그다음부터는 `--reboot`와 `scope_reboot`를 쓸 수 있다.
+
+### 4.6 업데이트 후 확인
+
+AI에게:
+
+> 스코프 정보 알려줘.
+
+```json
+scope_info {}
+```
+
+펌웨어 버전·빌드, 프로토콜 버전(1.36), caps 목록에 `UI_CONTROL`, `UI_DISPLAY`, `CANFD_EYE`, `REBOOT`가 보이면 이 브랜치의 기능이 모두 들어간 것이다.
+
+---
+
+## 5. 복구 방법
+
+### 5.1 업데이트 후 스코프가 부팅하지 않을 때
+
+먼저 침착하게. 캘리브레이션(708)·설정(709)·부트 모드(710)는 750번 쓰기로 건드리지 않았다.
+보통은 750번의 이미지만 되돌리면 된다.
+
+**A. 부트 메뉴는 뜨는 경우(모드 4)**
+
+- 메뉴에서 원래(stock) 펌웨어를 골라 스코프 자체가 살아 있는지 확인할 수 있다.
+- 오픈 펌웨어만 안 뜨는 것이면 아래 B로 이미지를 되돌린다.
+
+**B. 카드를 Mac에 꽂아 백업으로 되돌리기**
+
+1. 스코프 전원을 끄고 SD 카드를 뺀다. 카드 리더로 Mac에 꽂는다.
+2. 카드의 장치 이름을 찾는다.
+
+```
+diskutil list external
+```
+
+보게 될 것: `/dev/disk4 (external, physical)` 같은 줄과 그 아래 FAT32 파티션.
+크기를 보고 **반드시 SD 카드가 맞는지** 확인한다. 잘못 고르면 다른 디스크를 망가뜨린다.
+
+3. 파티션 마운트를 해제한다(꺼내기가 아니라 마운트만 해제).
+
+```
+diskutil unmountDisk /dev/disk4
+```
+
+4. 마지막으로 정상이던 이미지 백업을 750번에 쓴다. 백업 파일은 `fnirsi1013d-sd`가 쓰기 전에 남긴
+   `sd_750-..._....bin`이다. `--scope`는 파일 앞의 eGON 헤더를 검사하고 그 길이만큼만 쓴다.
+
+```
+sudo python3 firmware/tools/make_sd_image.py write --device /dev/disk4 --scope <백업 폴더>/sd_750-2394_20261219-213425.bin --dry-run
+sudo python3 firmware/tools/make_sd_image.py write --device /dev/disk4 --scope <백업 폴더>/sd_750-2394_20261219-213425.bin
+```
+
+- 실제 쓰기 때는 "Type the device path again to confirm:"이 나온다. `/dev/disk4`를 그대로 입력한다.
+- 쓰기 전에 섹터 0부터 쓰는 영역 끝까지를 `--backup-dir`(기본: 저장소의 `backups/`)에 백업한다.
+- 끝에 "written and verified"가 나오면 성공이다.
+- 부트 모드만 고칠 때: `--boot-mode 4`(섹터 710의 오프셋 31 바이트만 바꾸고 나머지는 그대로 둔다).
+
+5. `diskutil eject /dev/disk4`로 꺼내고 스코프에 꽂아 켠다.
+
+`[미검증]` 이 문서의 Mac 명령 순서(`/dev/diskN` 사용, `sudo`)는 이 문서를 쓰면서 실제로 실행해 보지 않았다.
+`make_sd_image.py`의 설명은 Linux(`/dev/sdX`)와 Windows만 예로 든다. 처음엔 꼭 `--dry-run`부터 한다.
+
+**C. 카드를 빼지 않는 방법(참고)**
+
+- 오픈 펌웨어가 하나라도 뜨면, USB로 백업을 다시 쓸 수 있다:
+  `fnirsi1013d-sd write <백업 파일> --sector 750 --yes` 또는 `fnirsi1013d-flash --restore <백업 파일>`
+  (`--restore`는 파일 이름 `sd_<시작>-<끝>_...bin`에 적힌 섹터에 되쓴다).
+- 부트 메뉴에서 FEL을 고르면 `fnirsi1013d-flash --no-fel`로 이미지를 RAM에 올려 실행할 수 있다(`sunxi-fel` 필요).
+  `[미검증]` 이 Mac에서 `sunxi-fel` 경로는 시험하지 않았다. 자세한 건 [development.md](development.md).
+
+### 5.2 FPGA 플래시는 건드리지 않는다
+
+- **FPGA**는 스코프 안에서 ADC 데이터를 받고 트리거를 거는 칩이다. 그 설정 파일(**비트스트림**, 0x153F)은
+  보드 위 작은 플래시 칩(25Q80)에 들어 있다.
+- 펌웨어 업데이트(SD 카드)는 이 칩을 **전혀 건드리지 않는다.** 이 문서의 어떤 절차도 FPGA 플래시를 쓰지 않는다.
+- FPGA 플래시를 다시 쓰려면 SPI 프로그래머와 납땜한 헤더가 필요하다. 필요할 때만, [guide/install.md](guide/install.md)와
+  [hardware-prep.md](hardware-prep.md)를 따른다.
+- 원래(stock) 펌웨어로 돌아가려면 처음에 떠 둔 FPGA 백업이 필요하다. 이 벤치의 백업은 작업 폴더의 `backups/`에
+  `20261219_fpga-flash_A.bin`, `..._B.bin`(두 번 읽어 같은지 확인한 것), `..._after-0x153f.bin`으로 있다.
+  지우지 않는다.
+
+### 5.3 원래 v0.4.4 릴리스 파일
+
+- 원본: GitHub 저장소 releases 페이지의 v0.4.4
+  (`fnirsi_1013d-fw-0.4.4.bin`, `fnirsi_1013d-sdtools-0.4.4.zip`, `fnirsi_1013d-fpga-al3-0x153f-flash1m.bin`,
+  `fnirsi1013d-0.4.4-py3-none-any.whl`, `SHA256SUMS`, `BITSTREAMS.md`).
+- 이 벤치의 사본: 작업 폴더의 `dl-v0.4.4/`.
+- 받은 파일은 `sha256sum -c SHA256SUMS --ignore-missing`로 확인한다. Mac에서는 `shasum -a 256 <파일>`의 결과를
+  `SHA256SUMS`의 값과 눈으로 비교해도 된다.
+- 0.4.4로 되돌리려면 `fnirsi_1013d-fw-0.4.4.bin`을 750번에 쓴다(4.4절과 같은 방법). 0.4.4에는 REBOOT가 없으므로
+  그 뒤로는 전원을 손으로 껐다 켜야 한다.
+
+---
+
+## 6. 알려진 한계·미검증
+
+솔직하게 적는다. 아래 항목은 "코드와 호스트 테스트는 있지만 실제 스코프에서 충분히 확인하지 않은 것"이다.
+
+**CAN FD 아이 (P4)**
+
+- `[미검증]` 실제 CAN FD 버스로 시험하지 않았다. 실제 스코프에서는 **1 kHz 사각파**로만 돌려 봤다
+  (카운터가 실시간으로 늘어나는 것까지 확인).
+- 터치 화면에는 아이 화면으로 들어가는 메뉴가 없다. MCP 도구로만 켜고 끈다.
+- `[미검증]` 전압 기본값(임계값, 밴드, 마스크)과 관례적인 샘플 포인트(nominal 80 %, data 75 %)는
+  ISO 11898-2 원문과 대조하지 않았다. 출처 미확인 기본값이다. 마스크는 사용자가 정하는 금지 영역이지 표준 적합성 마스크가 아니다.
+- 하드웨어 한계: 8비트 ADC, 약 30 MHz 대역폭, 채널당 200 MSa/s, 한 캡처 16,382 샘플, 시리얼 트리거 없음.
+  데이터 속도 약 5 Mbit/s 이상이면 비트당 샘플이 너무 적다.
+
+**REBOOT**
+
+- 실제 스코프에서 **한 번** 확인했다: 7.9초 만에 돌아왔고, 부트 모드 4에서 메뉴가 저절로 오픈 펌웨어를 시작했다.
+- 반복 시험(여러 번 연속, 부트 모드 0)은 아직 없다.
+
+**화면 제어 (P1, P2)**
+
+- X-Y는 CH2가 켜져 있어야 한다.
+- Roll은 느린 스트림으로 그린다. 빠른 신호를 roll로 보면 **에일리어싱**(실제와 다른 느린 가짜 파형)이 보일 수 있다.
+  빠른 신호는 보통 Scope 화면으로 본다.
+- `[미검증]` 실제 스코프에서 아직 확인하지 않은 것: UI Average, Always 50 %, MATH, 측정 카드(`scope_cards`),
+  밝기(`grid_brightness`, `screen_brightness`), 레코드 위치(`record_position`).
+- 실제 스코프에서 확인한 것: 커서(화면에 T / F / Y 값 표시).
+
+---
+
+## 7. 자주 겪는 문제 (FAQ)
+
+**Q. 도구가 "this firmware does not report caps bit 30 CANFD_EYE"라며 거절한다.**
+A. 스코프의 펌웨어가 이 브랜치 이전 것이다. 4장대로 업데이트하고 `scope_info`로 caps를 확인한다.
+`scope_view` 등도 같은 이유로 거절될 수 있다(caps bit 28 / 29).
+
+**Q. `fnirsi1013d-sd`가 "cannot connect"나 "no scope serial port (1209:0001) found"를 낸다.**
+A. MCP 서버나 다른 프로그램이 포트를 잡고 있을 수 있다. 에이전트를 잠시 멈추거나 30초 기다린다.
+USB 케이블과 스코프가 오픈 펌웨어로 떠 있는지 확인한다. 그래도 안 되면 `--port`로 포트를 직접 준다.
+
+**Q. `fnirsi1013d-sd write`가 "a real write needs --yes"라고 한다.**
+A. 의도된 안전장치다. 먼저 `--dry-run`, 그 다음 `--yes`를 붙여 실행하고 확인 문구를 입력한다.
+
+**Q. "pass --backup-dir"가 나온다.**
+A. 저장소 체크아웃 밖(wheel 설치)에서 실행해서 기본 백업 폴더가 없다. `--backup-dir ~/fnirsi-backups`처럼 준다.
+
+**Q. 확인 문구를 넣었는데 "not confirmed; nothing written".**
+A. 화면에 나온 `WRITE <수>@<섹터>`와 글자 하나까지 같아야 한다. 아무것도 쓰지 않았으니 다시 하면 된다.
+
+**Q. 재부팅 뒤 USB가 돌아오지 않는다.**
+A. 부트 모드 바이트가 1·2·3이면 오픈 펌웨어로 가지 않는다(원래 펌웨어, FEL, 업데이터).
+스코프 화면을 보고, 필요하면 카드를 Mac에서 `make_sd_image.py write --device ... --boot-mode 4`로 고친다(5장).
+`--reboot-timeout`이 너무 짧았을 수도 있다.
+
+**Q. `scope_reboot`를 불렀는데 아무 일도 안 일어난다.**
+A. 정상이다. 첫 호출은 토큰만 준다. 같은 인자에 `confirm_token`을 붙여 120초 안에 다시 부른다.
+
+**Q. roll을 켜려는데 거절된다.**
+A. 호스트 단일 캡처가 대기 중이면 roll과 스펙트럼 전환이 거절된다. `scope_acquisition_control {"action": "stop"}` 후 다시 한다.
+
+**Q. 스펙트럼 span을 바꾸려는데 거절된다.**
+A. span과 centre는 스펙트럼이 화면에 있어야 한다. `"mode": "spectrum"`을 같이 준다.
+
+**Q. 아이 화면에서 원래 화면으로 돌아가고 싶다.**
+A. `scope_canfd_eye_control {"action": "exit"}`. 데이터는 그대로 읽을 수 있다.
+
+**Q. 아이 카운터가 늘지 않는다.**
+A. 스코프가 RUN이어야 한다(`scope_acquisition_control {"action": "run"}`). `pause` 상태면 `resume`.
+
+**Q. 화면이 거의 검다.**
+A. `screen_brightness`를 0 근처로 했을 수 있다. `scope_display {"screen_brightness": 80}`.
+
+**Q. 내가 터치로 바꾼 설정을 AI가 되돌렸다(또는 반대).**
+A. 둘은 같은 설정을 공유하고 나중에 바꾼 쪽이 이긴다. AI에게 현재 상태를 인자 없이 읽어 보라고 한다.
+
+---
+
+## 8. 용어집
+
+| 용어 | 뜻 |
+|---|---|
+| 오실로스코프(스코프) | 전압을 시간에 따라 그려 주는 측정기 |
+| 펌웨어 | 기기 안에서 도는 프로그램 |
+| 오픈 펌웨어 | 이 저장소에서 만든, SD 카드에서 부팅하는 펌웨어 |
+| stock 펌웨어 | 제조사 원래 펌웨어. 스코프 내부 플래시에 그대로 있다 |
+| MCP | AI가 외부 프로그램의 도구를 부르는 표준 방식 |
+| MCP 서버 | `fnirsi1013d-mcp`. 스코프 기능을 AI 도구로 내놓는 PC 프로그램 |
+| 도구(tool) | AI가 부를 수 있는 기능 하나. 예: `scope_view` |
+| tier | 도구의 안전 등급. 0 읽기, 1 설정 변경, 3 확인 토큰 필요 |
+| 확인 토큰 | tier 3 도구를 실제로 실행하려면 다시 보내야 하는 8자리 값. 120초 유효 |
+| 프로토콜 1.36 | PC와 스코프가 USB로 주고받는 명령 규약의 버전 |
+| caps 비트 | 펌웨어가 지원 기능을 알리는 플래그. 28 UI_CONTROL, 29 UI_DISPLAY, 30 CANFD_EYE, 31 REBOOT |
+| CH1, CH2 | 스코프의 입력 채널 1, 2 |
+| RUN / STOP | 스코프가 계속 측정 중 / 멈춤 |
+| 트리거 | 파형을 화면에 고정하는 기준 조건(예: 전압이 올라가며 어떤 값을 지날 때) |
+| div(칸) | 화면 격자 한 칸 |
+| FFT | 시간 파형을 주파수 성분으로 바꾸는 계산 |
+| 스펙트럼 / 워터폴 / 밀도 | 주파수별 세기 / 그것을 시간 순으로 쌓은 것 / 자주 나온 정도를 색으로 |
+| 디지털 포스퍼 | 자주 지나간 픽셀을 밝게 그리는 잔상 표시 |
+| Roll | 파형이 화면을 계속 흘러가는 느린 표시 |
+| X-Y | CH1을 가로, CH2를 세로로 그리는 표시 |
+| 에일리어싱 | 샘플이 너무 드물어 실제와 다른 느린 가짜 파형이 보이는 현상 |
+| 커서 | 화면의 기준선. 두 선 사이의 시간·전압 차이를 읽는다 |
+| REF | 찍어 둔 기준 파형 |
+| MATH | 두 파형의 합·차·곱·나눗셈 파형 |
+| 측정 카드 | 화면 아래의 측정값 상자 |
+| CAN / CAN FD | 차량용 통신 버스 / 데이터 구간이 더 빠른 확장판 |
+| CANH, CANL | CAN 버스의 두 선 |
+| 아이 다이어그램 | 비트를 겹쳐 그린 눈 모양 그림. 많이 열릴수록 좋은 신호 |
+| UI | 한 비트의 시간 |
+| 마스크 | 아이 가운데의 금지 영역. 파형이 닿으면 hit |
+| 샘플 포인트 | 수신기가 비트 값을 읽는 위치(비트 길이의 %) |
+| 섹터 | SD 카드의 512바이트 단위 칸 |
+| 부트로더 | 전원이 켜지면 가장 먼저 도는 작은 프로그램(섹터 16) |
+| 부트 모드 바이트 | 섹터 710의 오프셋 31 바이트(0부터 셈). 켤 때 무엇을 실행할지 정한다(0 바로 오픈 펌웨어, 4 메뉴 후 오픈 펌웨어) |
+| eGON | 이 칩(Allwinner F1C100s)이 부팅 이미지에 쓰는 헤더 형식 |
+| dry run | 리허설. 검사만 하고 아무것도 쓰지 않는다 |
+| read-back 검증 | 쓴 뒤 다시 읽어 똑같은지 비교하는 것 |
+| 워치독 | 멈춤을 감시하는 타이머. REBOOT는 이것으로 칩을 리셋한다 |
+| FEL | 칩에 내장된 USB 복구 모드 |
+| FPGA / 비트스트림 | ADC 데이터를 다루는 칩 / 그 칩의 설정 파일(0x153F). 업데이트 때 건드리지 않는다 |
+| 캘리브레이션 | 채널별 보정값(섹터 708). 잃으면 보정 마법사를 다시 한다 |
+
+더 자세한 영어 자료: [mcp-tools.md](mcp-tools.md)(도구와 안전 등급), [protocol.md](protocol.md)(프로토콜 76~79행),
+[glossary.md](glossary.md)(신호 경로 용어), [guide/install.md](guide/install.md)(설치),
+[plans/canfd-eye-design.md](plans/canfd-eye-design.md)(CAN FD 아이 설계).
