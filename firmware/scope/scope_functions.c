@@ -4860,6 +4860,11 @@ void scope_save_view_item_file(int32 type)
         //Write the pixel data
         result = f_write(&viewfp, (uint8 *)maindisplaybuffer, PICTURE_DATA_SIZE, 0);
       }
+
+      //SAVE_PICTURE (protocol 1.37): f_write answers FR_OK with fewer bytes on a full card; the file must hold the
+      //whole bitmap, else "Failed to write to file" (the button showed "saved" for a truncated file before)
+      if((result == FR_OK) && (f_size(&viewfp) != PICTURE_FILE_SIZE))
+        result = FR_DENIED;
     }
     //For pictures the bitmap header and the screen data needs to be written
     else if(type == VIEW_TYPE_WAVEFORM)
@@ -4912,6 +4917,48 @@ void scope_save_view_item_file(int32 type)
     //Load the thumbnail file
     scope_load_thumbnail_file();
   }
+}
+
+//----------------------------------------------------------------------------------------------------------------------------------
+//SAVE_PICTURE (protocol 1.37): scope_display_file_status_message records the messages instead of waiting for a touch
+
+static uint8 scope_file_msg_quiet;          //1 while a host save runs
+static uint8 scope_file_msg_saved;          //MESSAGE_SAVE_SUCCESSFUL shown
+static int8  scope_file_msg_first;          //first failure message shown, -1 none
+static int8  scope_file_msg_last;           //last failure message shown, -1 none
+static char  scope_file_msg_name[33];       //the file name the success message showed
+
+int32 scope_save_picture_quiet(char *name, uint32 name_max, uint16 *notice)
+{
+  uint32 i;
+
+  scope_file_msg_quiet   = 1;
+  scope_file_msg_saved   = 0;
+  scope_file_msg_first   = -1;
+  scope_file_msg_last    = -1;
+  scope_file_msg_name[0] = 0;
+
+  scope_save_view_item_file(VIEW_TYPE_PICTURE);
+
+  scope_file_msg_quiet = 0;
+  *notice = 0;
+
+  if(name_max)
+    name[0] = 0;
+
+  if(!scope_file_msg_saved)
+    return((scope_file_msg_last > 0) ? scope_file_msg_last : MESSAGE_FILE_SYSTEM_FAILED);
+
+  for(i=0;(i + 1 < name_max) && scope_file_msg_name[i];i++)
+    name[i] = scope_file_msg_name[i];
+
+  if(name_max)
+    name[i] = 0;
+
+  if(scope_file_msg_first > 0)
+    *notice = (uint16)scope_file_msg_first;
+
+  return(0);
 }
 
 //----------------------------------------------------------------------------------------------------------------------------------
@@ -6064,6 +6111,32 @@ void scope_display_file_status_message(int32 msgid, int32 alwayswait)
       display_text(270, 248, filenameRTC);//270 245
     }
     else display_text(270, 248, thumbnaildata->filename);
+
+  //SAVE_PICTURE (protocol 1.37): a host save records the message and shows it for 700 ms only, never waiting for a touch
+  if(scope_file_msg_quiet)
+  {
+    if(msgid == MESSAGE_SAVE_SUCCESSFUL)
+    {
+      uint32 i;
+
+      scope_file_msg_saved = 1;
+
+      //The name ends at its NUL (the RTC stamp after it is not part of it); no strncpy in this runtime
+      for(i=0;(i + 1 < sizeof(scope_file_msg_name)) && thumbnaildata->filename[i];i++)
+        scope_file_msg_name[i] = thumbnaildata->filename[i];
+
+      scope_file_msg_name[i] = 0;
+    }
+    else
+    {
+      if(scope_file_msg_first < 0)
+        scope_file_msg_first = (int8)msgid;
+
+      scope_file_msg_last = (int8)msgid;
+    }
+
+    checkconfirmation = 0;
+  }
 
   //Maybe wait for touch to continue in case of an error message
   if(checkconfirmation)

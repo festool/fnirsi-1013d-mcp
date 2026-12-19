@@ -3969,6 +3969,56 @@ static int h_save_report(pc_session *s, const uint8_t *req, uint32_t len, uint8_
   return PC_OK;
 }
 
+//SAVE_PICTURE (1.37, row 80): MENU > Save picture from the host. Request empty (extra bytes ignored, as SAVE_REPORT).
+//Response 56 bytes: u32 file bytes, u16 notice (PC_PIC_* shown before the save went through, 0 none), u16 name length,
+//char[48] name ("pictures/N.bmp", NUL-padded)
+static const char *pc_pic_text(int r)
+{
+  switch(r)
+  {
+    case PC_PIC_CREATE_FAILED: return "failed to create file";
+    case PC_PIC_WRITE_FAILED:  return "failed to write to file (card full?)";
+    case PC_PIC_READ_FAILED:   return "failed to read the thumbnail file";
+    case PC_PIC_DIR_FAILED:    return "failed to create directory";
+    case PC_PIC_FS_FAILED:     return "file system failure";
+    case PC_PIC_THUMB_CORRUPT: return "corrupt thumbnail file";
+    case PC_PIC_FULL:          return "thumbnail file is full (1000 pictures)";
+    default:                   return "picture file";
+  }
+}
+
+static int h_save_picture(pc_session *s, const uint8_t *req, uint32_t len, uint8_t *resp, uint32_t *rl)
+{
+  char     name[48];
+  uint16_t notice;
+  uint32_t i;
+  int      r;
+
+  (void)req; (void)len;
+
+  if(pc_hal_sd_sectors() == 0)
+    return pc_error(s, PC_E_IO, 0, "no card");
+
+  r = pc_hal_save_picture(name, sizeof(name), &notice);
+
+  if(r == PC_PIC_VIEWER)
+    return pc_error(s, PC_E_STATE, 0, "picture / waveform viewer open");
+
+  if(r)
+    return pc_error(s, PC_E_IO, (uint16_t)r, pc_pic_text(r));
+
+  memset(resp, 0, PC_SAVE_PIC_LEN);
+  pc_put_u32(resp, PC_PIC_BYTES);
+  pc_put_u16(resp + 4, notice);
+
+  for(i=0;(i<sizeof(name)) && name[i];i++)
+    resp[8 + i] = (uint8_t)name[i];
+
+  pc_put_u16(resp + 6, (uint16_t)i);
+  *rl = PC_SAVE_PIC_LEN;
+  return PC_OK;
+}
+
 #if PC_DEBUG
 static int h_debug_fpga(pc_session *s, const uint8_t *req, uint32_t len, uint8_t *resp, uint32_t *rl)
 {
@@ -4454,6 +4504,7 @@ static const pc_cmd_entry pc_cmds[] =
   { PC_CMD_SD_STAGE,     F_BUSY | F_BASIC,             PC_CAP_SD_SECTORS, h_sd_stage },   //memory copy only: timer poll
   { PC_CMD_SD_WRITE_SECTORS, F_BASIC,                  PC_CAP_SD_SECTORS, h_sd_write },
   { PC_CMD_SAVE_REPORT,  F_BASIC,                      PC_CAP_SD_SECTORS, h_save_report },
+  { PC_CMD_SAVE_PICTURE, F_BASIC,                      PC_CAP_SD_SECTORS, h_save_picture },   //1.37 (canfd-render)
   { PC_CMD_GET_GEN,      F_MODAL,                      0, h_get_gen },
   { PC_CMD_SET_GEN,      F_SCOPE,                      PC_CAP_GENERATOR, h_set_gen },
   { PC_CMD_GET_CAL,      F_MODAL | F_BASIC,            0, h_get_cal },      //sector 708: no FPGA

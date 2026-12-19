@@ -182,6 +182,11 @@ typedef struct
   uint32_t   report_len;
   uint32_t   report_writes;
   int        report_fail;           //FRESULT to return
+  uint32_t   pic_saves;             //1.37 pc_hal_save_picture calls that saved (the next file is pictures/<pic_saves + 1>.bmp)
+  uint32_t   pic_calls;             //  every call
+  int        pic_fail;              //  PC_PIC_* to return (nothing saved)
+  uint16_t   pic_notice;            //  notice of a save that went through
+  int        pic_viewer;            //  1: the picture / waveform viewer is open (PC_PIC_VIEWER)
 
   //Full-rate capture check (fw 0.2.62, enc_heal.h)
   int        enc_bad_arms;          //the next arms whose capture is garbled (-1: every one)

@@ -116,6 +116,12 @@ int32 scope_save_thumbnail_file(void);
 
 void scope_save_view_item_file(int32 type);
 
+//SAVE_PICTURE (protocol 1.37): the Save picture button's save for a host request. The messages show for 700 ms and never
+//wait for a touch (nobody may be at the scope). Returns 0 when "File saved successfully" showed (name = the thumbnail
+//file name, "\pictures\N.bmp"; *notice = the first failure message shown before it, 0 none), else the last failure
+//message's MESSAGE_* id (MESSAGE_FILE_SYSTEM_FAILED when none showed)
+int32 scope_save_picture_quiet(char *name, uint32 name_max, uint16 *notice);
+
 void scope_remove_item_from_thumbnails(uint32 delete);
 
 int32 scope_load_trace_data(void);

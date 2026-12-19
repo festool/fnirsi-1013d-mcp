@@ -16,7 +16,7 @@
 #define PC_MAGIC0                 0xA5
 #define PC_MAGIC1                 0x13
 #define PC_PROTO_MAJOR            1
-#define PC_PROTO_MINOR            36   //1.1: GET_STATUS pass times (fw 0.1.1); 1.2: GET_LINK_STATS (fw 0.1.4);
+#define PC_PROTO_MINOR            37   //1.1: GET_STATUS pass times (fw 0.1.1); 1.2: GET_LINK_STATS (fw 0.1.4);
                                         //1.3: shared control, SET_ACQ_STATE, GET_CAPTURE_INFO (fw 0.2.0),
                                         //     SD sector commands (fw 0.2.2); 1.4: EXT trigger (FPGA 0x1533, fw 0.2.9);
                                         //1.5: GET_EVENT_LOG (fw 0.2.12); 1.6: FFT_BENCH (fw 0.2.27);
@@ -85,6 +85,9 @@
                                         //canfd-p4 (merged after 1.36, row 79): EYE_* 0x0600..0x0604, the CAN / CAN FD
                                         //      eye view, caps bit 30 CANFD_EYE, display_mode 6. No minor of its own (the
                                         //      minor stays 36): hosts detect the eye by caps bit 30 only
+                                        //1.37 (canfd-render): SAVE_PICTURE, MENU > Save picture from the host (a
+                                        //      BMP of the screen on the card's FAT partition; cap SD_SECTORS, no new
+                                        //      cap bit: bits 0-31 are all used)
 
 #define PC_HDR_SIZE               16
 #define PC_CRC_SIZE               4
@@ -170,6 +173,7 @@
 #define PC_CMD_SD_STAGE           0x0502     //1.3: bytes into the 64 KiB write staging buffer
 #define PC_CMD_SD_WRITE_SECTORS   0x0503     //1.3: staged sectors to the card, read back and verified
 #define PC_CMD_SAVE_REPORT        0x0504     //1.16: diagnostics report text file on the card
+#define PC_CMD_SAVE_PICTURE       0x0505     //1.37: MENU > Save picture: the screen as pictures/N.bmp on the card
 #define PC_CMD_GET_GEN            0x0300
 #define PC_CMD_SET_GEN            0x0301
 #define PC_CMD_GET_CAL            0x0400

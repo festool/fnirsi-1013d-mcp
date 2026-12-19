@@ -176,7 +176,7 @@ static void test_info(void)
   setup(PC_FW_FPGA_VERSION);
   r = req(PC_CMD_GET_INFO, 0, 0);
   T_TRUE(r.ok); T_EQ(r.h.status, 0); T_EQ(r.len, PC_INFO_LEN);
-  T_EQ(r.p[0], 1); T_EQ(r.p[1], 36); T_EQ(pc_get_u16(r.p + 2), 512); T_EQ(pc_get_u32(r.p + 4), 66560);
+  T_EQ(r.p[0], 1); T_EQ(r.p[1], 37); T_EQ(pc_get_u16(r.p + 2), 512); T_EQ(pc_get_u32(r.p + 4), 66560);
   T_EQ(pc_get_u16(r.p + 8), PC_FW_FPGA_VERSION); T_EQ(r.p[10], 2); T_EQ(pc_get_u16(r.p + 12), 8192);
   caps = pc_get_u32(r.p + 20);
   //The capability word is the firmware's (PC_FW_FPGA_VERSION), never derived from the version word read
@@ -310,7 +310,7 @@ static void test_ascii_ver(void)
   pc_poll(&S, PC_CTX_MAIN);
   T_EQ(mock_nresps, 2);
   mock_resps[0].data[mock_resps[0].len - 1] = 0;
-  T_STR((char *)mock_resps[0].data, "#OK,FNIRSI-1013D-AI,fw=" PC_FW_VERSION ",proto=1.36,fpga=0x153f");
+  T_STR((char *)mock_resps[0].data, "#OK,FNIRSI-1013D-AI,fw=" PC_FW_VERSION ",proto=1.37,fpga=0x153f");
   T_MEM(mock_resps[1].data, "#ERR,UNKNOWN\n", 13);
 }
 
@@ -2550,7 +2550,7 @@ static void test_ext_trigger(void)
   r = req(PC_CMD_GET_INFO, 0, 0);
   T_EQ(r.p[10], 2); T_EQ(pc_get_u16(r.p + 12), 8192); T_EQ(pc_get_u16(r.p + 28), 16382);
   T_EQ(pc_get_u32(r.p + 20) & PC_CAP_EXT_TRIGGER, PC_CAP_EXT_TRIGGER);
-  T_EQ(r.p[1], 36);
+  T_EQ(r.p[1], 37);
 
   //Generator on, then EXT: the generator goes off
   memset(g, 0, 20); g[0] = 1; g[1] = 1;
@@ -3129,7 +3129,7 @@ static void test_integration_caps(void)
 
   setup(PC_FW_FPGA_VERSION);
   r = req(PC_CMD_GET_INFO, 0, 0);
-  T_EQ(r.h.status, 0); T_EQ(r.p[0], 1); T_EQ(r.p[1], 36); T_EQ(PC_PROTO_MINOR, 36);
+  T_EQ(r.h.status, 0); T_EQ(r.p[0], 1); T_EQ(r.p[1], 37); T_EQ(PC_PROTO_MINOR, 37);
   caps = pc_get_u32(r.p + 20);
   T_EQ(caps & (PC_CAP_UI_CONTROL | PC_CAP_UI_DISPLAY | PC_CAP_REBOOT),
        PC_CAP_UI_CONTROL | PC_CAP_UI_DISPLAY | PC_CAP_REBOOT);
@@ -3177,7 +3177,7 @@ static void test_fel_reset_stall(void)
   setup(PC_FW_FPGA_VERSION);
   r = req(PC_CMD_GET_INFO, 0, 0);
   T_TRUE(pc_get_u32(r.p + 20) & PC_CAP_ENTER_FEL);
-  T_EQ(r.p[1], 36);
+  T_EQ(r.p[1], 37);
   pc_put_u32(p, 0x12345678);
   r = req(PC_CMD_ENTER_FEL, p, 4);
   T_EQ(r.h.status, PC_E_BAD_ARG); T_EQ(mock.fel_entries, 0);
@@ -3684,7 +3684,7 @@ static void test_decim_fir_protocol(void)
   setup(PC_FW_FPGA_VERSION);
   r = req(PC_CMD_GET_INFO, 0, 0);
   T_EQ(pc_get_u32(r.p + 20) & (PC_CAP_DECIM | PC_CAP_FIR), PC_CAP_DECIM | PC_CAP_FIR);
-  T_EQ(r.p[1], 36);
+  T_EQ(r.p[1], 37);
   set_trigger(0x30, 0, 0, 0, 0, 3000, 6000, 0, 0, &r);
   T_EQ(r.h.status, 0);
   memset(p, 0, 4); p[0] = 2; p[1] = 0x08;
@@ -3791,7 +3791,7 @@ static void test_seq_segments(void)
 
   setup(PC_FW_FPGA_VERSION);
   r = req(PC_CMD_GET_INFO, 0, 0);
-  T_EQ(pc_get_u32(r.p + 20) & PC_CAP_SEQ, PC_CAP_SEQ); T_EQ(r.p[1], 36);
+  T_EQ(pc_get_u32(r.p + 20) & PC_CAP_SEQ, PC_CAP_SEQ); T_EQ(r.p[1], 37);
   r = status();
   //features: bits 0-8 of 1.26, bit 9 PEAK (fw-c6), bit 10 COUNTER (fw-c7), bit 11 LOGGER (fw-d4); 12 / 13 reserved
   T_EQ(r.len, PC_STATUS_LEN); T_EQ(pc_get_u16(r.p + 44), 0x0FFF); T_EQ(r.p[46], 0); T_EQ(r.p[47], 0);
@@ -5247,6 +5247,104 @@ static void test_diag_wire(void)
   T_EQ(r.h.status, PC_E_IO); T_EQ(pc_get_u16(r.p), 0);
 }
 
+//1.37 (row 80): SAVE_PICTURE, MENU > Save picture from the host: the answer, every error path, no SD sector command
+//behind it, a modal screen closed first, answered with a bitstream mismatch (F_BASIC)
+static void test_save_picture(void)
+{
+  static const char *texts[] = { 0, "failed to create file", 0, "failed to write to file (card full?)",
+                                 "failed to read the thumbnail file", 0, 0, "failed to create directory",
+                                 "file system failure", "corrupt thumbnail file", "thumbnail file is full (1000 pictures)" };
+  uint32_t reads, writes, i;
+  uint16_t seq;
+  resp_t   r;
+
+  setup(PC_FW_FPGA_VERSION);
+  reads  = mock.sd_reads;
+  writes = mock.sd_writes;
+
+  r = req(PC_CMD_SAVE_PICTURE, 0, 0);
+  T_EQ(r.h.status, 0); T_EQ(r.len, PC_SAVE_PIC_LEN); T_EQ(pc_get_u32(r.p), 768070u); T_EQ(pc_get_u16(r.p + 4), 0);
+  T_EQ(pc_get_u16(r.p + 6), 14); T_EQ(memcmp(r.p + 8, "pictures/1.bmp", 15), 0);
+  for(i=8 + 14;i<PC_SAVE_PIC_LEN;i++)
+    T_EQ(r.p[i], 0);
+
+  //A save that went through after a message (the thumbnail list was corrupt and reset): the notice says so
+  mock.pic_notice = PC_PIC_THUMB_CORRUPT;
+  r = req(PC_CMD_SAVE_PICTURE, "\x55\x66", 2);                    //extra bytes ignored
+  T_EQ(r.h.status, 0); T_EQ(pc_get_u16(r.p + 4), PC_PIC_THUMB_CORRUPT); T_EQ(memcmp(r.p + 8, "pictures/2.bmp", 15), 0);
+  mock.pic_notice = 0;
+
+  //Failures: E_IO with the scope's message as detail and text, nothing saved
+  for(i=1;i<sizeof(texts) / sizeof(texts[0]);i++)
+  {
+    if(!texts[i])
+      continue;
+
+    mock.pic_fail = (int)i;
+    r = req(PC_CMD_SAVE_PICTURE, 0, 0);
+    T_EQ(r.h.status, PC_E_IO); T_EQ(pc_get_u16(r.p), i);
+    T_EQ(r.len, 2 + strlen(texts[i])); T_EQ(memcmp(r.p + 2, texts[i], strlen(texts[i])), 0);
+  }
+  mock.pic_fail = 0;
+  T_EQ(mock.pic_saves, 2);
+
+  //The viewer open: E_STATE 0, nothing written
+  mock.pic_viewer = 1;
+  r = req(PC_CMD_SAVE_PICTURE, 0, 0);
+  T_EQ(r.h.status, PC_E_STATE); T_EQ(pc_get_u16(r.p), 0); T_EQ(mock.pic_saves, 2);
+  mock.pic_viewer = 0;
+
+  //The save is FatFs only: no SD sector read or write by the command
+  T_EQ(mock.sd_reads, reads); T_EQ(mock.sd_writes, writes);
+
+  //A menu open: it closes (1.23), then the main loop saves
+  mock.ui_modal   = 1;
+  mock.ui_cancels = 0;
+  mock.now       += PC_MODAL_MS + 1;
+  mock_clear_resps();
+  seq = next_seq++;
+  push_frame(PC_CMD_SAVE_PICTURE, seq, 0, 0);
+  ui_run_modal(50);
+  T_EQ(mock.ui_modal, 0); T_EQ(mock.ui_cancels, 1); T_EQ(mock.pic_saves, 2);
+  pc_poll(&S, PC_CTX_MAIN);
+  T_TRUE(find_resp(seq, &r)); T_EQ(r.h.status, 0); T_EQ(mock.pic_saves, 3);
+  T_EQ(memcmp(r.p + 8, "pictures/3.bmp", 15), 0);
+
+  //Not from the timer or a busy poll (main loop only)
+  {
+    uint32_t calls = mock.pic_calls;
+
+    mock_clear_resps();
+    seq = next_seq++;
+    push_frame(PC_CMD_SAVE_PICTURE, seq, 0, 0);
+    pc_poll(&S, PC_CTX_ISR);
+    pc_poll(&S, PC_CTX_BUSY);
+    T_EQ(mock.pic_calls, calls);
+    pc_poll(&S, PC_CTX_MAIN);
+    T_TRUE(find_resp(seq, &r)); T_EQ(r.h.status, 0); T_EQ(mock.pic_calls, calls + 1);
+  }
+
+  //No card: E_IO 0, the save not tried
+  {
+    uint32_t calls = mock.pic_calls;
+
+    mock.sd_sectors = 0;
+    r = req(PC_CMD_SAVE_PICTURE, 0, 0);
+    T_EQ(r.h.status, PC_E_IO); T_EQ(pc_get_u16(r.p), 0); T_EQ(mock.pic_calls, calls);
+  }
+
+  //Another bitstream: still answered (F_BASIC, the screen is the firmware's)
+  setup(0x153C);
+  T_EQ(S.var.mismatch, 1);
+  r = req(PC_CMD_SAVE_PICTURE, 0, 0);
+  T_EQ(r.h.status, 0);
+
+  //GET_INFO: proto 1.37 and the card cap the command is gated on
+  setup(PC_FW_FPGA_VERSION);
+  r = req(PC_CMD_GET_INFO, 0, 0);
+  T_EQ(r.p[1], 37); T_EQ(pc_get_u32(r.p + 20) & PC_CAP_SD_SECTORS, PC_CAP_SD_SECTORS);
+}
+
 //fw 0.2.66 Bode plot (protocol 1.20, row 60): both commands need the decimation filter (0x1534+); BODE_CTRL passes the
 //request through and turns the HAL's status into the reply; READ_BODE caps the rows to what fits; features bit 5
 static void test_bode(void)
@@ -5687,7 +5785,7 @@ static void test_logger(void)
 
   r = req(PC_CMD_GET_INFO, 0, 0);
   T_EQ(pc_get_u32(r.p + 20) & PC_CAP_LOGGER, PC_CAP_LOGGER);
-  T_EQ(r.p[1], 36);
+  T_EQ(r.p[1], 37);
   r = status();
   T_EQ(pc_get_u16(r.p + 44) & PC_FEAT_W_LOGGER, PC_FEAT_W_LOGGER);
 
@@ -6167,6 +6265,7 @@ static void test_eye_touch_path(void)
 int main(int argc, char **argv)
 {
   test_diag_wire();
+  test_save_picture();
   test_info();
   test_relay_cycle();
   test_modal_yield();

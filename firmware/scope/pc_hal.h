@@ -664,6 +664,12 @@ int      pc_hal_cal_prov(uint8_t *raw);
 //Report file (MAIN): write text to reports/report-PPPPP-NN.txt; returns 0 or the FatFs FRESULT (> 0), name NUL-terminated
 int      pc_hal_report_write(const char *text, uint32_t len, uint32_t power_on, char *name, uint32_t name_max);
 
+//SAVE_PICTURE (1.37, MAIN): MENU > Save picture: the screen as pictures/N.bmp (and its thumbnail in
+//pictures/bmp_thumbnails.sys) through FatFs, the messages shown for 700 ms without a touch wait. Returns 0 (name =
+//"pictures/N.bmp", *notice = PC_PIC_* of a message shown before the save went through, 0 none), PC_PIC_* (> 0) of the
+//failure, or PC_PIC_VIEWER (< 0) with the picture / waveform viewer open (nothing written)
+int      pc_hal_save_picture(char *name, uint32_t name_max, uint16_t *notice);
+
 //----------------------------------------------------------------------------------------------------------------------------------
 // SD card (MAIN context only: the driver is not reentrant). Return 0 or the negative driver error.
 

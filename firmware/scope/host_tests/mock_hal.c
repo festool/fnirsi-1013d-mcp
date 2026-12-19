@@ -2,6 +2,7 @@
 // mock_hal.c - host implementation of pc_hal.h: a small model of the scope, its FPGA ring and the USB transport.
 //----------------------------------------------------------------------------------------------------------------------------------
 
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <assert.h>
@@ -1196,6 +1197,26 @@ int pc_hal_report_write(const char *text, uint32_t len, uint32_t power_on, char 
   for(i=0;i<5;i++, p/=10)
     name[19 - i] = (char)('0' + p % 10);
 
+  return 0;
+}
+
+//SAVE_PICTURE (1.37): the target saves through FatFs (scope_save_picture_quiet); the mock numbers the files and returns
+//the configured failure. No SD sector is touched (mock.sd_writes stays)
+int pc_hal_save_picture(char *name, uint32_t name_max, uint16_t *notice)
+{
+  mock.pic_calls++;
+  *notice = 0;
+  name[0] = 0;
+
+  if(mock.pic_viewer)
+    return PC_PIC_VIEWER;
+
+  if(mock.pic_fail)
+    return mock.pic_fail;
+
+  mock.pic_saves++;
+  *notice = mock.pic_notice;
+  snprintf(name, name_max, "pictures/%u.bmp", (unsigned)mock.pic_saves);
   return 0;
 }
 

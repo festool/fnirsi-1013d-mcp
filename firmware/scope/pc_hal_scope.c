@@ -1698,6 +1698,55 @@ uint32_t pc_hal_sd_sectors(void)
   return cardsectors;
 }
 
+//SAVE_PICTURE (1.37): the button's save (statemachine.c, MENU > Save picture) with the file system's own write path:
+//FatFs on the mounted volume only (diskio.c), no sector command; a host request meanwhile gets E_BUSY "file save in
+//progress" as during the button's save
+typedef char pc_pic_codes_check[((PC_PIC_CREATE_FAILED == MESSAGE_FILE_CREATE_FAILED) &&
+                                 (PC_PIC_WRITE_FAILED == MESSAGE_FILE_WRITE_FAILED) &&
+                                 (PC_PIC_READ_FAILED == MESSAGE_FILE_READ_FAILED) &&
+                                 (PC_PIC_DIR_FAILED == MESSAGE_DIRECTORY_CREATE_FAILED) &&
+                                 (PC_PIC_FS_FAILED == MESSAGE_FILE_SYSTEM_FAILED) &&
+                                 (PC_PIC_THUMB_CORRUPT == MESSAGE_THUMBNAIL_FILE_CORRUPT) &&
+                                 (PC_PIC_FULL == MESSAGE_THUMBNAIL_FILE_FULL) &&
+                                 (PC_PIC_BYTES == PICTURE_FILE_SIZE)) ? 1 : -1];
+
+int pc_hal_save_picture(char *name, uint32_t name_max, uint16_t *notice)
+{
+  char   path[33];
+  uint32 i, o = 0;
+  int    hold, r;
+
+  *notice = 0;
+
+  if(name_max)
+    name[0] = 0;
+
+  //The viewer holds the thumbnail list and the file being shown: the button is not there either
+  if(viewactive != VIEW_NOT_ACTIVE)
+    return PC_PIC_VIEWER;
+
+  hold = pc_glue_ui_hold(PC_HOLD_SAVE);
+  r    = scope_save_picture_quiet(path, sizeof(path), notice);
+  pc_glue_ui_hold(hold);
+
+  if(r)
+    return r;
+
+  //"\pictures\N.bmp" -> "pictures/N.bmp"
+  for(i=0;path[i] && (o + 1 < name_max);i++)
+  {
+    if((i == 0) && (path[i] == '\\'))
+      continue;
+
+    name[o++] = (path[i] == '\\') ? '/' : path[i];
+  }
+
+  if(name_max)
+    name[o] = 0;
+
+  return 0;
+}
+
 int pc_hal_sd_read(uint32_t sector, uint32_t count, uint8_t *dst)
 {
   return (int)sd_card_read(sector, count, dst);

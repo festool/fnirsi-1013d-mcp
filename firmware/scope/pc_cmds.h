@@ -456,6 +456,20 @@ int      pc_ui_modal_pending(const pc_session *s);        //fw 0.2.94: 1 while a
                                   //went away, and the frozen screen must not stay frozen
 #define PC_STATE_LOGGING  9       //D4 logger: E_STATE detail of a command refused while logging
 #define PC_STATE_LOG_VIEW 10      //D4 logger: E_STATE detail of LOG_START outside the Scope view
+
+//SAVE_PICTURE (1.37, docs/protocol.md row 80): response length and the E_IO details = the scope's file message shown
+//(scope_functions.c MESSAGE_* ids, checked in pc_hal_scope.c); 0 = no card. PC_PIC_VIEWER: pc_hal_save_picture's
+//"viewer open" (E_STATE detail 0)
+#define PC_SAVE_PIC_LEN       56
+#define PC_PIC_BYTES          768070u   //the BMP file: 70-byte header + 800 x 480 RGB565
+#define PC_PIC_CREATE_FAILED  1         //"Failed to create file"
+#define PC_PIC_WRITE_FAILED   3         //"Failed to write to file" (also a full card: the file came out short)
+#define PC_PIC_READ_FAILED    4         //"Failed to read from file" (the thumbnail file)
+#define PC_PIC_DIR_FAILED     7         //"Failed to create directory"
+#define PC_PIC_FS_FAILED      8         //"File system failure"
+#define PC_PIC_THUMB_CORRUPT  9         //"Corrupt thumbnail file" (the list was reset; a notice when the save went on)
+#define PC_PIC_FULL           10        //"Thumbnail file is full": 1000 pictures in the list
+#define PC_PIC_VIEWER         (-1)
 #define PC_VIEW_LEN       64      //1.33: the GET_VIEW / SET_VIEW body (docs/protocol.md row 76)
 #define PC_VIEW_ST_HOST   0       //1.33 SET_VIEW E_STATE details: a host single pending and the time base would move,
 #define PC_VIEW_ST_BODE   1       //  the Frequency response view open (MODE not in the request),
