@@ -725,9 +725,9 @@ def _eye_result_dict(r: Any, cfg: Any) -> dict[str, Any]:
         caveats.append("auto setup: " + EYE.auto_status_text(st) + " (check the probes on CANH / CANL, that the bus "
                        "has traffic, and the channel scales; or set threshold_mv / band_mv by hand)")
     if st & EYE.AUTO_MASK_WARN:
-        caveats.append("auto setup: the keep-out mask does not fit the measured levels (its centre is more than a "
-                       "quarter swing off the threshold, or it is taller than the swing): set mask_centre_mv / "
-                       "mask_half_height_mv with scope_canfd_eye_config")
+        caveats.append("auto setup: the keep-out mask does not fit the measured levels (with its margin it comes "
+                       "within a tenth of the swing of the recessive or dominant level, so bits hit it): set "
+                       "mask_centre_mv near the threshold and mask_half_height_mv with scope_canfd_eye_config")
     if d["captures"] and not d["waveforms"]["tested"]:
         caveats.append("captures arrive but none had a usable bit run in the chosen phase: check bit rates, phase, "
                        "record length and the time base")

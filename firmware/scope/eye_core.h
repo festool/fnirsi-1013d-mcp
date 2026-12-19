@@ -69,7 +69,7 @@
 #define EYE_AUTO_MEASURING 0x02       //the bus levels are being measured (each capture until two levels are found)
 #define EYE_AUTO_LEVELS    0x04       //threshold, hysteresis, band and range were set from the measured levels
 #define EYE_AUTO_NO_SIGNAL 0x08       //EYE_AUTO_NOSIG_CAPS captures without two levels (still measuring until GIVEUP)
-#define EYE_AUTO_MASK_WARN 0x10       //the mask does not fit the measured levels (centre off the threshold, or too tall)
+#define EYE_AUTO_MASK_WARN 0x10       //the mask does not fit the measured levels (within a tenth of the swing of one)
 #define EYE_AUTO_TRIGGER   0x20       //the trigger level was set between the two levels of the trigger channel
 #define EYE_AUTO_CANCELLED 0x40       //levels, range, probe or defaults set by hand while measuring: measuring ended
 #define EYE_AUTO_NOSIG_CAPS 8
@@ -309,7 +309,7 @@ int      eye_mask_inside(int32_t dx_q16, int32_t dy_mv, int32_t w_q16, int32_t c
 int      eye_two_levels(const uint16_t *h, uint32_t nb, uint32_t min_sep, int32_t *lo_q4, int32_t *hi_q4);
 //The configuration the measured levels give (mV): threshold midway, hysteresis and the band's half width a tenth of
 //the swing (hysteresis 20 .. 2000), range half a swing beyond each level in 100 mV steps; the mask is not changed,
-//EYE_AUTO_MASK_WARN when its centre is more than a quarter swing off the threshold or it is taller than the swing.
+//EYE_AUTO_MASK_WARN when it (half height with its margin) comes within a tenth of the swing of either level.
 //Returns the status bits (EYE_AUTO_LEVELS | maybe MASK_WARN), 0 when the result would not pass eye_cfg_check.
 uint8_t  eye_auto_levels(const eye_cfg *cur, int32_t lo_mv, int32_t hi_mv, eye_cfg *out);
 

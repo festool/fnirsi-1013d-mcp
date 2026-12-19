@@ -450,7 +450,8 @@ def two_levels(h, nb: int, min_sep: int) -> tuple[int, int] | None:
 def auto_levels(cur: EyeConfig, lo_mv: int, hi_mv: int) -> tuple[int, EyeConfig | None]:
     """eye_auto_levels: (status bits AUTO_LEVELS | maybe AUTO_MASK_WARN, the configuration) or (0, None). Threshold
     midway, hysteresis and the band's half width a tenth of the swing (hysteresis 20 .. 2000 mV), range half a swing
-    beyond each level in 100 mV steps; the mask is kept (MASK_WARN when it does not fit)."""
+    beyond each level in 100 mV steps; the mask is kept (MASK_WARN when it, with its margin, comes within a tenth of
+    the swing of either level)."""
     a = hi_mv - lo_mv
     d = div_round(a, 10)
     thr = div_round(lo_mv + hi_mv, 2)
@@ -464,7 +465,8 @@ def auto_levels(cur: EyeConfig, lo_mv: int, hi_mv: int) -> tuple[int, EyeConfig 
     if n.check() is not None:
         return 0, None
     st = AUTO_LEVELS
-    if n.mask_shape != MASK_OFF and (4 * abs(n.mask_vc_mv - thr) > a or 2 * n.mask_hh_mv > a):
+    h = div_round(n.mask_hh_mv * (100 + n.mask_margin_pct), 100)   # mask_geo's half height
+    if n.mask_shape != MASK_OFF and (n.mask_vc_mv - h < lo_mv + d or n.mask_vc_mv + h > hi_mv - d):
         st |= AUTO_MASK_WARN
     return st, n
 

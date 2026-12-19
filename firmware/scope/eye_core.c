@@ -1056,9 +1056,15 @@ uint8_t eye_auto_levels(const eye_cfg *cur, int32_t lo_mv, int32_t hi_mv, eye_cf
   if(eye_cfg_check(&n) >= 0)
     return 0;
 
-  if((n.mask_shape != EYE_MASK_OFF) && ((4 * ((n.mask_vc_mv > thr) ? n.mask_vc_mv - thr : thr - n.mask_vc_mv) > a) ||
-                                        (2 * (int32_t)n.mask_hh_mv > a)))
-    st |= EYE_AUTO_MASK_WARN;
+  //The mask (with its margin, as mask_geo_get) must stay a tenth of the swing clear of both levels, else every bit
+  //would hit it
+  if(n.mask_shape != EYE_MASK_OFF)
+  {
+    int32_t h = (int32_t)eye_div_round((int64_t)n.mask_hh_mv * (100 + n.mask_margin_pct), 100);
+
+    if((n.mask_vc_mv - h < lo_mv + d) || (n.mask_vc_mv + h > hi_mv - d))
+      st |= EYE_AUTO_MASK_WARN;
+  }
 
   *out = n;
   return st;
