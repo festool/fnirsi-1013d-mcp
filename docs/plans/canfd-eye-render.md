@@ -102,6 +102,15 @@ of 30-60 ms. `eye_core.o` text 19,696 B (GCC10 -O3).
   hit cells and flattens the core to red, g 1.3 pushes them toward the background; g 1.0 (shipped) keeps the core
   readable.
 
+- Kept against later suggestions: 32 steps (owner: 16-32 steps; 128 only in `lut_32_64_128.png`); time-based decay
+  rather than per-capture factors (a per-capture factor of 0.98-0.995 would fade faster when the capture rate rises,
+  for example 5 vs 20 captures per second gives a 4x shorter half-life); no hysteresis on the p99.5 top (recomputed per
+  frame in 1/8-octave bins; flicker under decay to be watched on the panel); switching Classic clears the map (the
+  Graded map holds line cells, so sharing it would make Classic differ from the old picture).
+- Lines never span a gap: they join consecutive samples of one bit run only; the first sample of a run is a dot; a
+  phase wrap continues the line into the next UI copy (no diagonal across the view). The [1 2 1] / 4 spread has a
+  vertical sigma of 0.71 rows.
+
 ## 9. To check on the panel
 
 `pass_ms` with Graded at 5M and 8M, readability of faint steps and labels, legend placement against the numbers,
