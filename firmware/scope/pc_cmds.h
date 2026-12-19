@@ -147,6 +147,16 @@ uint32_t pc_auto_deadline_ms(uint32_t samples, uint32_t divider);
 //ENTER_FEL magic, 'FEL_' little-endian (P-8.8)
 #define PC_FEL_MAGIC      0x4C45465Fu
 
+//REBOOT (1.36, docs/protocol.md section 8.8 and row 77): magic 'BOOT' little-endian, flags, delay
+#define PC_REBOOT_MAGIC     0x544F4F42u
+#define PC_REBOOT_REQ_LEN   8
+#define PC_REBOOT_LEN       8           //response
+#define PC_REBOOT_F_SAVE    0x01        //request flags bit 0: save the settings (sector 709) first, as at power-off
+#define PC_REBOOT_DELAY_MAX 5000        //ms between the response leaving and the shutdown steps
+#define PC_REBOOT_RF_SAVE   0x01        //response flags: bit 0 the settings will be saved,
+#define PC_REBOOT_RF_BOOT   0x02        //  bit 1 sector 710 was read (byte 0 is its boot-mode byte)
+#define PC_REBOOT_BOOT_SECTOR 710
+
 //SD sector commands (protocol 1.3, section 14 row 40)
 #define PC_SD_WRITE_MAGIC 0x52574453u   //'SDWR' little-endian, required by SD_WRITE_SECTORS
 #define PC_SD_MAX_COUNT   128           //sectors per SD_READ_SECTORS / SD_WRITE_SECTORS (64 KiB)
@@ -380,6 +390,9 @@ typedef struct
 
   uint8_t    fel_pending;       //ENTER_FEL answered: jump once the response has left
   uint8_t    restart_pending;   //PC_DEBUG GET_HEALTH flag 0x80 answered: restart from RAM once the response has left
+  uint8_t    reboot_pending;    //1.36 REBOOT answered: reset once the response has left
+  uint8_t    reboot_flags;      //  PC_REBOOT_F_* as accepted
+  uint16_t   reboot_delay;      //  ms
 
   //SD write staging buffer (HAL owned)
   uint8_t   *sd_stage;

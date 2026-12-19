@@ -16,7 +16,7 @@
 #define PC_MAGIC0                 0xA5
 #define PC_MAGIC1                 0x13
 #define PC_PROTO_MAJOR            1
-#define PC_PROTO_MINOR            33   //1.1: GET_STATUS pass times (fw 0.1.1); 1.2: GET_LINK_STATS (fw 0.1.4);
+#define PC_PROTO_MINOR            36   //1.1: GET_STATUS pass times (fw 0.1.1); 1.2: GET_LINK_STATS (fw 0.1.4);
                                         //1.3: shared control, SET_ACQ_STATE, GET_CAPTURE_INFO (fw 0.2.0),
                                         //     SD sector commands (fw 0.2.2); 1.4: EXT trigger (FPGA 0x1533, fw 0.2.9);
                                         //1.5: GET_EVENT_LOG (fw 0.2.12); 1.6: FFT_BENCH (fw 0.2.27);
@@ -75,6 +75,9 @@
                                         //1.33 (ui-control-p1): GET_VIEW / SET_VIEW, the view as the touch UI sets it
                                         //      (display mode, roll, X-Y, phosphor, the spectrum's settings), caps bit 28
                                         //      UI_CONTROL; SET_TIMEBASE mode 0 takes the roll time bases 0..8
+                                        //1.36 (reboot-cmd): REBOOT, a watchdog reset through the card's boot chain
+                                        //      (caps bit 31 REBOOT). 1.34 / 1.35 are other branches' numbers: the minor
+                                        //      and the cap bit are to be reconciled when the branches merge
 
 #define PC_HDR_SIZE               16
 #define PC_CRC_SIZE               4
@@ -159,6 +162,7 @@
 #define PC_CMD_DEBUG_FPGA         0x0F00
 #define PC_CMD_ENTER_FEL          0x0F01
 #define PC_CMD_FFT_BENCH          0x0F02     //1.6: time the on-scope FFT (fw 0.2.27)
+#define PC_CMD_REBOOT             0x0F03     //1.36: watchdog reset, the card's boot chain starts again (cap REBOOT)
 
 //----------------------------------------------------------------------------------------------------------------------------------
 // Error codes (P-9)
@@ -211,6 +215,8 @@
                                                    //      drafts, cut with 0x153D's patterns, fw-nopat)
 #define PC_CAP_UI_CONTROL             (1u << 28)   //1.33: GET_VIEW / SET_VIEW, SET_TIMEBASE roll indices 0..8 (no FPGA
                                                    //      dependency; bits 25 and 26 keep their draft / planned names)
+#define PC_CAP_REBOOT                 (1u << 31)   //1.36: REBOOT (watchdog reset; no FPGA dependency). Bit chosen high so
+                                                   //      it does not collide with the 1.34 / 1.35 branches (bit 29 taken)
 
 //GET_STATUS bytes 44-45 / GET_DECIM bytes 32-33 (1.17): what the running bitstream has
 #define PC_FEAT_W_EXT_TRIGGER         0x0001       //0x1533+

@@ -162,6 +162,10 @@ typedef struct
   pc_hw_life life;
   uint32_t   life_clears;
   uint32_t   restart_tests;         //pc_hal_restart_test calls
+  uint32_t   reboots;               //1.36 pc_hal_reboot calls
+  uint32_t   reboot_save;           //  its save argument (last call)
+  uint32_t   reboot_delay;          //  its delay_ms (last call)
+  int        reboot_no_save;        //  1: pc_hal_reboot_save_ok answers 0 (a viewer open)
   int        prov_state;
   uint8_t    prov_raw[ACAL_PROV_BYTES];
   char      *report;                //last report text written (NUL-terminated)
