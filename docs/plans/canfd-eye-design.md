@@ -211,8 +211,9 @@ cumulative since the last reset in every mode.
 | **Total** | **about 201 KB** (exact numbers: `eye_core.h` `EYE_MEM_*`; the GCC 10 image's .bss growth is in work/build notes) |
 
 Code (measured, `build/obj`, default toolchain): `eye_core.o` 16,722 B text (the earlier 6-8 KB estimate was low),
-`eye_view.o` 3,896 B text and 198,688 B .bss (all static buffers above). GCC 10 image after the integration merge:
-849,408 B (integration 74da4b0) -> see the work notes for the merged size and sha256.
+`eye_view.o` 3,896 B text and 198,688 B .bss (all static buffers above); GCC 10: 15,838 B and 3,904 B. GCC 10 image,
+integration 74da4b0 -> this branch after the merge: 849,408 -> 871,424 B (+22,016); .elf text +21,872, data +120,
+.bss +198,688 B.
 
 CPU per capture [E, to be measured on the bench]: conversion and edges about 16k x 20-40 cycles, folding about 16k x 2
 map updates x 30-60 cycles plus the mask test: 2-6 ms at 600 MHz with the D-cache on (fw 0.2.48 [F]); painting 364 x
