@@ -113,6 +113,7 @@ void pc_variant_init(uint16_t version, pc_variant *v)
                   PC_CAP_COUNTER |                                                                     //C7 counter
                   PC_CAP_LOGGER |                                                                      //D4 logger
                   PC_CAP_UI_CONTROL |                                                                  //1.33 view
+                  PC_CAP_UI_DISPLAY |                                                                  //1.34 display, cards
                   PC_CAP_ENTER_FEL | PC_CAP_SHARED_MODE | PC_CAP_SD_SECTORS | PC_CAP_SCREENSHOT;
 
 #if PC_DEBUG
@@ -1986,6 +1987,240 @@ static int h_set_view(pc_session *s, const uint8_t *req, uint32_t len, uint8_t *
     s->tb_raw = 0;
 
   *rl = pc_view_body(resp, effects);
+  return PC_OK;
+}
+
+//GET_DISPLAY / SET_DISPLAY (1.34, cap UI_DISPLAY; docs/protocol.md row 77, docs/plans/ui-control-p2.md): grid, trace
+//style, brightness, the UI's Average, Always 50 % / the 50 % level / the Position presets, the cursors, the record
+//position, REF and MATH as the touch UI sets them. Body, PC_DISPLAY_LEN bytes: 0 u32 the mask (request) / the mask bits
+//accepted (response), 4 u32 the effects (PC_DISP_E_*), 8.. the fields. As SET_VIEW: every masked field and the state
+//rules are checked before anything changes, then pc_hal_display_set applies the fields in ascending bit order.
+static uint32_t pc_display_body(uint8_t *p, uint32_t effects)
+{
+  pc_hw_display d;
+
+  pc_hal_display_get(&d);
+  memset(p, 0, PC_DISPLAY_LEN);
+  pc_put_u32(p, PC_DISP_M_ALL);
+  pc_put_u32(p + 4, effects);
+  p[8]  = d.grid;
+  p[9]  = d.trace;
+  p[10] = d.grid_bright;
+  p[11] = d.screen_bright;
+  p[12] = d.average;
+  p[13] = d.avg_state;
+  p[14] = d.avg_log2n;
+  p[15] = d.always50;
+  p[16] = d.trig_position;
+  p[17] = d.tcursor;
+  p[18] = d.vcursor;
+  p[19] = d.cursor_lock;
+  pc_put_u16(p + 20, d.t1);
+  pc_put_u16(p + 22, d.t2);
+  pc_put_u16(p + 24, d.v1);
+  pc_put_u16(p + 26, d.v2);
+  pc_put_u32(p + 28, (uint32_t)d.hpos);
+  p[34] = d.ref_on;
+  p[35] = d.math_mode;
+  p[36] = d.math_a;
+  p[37] = d.math_b;
+  p[38] = d.state;
+  p[39] = d.ch_on;
+  pc_put_u16(p + 40, d.pretrigger);
+  pc_put_u16(p + 42, d.samplecount);
+  p[44] = d.trig_source;
+  p[45] = d.trig_mode;
+  return PC_DISPLAY_LEN;
+}
+
+static int h_get_display(pc_session *s, const uint8_t *req, uint32_t len, uint8_t *resp, uint32_t *rl)
+{
+  (void)s; (void)req; (void)len;
+  *rl = pc_display_body(resp, 0);
+  return PC_OK;
+}
+
+static int h_set_display(pc_session *s, const uint8_t *req, uint32_t len, uint8_t *resp, uint32_t *rl)
+{
+  uint32_t      mask = pc_get_u32(req);
+  pc_hw_display w, cur;
+  int           pending;
+  uint32_t      i;
+
+  if(len != PC_DISPLAY_LEN)
+    return pc_error(s, PC_E_BAD_LEN, 0, "64 bytes");
+
+  if(mask & ~PC_DISP_M_ALL)
+    return pc_error(s, PC_E_BAD_ARG, 0, "mask bits 0..18");
+
+  if(pc_get_u32(req + 4))
+    return pc_error(s, PC_E_BAD_ARG, 4, "effects must be 0");
+
+  memset(&w, 0, sizeof(w));
+  w.grid          = req[8];
+  w.trace         = req[9];
+  w.grid_bright   = req[10];
+  w.screen_bright = req[11];
+  w.average       = req[12];
+  w.always50      = req[15];
+  w.trig_position = req[16];
+  w.tcursor       = req[17];
+  w.vcursor       = req[18];
+  w.cursor_lock   = req[19];
+  w.t1            = pc_get_u16(req + 20);
+  w.t2            = pc_get_u16(req + 22);
+  w.v1            = pc_get_u16(req + 24);
+  w.v2            = pc_get_u16(req + 26);
+  w.hpos          = (int32_t)pc_get_u32(req + 28);
+  w.ref_clear     = req[32];
+  w.ref_copy      = req[33];
+  w.ref_on        = req[34];
+  w.math_mode     = req[35];
+  w.math_a        = req[36];
+  w.math_b        = req[37];
+
+  //Arguments, in field order (a one-byte on / off field above 1 is refused at its offset)
+  {
+    static const struct { uint32_t m; uint8_t off, max; } lim[] =
+    {
+      { PC_DISP_M_GRID, 8, 1 }, { PC_DISP_M_TRACE, 9, 2 }, { PC_DISP_M_GRID_BRIGHT, 10, 100 },
+      { PC_DISP_M_SCREEN_BRIGHT, 11, 100 }, { PC_DISP_M_AVERAGE, 12, 1 }, { PC_DISP_M_ALWAYS50, 15, 1 },
+      { PC_DISP_M_TRIG_POSITION, 16, 2 }, { PC_DISP_M_TCURSOR, 17, 1 }, { PC_DISP_M_VCURSOR, 18, 1 },
+      { PC_DISP_M_CURSOR_LOCK, 19, 1 },
+    };
+
+    for(i = 0; i < sizeof(lim) / sizeof(lim[0]); i++)
+      if((mask & lim[i].m) && (req[lim[i].off] > lim[i].max))
+        return pc_error(s, PC_E_BAD_ARG, lim[i].off, "value out of range");
+  }
+
+  if((mask & PC_DISP_M_TCURSOR_POS) && ((w.t1 < PC_DISP_T_MIN) || (w.t2 > PC_DISP_T_MAX) || (w.t1 >= w.t2)))
+    return pc_error(s, PC_E_BAD_ARG, 20, "time cursors 3 <= t1 < t2 <= 726");
+
+  if((mask & PC_DISP_M_VCURSOR_POS) && ((w.v1 < PC_DISP_V_MIN) || (w.v2 > PC_DISP_V_MAX) || (w.v1 >= w.v2)))
+    return pc_error(s, PC_E_BAD_ARG, 24, "volt cursors 49 <= v1 < v2 <= 449");
+
+  if((mask & PC_DISP_M_REF_CLEAR) && (w.ref_clear & ~0x03))
+    return pc_error(s, PC_E_BAD_ARG, 32, "ref_clear bits 0..1");
+
+  if((mask & PC_DISP_M_MATH_MODE) && (w.math_mode > 4))
+    return pc_error(s, PC_E_BAD_ARG, 35, "math mode 0..4");
+
+  if(mask & PC_DISP_M_MATH_SOURCES)
+  {
+    if(w.math_a > 3)
+      return pc_error(s, PC_E_BAD_ARG, 36, "math A 0..3");
+
+    if(w.math_b > 3)
+      return pc_error(s, PC_E_BAD_ARG, 37, "math B 0..3");
+  }
+
+  //State: what the touch UI would allow now
+  pc_hal_display_get(&cur);
+  pending = (s->acq_state == PC_ACQ_ARMED) || (s->acq_state == PC_ACQ_TRIGGERED);
+
+  if(pending && (mask & (PC_DISP_M_TRIG50 | PC_DISP_M_TRIG_POSITION)))
+    return pc_error(s, PC_E_STATE, PC_DISP_ST_HOST, "host capture pending");
+
+  if((cur.state & PC_DISP_S_BODE) && (mask & (PC_DISP_M_TRIG50 | PC_DISP_M_TRIG_POSITION | PC_DISP_M_HPOS)))
+    return pc_error(s, PC_E_STATE, PC_DISP_ST_BODE, "Frequency response open: close it first");
+
+  if((mask & PC_DISP_M_TRACE) && !(cur.state & PC_DISP_S_TRACE_OK))
+    return pc_error(s, PC_E_STATE, PC_DISP_ST_TRACE, "Trace style not available (X-Y, Sample Peak)");
+
+  if((mask & PC_DISP_M_AVERAGE) && !(cur.state & PC_DISP_S_AVG_OK))
+    return pc_error(s, PC_E_STATE, PC_DISP_ST_AVG, "Average not available (roll, Sample Peak)");
+
+  if((mask & PC_DISP_M_TRIG50) &&
+     (!(cur.state & PC_DISP_S_RUN) || (cur.state & PC_DISP_S_SPECTRUM) || (cur.trig_source > 1) ||
+      ((cur.state & PC_DISP_S_ROLL) && (cur.trig_mode == 0))))
+    return pc_error(s, PC_E_STATE, PC_DISP_ST_TRIG50, "50 % not available (STOP, Spectrum, EXT, roll Auto)");
+
+  if((mask & PC_DISP_M_HPOS) && (cur.state & (PC_DISP_S_ROLL | PC_DISP_S_XY)))
+    return pc_error(s, PC_E_STATE, PC_DISP_ST_HPOS, "record position not in roll / X-Y");
+
+  if((mask & PC_DISP_M_TRIG_POSITION) && (w.trig_position == 2) && (cur.samplecount <= 1000))
+    return pc_error(s, PC_E_STATE, PC_DISP_ST_RECORD, "record too short for 75 %");
+
+  if((mask & PC_DISP_M_REF_COPY) &&
+     (((w.ref_copy & 0x0F) && !(cur.ch_on & 1)) || ((w.ref_copy & 0xF0) && !(cur.ch_on & 2))))
+    return pc_error(s, PC_E_STATE, PC_DISP_ST_CH_OFF, "channel off");
+
+  *rl = pc_display_body(resp, pc_hal_display_set(&w, mask));
+  return PC_OK;
+}
+
+//GET_CARDS / SET_CARDS (1.34, cap UI_DISPLAY): the Spectrum and Frequency response MEASURES lists (the Scope's are
+//GET/SET_MEASURES), the Scope's measure sources. Body PC_CARDS_LEN bytes: 0 mask (request) / the bits accepted
+//(response), 1..3 the list lengths 4 / 5 / 10, 4.. the ranks, 27 / 28 the sources, 29 expanded (read only)
+static uint32_t pc_cards_body(uint8_t *p)
+{
+  pc_hw_cards c;
+
+  pc_hal_cards_get(&c);
+  memset(p, 0, PC_CARDS_LEN);
+  p[0] = PC_CARDS_M_ALL;
+  p[1] = PC_CARDS_SP_CH;
+  p[2] = PC_CARDS_SP_VIEW;
+  p[3] = PC_CARDS_BODE;
+  memcpy(p + 4, c.spec_ch[0], PC_CARDS_SP_CH);
+  memcpy(p + 8, c.spec_ch[1], PC_CARDS_SP_CH);
+  memcpy(p + 12, c.spec_view, PC_CARDS_SP_VIEW);
+  memcpy(p + 17, c.bode, PC_CARDS_BODE);
+  p[27] = c.source[0];
+  p[28] = c.source[1];
+  p[29] = c.expanded;
+  return PC_CARDS_LEN;
+}
+
+static int h_get_cards(pc_session *s, const uint8_t *req, uint32_t len, uint8_t *resp, uint32_t *rl)
+{
+  (void)s; (void)req; (void)len;
+  *rl = pc_cards_body(resp);
+  return PC_OK;
+}
+
+static int h_set_cards(pc_session *s, const uint8_t *req, uint32_t len, uint8_t *resp, uint32_t *rl)
+{
+  pc_hw_cards c;
+  uint32_t    i;
+
+  if(len != PC_CARDS_LEN)
+    return pc_error(s, PC_E_BAD_LEN, 0, "32 bytes");
+
+  if(req[0] & ~PC_CARDS_M_ALL)
+    return pc_error(s, PC_E_BAD_ARG, 0, "mask bits 0..4");
+
+  if(req[1] != PC_CARDS_SP_CH)
+    return pc_error(s, PC_E_BAD_ARG, 1, "4 items per spectrum channel");
+
+  if(req[2] != PC_CARDS_SP_VIEW)
+    return pc_error(s, PC_E_BAD_ARG, 2, "5 spectrum view items");
+
+  if(req[3] != PC_CARDS_BODE)
+    return pc_error(s, PC_E_BAD_ARG, 3, "10 Frequency response items");
+
+  for(i = 4; i < 27; i++)
+  {
+    uint8_t max = (i < 12) ? PC_CARDS_SP_CH : (i < 17) ? PC_CARDS_SP_VIEW : PC_CARDS_BODE;
+
+    if(req[i] > max)
+      return pc_error(s, PC_E_BAD_ARG, (uint16_t)i, "rank above the list's length");
+  }
+
+  if((req[27] > 4) || (req[28] > 4))
+    return pc_error(s, PC_E_BAD_ARG, (uint16_t)((req[27] > 4) ? 27 : 28), "source 0..4");
+
+  memset(&c, 0, sizeof(c));
+  memcpy(c.spec_ch[0], req + 4, PC_CARDS_SP_CH);
+  memcpy(c.spec_ch[1], req + 8, PC_CARDS_SP_CH);
+  memcpy(c.spec_view, req + 12, PC_CARDS_SP_VIEW);
+  memcpy(c.bode, req + 17, PC_CARDS_BODE);
+  c.source[0] = req[27];
+  c.source[1] = req[28];
+  pc_hal_cards_set(&c, req[0]);
+
+  *rl = pc_cards_body(resp);
   return PC_OK;
 }
 
@@ -3948,6 +4183,10 @@ static const pc_cmd_entry pc_cmds[] =
   { PC_CMD_SET_MEASURES, 0,                            0, h_set_measures },                   //1.32: the cards only
   { PC_CMD_GET_VIEW,     F_MODAL,                      PC_CAP_UI_CONTROL, h_get_view },       //1.33 (memory only)
   { PC_CMD_SET_VIEW,     0,                            PC_CAP_UI_CONTROL, h_set_view },       //1.33: not F_SCOPE (row 76)
+  { PC_CMD_GET_DISPLAY,  F_MODAL,                      PC_CAP_UI_DISPLAY, h_get_display },    //1.34 (memory only)
+  { PC_CMD_SET_DISPLAY,  0,                            PC_CAP_UI_DISPLAY, h_set_display },    //1.34: not F_SCOPE (row 77)
+  { PC_CMD_GET_CARDS,    F_MODAL,                      PC_CAP_UI_DISPLAY, h_get_cards },      //1.34 (memory only)
+  { PC_CMD_SET_CARDS,    0,                            PC_CAP_UI_DISPLAY, h_set_cards },      //1.34: the lists only
   { PC_CMD_GET_COUNTER,  F_MODAL,                      PC_CAP_COUNTER, h_get_counter },       //C7 counter (memory only)
   { PC_CMD_LOG_START,    F_SCOPE,                      PC_CAP_LOGGER, h_log_start },          //D4 logger
   { PC_CMD_LOG_READ,     0,                            PC_CAP_LOGGER, h_log_read },           //D4 logger (MAIN: the drain's ring)

@@ -122,6 +122,7 @@ Argument errors first, in field-offset order (the detail is the field's byte off
 | E_STATE | 4 | TRIG50 where the button does nothing: not running (the CTRL page's rule), a Spectrum view shows (the button is the Scope view's), trigger source EXT, or roll with trigger mode Auto (the channel menu's rule) |
 | E_STATE | 5 | HPOS in roll or X-Y (the record slider and the sideways drag are not there) |
 | E_STATE | 6 | REF_COPY from a channel that is off (a slot of an off channel would hold a stale trace) |
+| E_STATE | 7 | TRIG_POSITION 75 % with samplecount <= 1000 (the touch path's samplecount - 1000 would wrap) |
 | E_STATE | 9 | logging (generic) |
 | E_UNSUPPORTED | 0 | cap bit 29 clear (never on 1.34 firmware) |
 | E_UNSUPPORTED | 1 | FPGA bitstream mismatch (generic) |

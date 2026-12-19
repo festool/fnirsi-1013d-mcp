@@ -16,7 +16,7 @@
 #define PC_MAGIC0                 0xA5
 #define PC_MAGIC1                 0x13
 #define PC_PROTO_MAJOR            1
-#define PC_PROTO_MINOR            33   //1.1: GET_STATUS pass times (fw 0.1.1); 1.2: GET_LINK_STATS (fw 0.1.4);
+#define PC_PROTO_MINOR            34   //1.1: GET_STATUS pass times (fw 0.1.1); 1.2: GET_LINK_STATS (fw 0.1.4);
                                         //1.3: shared control, SET_ACQ_STATE, GET_CAPTURE_INFO (fw 0.2.0),
                                         //     SD sector commands (fw 0.2.2); 1.4: EXT trigger (FPGA 0x1533, fw 0.2.9);
                                         //1.5: GET_EVENT_LOG (fw 0.2.12); 1.6: FFT_BENCH (fw 0.2.27);
@@ -75,6 +75,10 @@
                                         //1.33 (ui-control-p1): GET_VIEW / SET_VIEW, the view as the touch UI sets it
                                         //      (display mode, roll, X-Y, phosphor, the spectrum's settings), caps bit 28
                                         //      UI_CONTROL; SET_TIMEBASE mode 0 takes the roll time bases 0..8
+                                        //1.34 (ui-control-p2): GET_DISPLAY / SET_DISPLAY (grid, trace style,
+                                        //      brightness, UI Average, 50 % trigger, cursors, record position, REF,
+                                        //      MATH) and GET_CARDS / SET_CARDS (the Spectrum and Frequency response
+                                        //      cards, the Scope's measure sources), caps bit 29 UI_DISPLAY
 
 #define PC_HDR_SIZE               16
 #define PC_CRC_SIZE               4
@@ -119,6 +123,10 @@
 #define PC_CMD_SET_MEASURES       0x0107     //1.32: choose and order them, Hide, expanded
 #define PC_CMD_GET_VIEW           0x0108     //1.33: display mode, roll, X-Y, phosphor, spectrum settings (cap UI_CONTROL)
 #define PC_CMD_SET_VIEW           0x0109     //1.33: the same, masked fields, as the touch UI's paths (cap UI_CONTROL)
+#define PC_CMD_GET_DISPLAY        0x010A     //1.34: grid, trace style, brightness, Average, 50 %, cursors, REF, MATH (cap UI_DISPLAY)
+#define PC_CMD_SET_DISPLAY        0x010B     //1.34: the same, masked fields, as the touch UI's paths (cap UI_DISPLAY)
+#define PC_CMD_GET_CARDS          0x010C     //1.34: the Spectrum / Frequency response cards, the Scope's sources
+#define PC_CMD_SET_CARDS          0x010D     //1.34: choose and order them (cap UI_DISPLAY)
 #define PC_CMD_ARM                0x0200
 #define PC_CMD_FORCE              0x0201
 #define PC_CMD_STOP               0x0202
@@ -211,6 +219,7 @@
                                                    //      drafts, cut with 0x153D's patterns, fw-nopat)
 #define PC_CAP_UI_CONTROL             (1u << 28)   //1.33: GET_VIEW / SET_VIEW, SET_TIMEBASE roll indices 0..8 (no FPGA
                                                    //      dependency; bits 25 and 26 keep their draft / planned names)
+#define PC_CAP_UI_DISPLAY             (1u << 29)   //1.34: GET/SET_DISPLAY, GET/SET_CARDS (no FPGA dependency)
 
 //GET_STATUS bytes 44-45 / GET_DECIM bytes 32-33 (1.17): what the running bitstream has
 #define PC_FEAT_W_EXT_TRIGGER         0x0001       //0x1533+

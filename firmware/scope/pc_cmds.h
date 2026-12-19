@@ -448,6 +448,16 @@ int      pc_ui_modal_pending(const pc_session *s);        //fw 0.2.94: 1 while a
 #define PC_VIEW_ST_BODE   1       //  the Frequency response view open (MODE not in the request),
 #define PC_VIEW_ST_SPEC   2       //  span / centre without the spectrum shown,
 #define PC_VIEW_ST_CH_OFF 3       //  an Analyse / history channel that is off
+#define PC_DISPLAY_LEN    64      //1.34: the GET_DISPLAY / SET_DISPLAY body (docs/protocol.md row 77)
+#define PC_CARDS_LEN      32      //1.34: the GET_CARDS / SET_CARDS body
+#define PC_DISP_ST_HOST   0       //1.34 SET_DISPLAY E_STATE details: a host single pending (TRIG50, TRIG_POSITION),
+#define PC_DISP_ST_BODE   1       //  the Frequency response view open (TRIG50, TRIG_POSITION, HPOS),
+#define PC_DISP_ST_TRACE  2       //  Trace style greyed (X-Y, Sample Peak),
+#define PC_DISP_ST_AVG    3       //  the Average box greyed (roll, Sample Peak),
+#define PC_DISP_ST_TRIG50 4       //  50 % does nothing here (STOP, a Spectrum view, EXT, roll with Auto),
+#define PC_DISP_ST_HPOS   5       //  no record position in roll / X-Y,
+#define PC_DISP_ST_CH_OFF 6       //  REF_COPY from a channel that is off,
+#define PC_DISP_ST_RECORD 7       //  TRIG_POSITION 75 % on a record of 1000 samples or less (samplecount - 1000)
 #define PC_GEN_LEN        40      //24 up to 1.26; 1.27 (fw-d5): 0x39 status, P16, H16 (docs/protocol.md row 67)
 #define PC_COUNTER_LEN    24      //1.26 (fw-c7): GET_COUNTER: flags, seq, gate, source, E, T, W, min, max, level, hysteresis, freq_mHz
 #define PC_HEALTH_LEN     128     //96 in 1.16-1.18, 104 in 1.19-1.23, 124 in 1.24 (layout 2); layout 3: 124 built-for word,

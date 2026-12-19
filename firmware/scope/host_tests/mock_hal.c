@@ -127,6 +127,22 @@ void mock_reset(uint16_t fpga_version)
   mock.view.spec_state  = 0x06;
   mock.view.phos_state  = 0x02;
 
+  //1.34: the display's defaults (scope_reset_config_data) and the cards' (ui_ms_spec_defaults, bode_view.c bv_ms)
+  mock.disp.grid        = 1;
+  mock.disp.grid_bright = 25;
+  mock.disp.screen_bright = 20;
+  mock.disp.cursor_lock = 1;
+  mock.disp.t1 = 183; mock.disp.t2 = 547; mock.disp.v1 = 167; mock.disp.v2 = 328;
+  mock.disp.math_b      = 1;
+  mock.disp.samplecount = 3000;
+  {
+    static const uint8_t c1[4] = { 1, 2, 3, 0 }, c2[4] = { 1, 2, 0, 0 }, vw[5] = { 1, 0, 0, 2, 3 };
+    static const uint8_t bo[10] = { 4, 1, 0, 2, 3, 0, 0, 0, 0, 0 };
+
+    memcpy(mock.cards.spec_ch[0], c1, 4); memcpy(mock.cards.spec_ch[1], c2, 4);
+    memcpy(mock.cards.spec_view, vw, 5); memcpy(mock.cards.bode, bo, 10);
+  }
+
   mock.trg.source     = 0;
   mock.trg.edge       = 0;
   mock.trg.level      = 128;
@@ -807,6 +823,161 @@ uint32_t pc_hal_view_set(const pc_hw_view *w, uint32_t mask)
   return e;
 }
 
+//1.34: GET_DISPLAY / SET_DISPLAY, GET_CARDS / SET_CARDS. The state bits come from the mock's run state, roll, X-Y
+//(the view), Sample Peak (decim_setting), the Bode view and the display mode; the 50 % action puts the level at 128 (the
+//signal's middle in the mock), the Position presets divide disp.samplecount as the trigger menu does
+static void mock_ms_normalise(uint8_t *r, int n)
+{
+  uint8_t out[16] = { 0 };
+  int     k = 0, rank, i;
+
+  for(rank = 1; rank <= 255; rank++)
+    for(i = 0; i < n; i++)
+      if(r[i] == rank)
+        out[i] = (uint8_t)++k;
+
+  memcpy(r, out, (size_t)n);
+}
+
+void pc_hal_display_get(pc_hw_display *d)
+{
+  int peak = (mock.decim_setting & PC_DECIM_SET_PEAK) && !mock.long_mode, i;
+
+  *d = mock.disp;
+  d->avg_state = mock.disp.average ? mock.ui_avg_state : 0;
+  d->avg_log2n = d->avg_state ? mock.ui_avg_log2n : 0;
+  d->pretrigger = mock.trg.pretrigger;
+  d->trig_source = mock.trg.source;
+  d->trig_mode = mock.trg.ui_mode;
+  d->ch_on = (uint8_t)((mock.ch[0].enable ? 1 : 0) | (mock.ch[1].enable ? 2 : 0));
+  d->trig_position = PC_DISP_TRIG_POS_NONE;
+
+  for(i = 0; i < 3; i++)
+    if(mock.trg.pretrigger == ((i == 0) ? d->samplecount / 4 : (i == 1) ? d->samplecount / 2 : d->samplecount - 1000))
+    {
+      d->trig_position = (uint8_t)i;
+      break;
+    }
+
+  d->state = (uint8_t)((mock.ui_run ? PC_DISP_S_RUN : 0) | (mock.long_mode ? PC_DISP_S_ROLL : 0) |
+                       (mock.view.xy ? PC_DISP_S_XY : 0) | (peak ? PC_DISP_S_PEAK : 0) |
+                       (mock.bode_view ? PC_DISP_S_BODE : 0) |
+                       (((mock_display_mode >= 1) && (mock_display_mode <= 3)) ? PC_DISP_S_SPECTRUM : 0) |
+                       ((!mock.view.xy && !peak) ? PC_DISP_S_TRACE_OK : 0) |
+                       ((!mock.long_mode && !peak) ? PC_DISP_S_AVG_OK : 0));
+}
+
+uint32_t pc_hal_display_set(const pc_hw_display *w, uint32_t mask)
+{
+  uint8_t  level0 = mock.trg.level;
+  uint16_t pre0 = mock.trg.pretrigger;
+  uint32_t e = 0;
+  int      i;
+
+  mock.display_sets++;
+  mock.display_mask = mask;
+  mock.under_screen += mock.ui_screen;
+
+  if(mask & PC_DISP_M_GRID)          mock.disp.grid = w->grid;
+  if(mask & PC_DISP_M_TRACE)         mock.disp.trace = w->trace;
+  if(mask & PC_DISP_M_GRID_BRIGHT)   mock.disp.grid_bright = w->grid_bright;
+  if(mask & PC_DISP_M_SCREEN_BRIGHT) mock.disp.screen_bright = w->screen_bright;
+  if(mask & PC_DISP_M_AVERAGE)       mock.disp.average = w->average;
+  if(mask & PC_DISP_M_ALWAYS50)      mock.disp.always50 = w->always50;
+
+  if(mask & PC_DISP_M_TRIG50)
+  {
+    mock.trg.level = 128;
+    mock.trig50s++;
+  }
+
+  if(mask & PC_DISP_M_TRIG_POSITION)
+  {
+    uint16_t n = mock.disp.samplecount;
+
+    mock.trg.pretrigger = (uint16_t)((w->trig_position == 0) ? n / 4 : (w->trig_position == 1) ? n / 2 : n - 1000);
+  }
+
+  if(mask & PC_DISP_M_TCURSOR)     mock.disp.tcursor = w->tcursor;
+  if(mask & PC_DISP_M_VCURSOR)     mock.disp.vcursor = w->vcursor;
+  if(mask & PC_DISP_M_CURSOR_LOCK) mock.disp.cursor_lock = w->cursor_lock;
+  if(mask & PC_DISP_M_TCURSOR_POS) { mock.disp.t1 = w->t1; mock.disp.t2 = w->t2; }
+  if(mask & PC_DISP_M_VCURSOR_POS) { mock.disp.v1 = w->v1; mock.disp.v2 = w->v2; }
+
+  //The record's limits in the mock: -20000 .. 2000
+  if(mask & PC_DISP_M_HPOS)
+  {
+    mock.disp.hpos = (w->hpos < -20000) ? -20000 : (w->hpos > 2000) ? 2000 : w->hpos;
+    if(mock.disp.hpos != w->hpos)
+      e |= PC_DISP_E_HPOS_CLAMPED;
+  }
+
+  if(mask & PC_DISP_M_REF_CLEAR)
+    for(i = 0; i < 8; i++)
+      if(w->ref_clear & (1u << (i / 4)))
+        mock.disp.ref_on &= (uint8_t)~(1u << i);
+
+  if(mask & PC_DISP_M_REF_COPY)
+    for(i = 0; i < 8; i++)
+      if(w->ref_copy & (1u << i))
+      {
+        mock.disp.ref_on |= (uint8_t)(1u << i);
+        mock.ref_copies |= 1u << i;
+      }
+
+  if(mask & PC_DISP_M_REF_ENABLE)   mock.disp.ref_on = w->ref_on;
+  if(mask & PC_DISP_M_MATH_MODE)    mock.disp.math_mode = w->math_mode;
+  if(mask & PC_DISP_M_MATH_SOURCES) { mock.disp.math_a = w->math_a; mock.disp.math_b = w->math_b; }
+
+  if(mock.trg.level != level0)
+    e |= PC_DISP_E_LEVEL_CHANGED;
+  if(mock.trg.pretrigger != pre0)
+    e |= PC_DISP_E_PRETRIGGER_CHANGED;
+  if(mock.disp.average && !mock.ui_avg_state)
+    e |= PC_DISP_E_AVERAGE_NOT_APPLIED;
+
+  return e;
+}
+
+void pc_hal_cards_get(pc_hw_cards *c)
+{
+  *c = mock.cards;
+  c->expanded = (mock.measures.flags & PC_MEAS_F_EXPANDED) ? 1 : 0;
+}
+
+void pc_hal_cards_set(const pc_hw_cards *c, uint8_t mask)
+{
+  int g;
+
+  mock.cards_sets++;
+  mock.under_screen += mock.ui_screen;
+
+  for(g = 0; g < 2; g++)
+    if(mask & (PC_CARDS_M_SPEC_CH1 << g))
+    {
+      memcpy(mock.cards.spec_ch[g], c->spec_ch[g], PC_CARDS_SP_CH);
+      mock_ms_normalise(mock.cards.spec_ch[g], PC_CARDS_SP_CH);
+    }
+
+  if(mask & PC_CARDS_M_SPEC_VIEW)
+  {
+    memcpy(mock.cards.spec_view, c->spec_view, PC_CARDS_SP_VIEW);
+    mock_ms_normalise(mock.cards.spec_view, PC_CARDS_SP_VIEW);
+  }
+
+  if(mask & PC_CARDS_M_BODE)
+  {
+    memcpy(mock.cards.bode, c->bode, PC_CARDS_BODE);
+    mock_ms_normalise(mock.cards.bode, PC_CARDS_BODE);
+  }
+
+  if(mask & PC_CARDS_M_SOURCES)
+  {
+    mock.cards.source[0] = c->source[0];
+    mock.cards.source[1] = c->source[1];
+  }
+}
+
 int pc_hal_ui_autoset(void)
 {
   if(mock.autoset_rc)
@@ -848,7 +1019,9 @@ uint32_t pc_hal_settings_fingerprint(void)
   }
 
   b[n++] = mock.tb.timeperdiv; b[n++] = mock.tb.samplerate;
-  b[n++] = mock.trg.source; b[n++] = mock.trg.edge; b[n++] = mock.trg.level; b[n++] = mock.trg.ui_mode;
+  b[n++] = mock.trg.source; b[n++] = mock.trg.edge; b[n++] = mock.disp.always50 ? 0 : mock.trg.level;
+  b[n++] = mock.trg.ui_mode;
+  b[n++] = mock.disp.always50;                                                   //1.34: as pc_hal_scope.c
   b[n++] = (uint8_t)mock.trg.pretrigger; b[n++] = (uint8_t)(mock.trg.pretrigger >> 8);
   b[n++] = (uint8_t)mock.trg.total; b[n++] = (uint8_t)(mock.trg.total >> 8);
   b[n++] = mock.long_mode;

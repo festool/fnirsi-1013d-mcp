@@ -175,7 +175,7 @@ static void test_info(void)
   setup(PC_FW_FPGA_VERSION);
   r = req(PC_CMD_GET_INFO, 0, 0);
   T_TRUE(r.ok); T_EQ(r.h.status, 0); T_EQ(r.len, PC_INFO_LEN);
-  T_EQ(r.p[0], 1); T_EQ(r.p[1], 33); T_EQ(pc_get_u16(r.p + 2), 512); T_EQ(pc_get_u32(r.p + 4), 66560);
+  T_EQ(r.p[0], 1); T_EQ(r.p[1], 34); T_EQ(pc_get_u16(r.p + 2), 512); T_EQ(pc_get_u32(r.p + 4), 66560);
   T_EQ(pc_get_u16(r.p + 8), PC_FW_FPGA_VERSION); T_EQ(r.p[10], 2); T_EQ(pc_get_u16(r.p + 12), 8192);
   caps = pc_get_u32(r.p + 20);
   //The capability word is the firmware's (PC_FW_FPGA_VERSION), never derived from the version word read
@@ -185,7 +185,8 @@ static void test_info(void)
   T_EQ(caps & (PC_CAP_TRIG_BOTH_CORES | PC_CAP_DEVICE_AVERAGE), 0);                  //planned, never built
   T_EQ(caps & (1u << 9), 0);                                                         //reserved (LIVE_READ, retired)
   T_EQ(caps & PC_CAP_UI_CONTROL, PC_CAP_UI_CONTROL);                                  //1.33: GET_VIEW / SET_VIEW
-  T_EQ(caps & 0xEF000000u, 0);                                                        //bits 24-27, 29-31 reserved
+  T_EQ(caps & PC_CAP_UI_DISPLAY, PC_CAP_UI_DISPLAY);                                  //1.34: GET/SET_DISPLAY, CARDS
+  T_EQ(caps & 0xCF000000u, 0);                                                        //bits 24-27, 30-31 reserved
   T_EQ(pc_get_u32(r.p + 24), 200000000); T_EQ(pc_get_u16(r.p + 28), 16382); T_EQ(pc_get_u16(r.p + 30), 80);
   T_EQ(r.p[32], 0); T_EQ(r.p[35], 0);
   T_STR((char *)r.p + 36, PC_FW_VERSION);
@@ -306,7 +307,7 @@ static void test_ascii_ver(void)
   pc_poll(&S, PC_CTX_MAIN);
   T_EQ(mock_nresps, 2);
   mock_resps[0].data[mock_resps[0].len - 1] = 0;
-  T_STR((char *)mock_resps[0].data, "#OK,FNIRSI-1013D-AI,fw=" PC_FW_VERSION ",proto=1.33,fpga=0x153f");
+  T_STR((char *)mock_resps[0].data, "#OK,FNIRSI-1013D-AI,fw=" PC_FW_VERSION ",proto=1.34,fpga=0x153f");
   T_MEM(mock_resps[1].data, "#ERR,UNKNOWN\n", 13);
 }
 
@@ -2546,7 +2547,7 @@ static void test_ext_trigger(void)
   r = req(PC_CMD_GET_INFO, 0, 0);
   T_EQ(r.p[10], 2); T_EQ(pc_get_u16(r.p + 12), 8192); T_EQ(pc_get_u16(r.p + 28), 16382);
   T_EQ(pc_get_u32(r.p + 20) & PC_CAP_EXT_TRIGGER, PC_CAP_EXT_TRIGGER);
-  T_EQ(r.p[1], 33);
+  T_EQ(r.p[1], 34);
 
   //Generator on, then EXT: the generator goes off
   memset(g, 0, 20); g[0] = 1; g[1] = 1;
@@ -3052,7 +3053,7 @@ static void test_fel_reset_stall(void)
   setup(PC_FW_FPGA_VERSION);
   r = req(PC_CMD_GET_INFO, 0, 0);
   T_TRUE(pc_get_u32(r.p + 20) & PC_CAP_ENTER_FEL);
-  T_EQ(r.p[1], 33);
+  T_EQ(r.p[1], 34);
   pc_put_u32(p, 0x12345678);
   r = req(PC_CMD_ENTER_FEL, p, 4);
   T_EQ(r.h.status, PC_E_BAD_ARG); T_EQ(mock.fel_entries, 0);
@@ -3559,7 +3560,7 @@ static void test_decim_fir_protocol(void)
   setup(PC_FW_FPGA_VERSION);
   r = req(PC_CMD_GET_INFO, 0, 0);
   T_EQ(pc_get_u32(r.p + 20) & (PC_CAP_DECIM | PC_CAP_FIR), PC_CAP_DECIM | PC_CAP_FIR);
-  T_EQ(r.p[1], 33);
+  T_EQ(r.p[1], 34);
   set_trigger(0x30, 0, 0, 0, 0, 3000, 6000, 0, 0, &r);
   T_EQ(r.h.status, 0);
   memset(p, 0, 4); p[0] = 2; p[1] = 0x08;
@@ -3666,7 +3667,7 @@ static void test_seq_segments(void)
 
   setup(PC_FW_FPGA_VERSION);
   r = req(PC_CMD_GET_INFO, 0, 0);
-  T_EQ(pc_get_u32(r.p + 20) & PC_CAP_SEQ, PC_CAP_SEQ); T_EQ(r.p[1], 33);
+  T_EQ(pc_get_u32(r.p + 20) & PC_CAP_SEQ, PC_CAP_SEQ); T_EQ(r.p[1], 34);
   r = status();
   //features: bits 0-8 of 1.26, bit 9 PEAK (fw-c6), bit 10 COUNTER (fw-c7), bit 11 LOGGER (fw-d4); 12 / 13 reserved
   T_EQ(r.len, PC_STATUS_LEN); T_EQ(pc_get_u16(r.p + 44), 0x0FFF); T_EQ(r.p[46], 0); T_EQ(r.p[47], 0);
@@ -4197,6 +4198,372 @@ static void test_view(void)
   }
 
   mock_display_mode = 0;
+}
+
+//GET_DISPLAY / SET_DISPLAY, GET_CARDS / SET_CARDS (1.34, cap UI_DISPLAY): the body, the argument and state checks before
+//anything changes, the mask applied, the effects, settings_seq only for the trigger fields the fingerprint holds
+static resp_t disp_set(uint32_t mask, const uint8_t *body)
+{
+  uint8_t p[PC_DISPLAY_LEN];
+
+  memset(p, 0, sizeof(p));
+  if(body)
+    memcpy(p, body, PC_DISPLAY_LEN);
+  pc_put_u32(p, mask);
+  pc_put_u32(p + 4, 0);
+  return req(PC_CMD_SET_DISPLAY, p, PC_DISPLAY_LEN);
+}
+
+static void test_display(void)
+{
+  extern uint8_t mock_display_mode;
+  uint8_t  b[PC_DISPLAY_LEN];
+  resp_t   r;
+  uint32_t seq;
+
+  setup(PC_FW_FPGA_VERSION);
+  mock_display_mode = 0;
+
+  //The defaults (scope_reset_config_data), RUN, both channels on
+  r = req(PC_CMD_GET_DISPLAY, 0, 0);
+  T_EQ(r.h.status, 0); T_EQ(r.len, PC_DISPLAY_LEN);
+  T_EQ(pc_get_u32(r.p), PC_DISP_M_ALL); T_EQ(pc_get_u32(r.p + 4), 0);
+  T_EQ(r.p[8], 1); T_EQ(r.p[9], 0); T_EQ(r.p[10], 25); T_EQ(r.p[11], 20); T_EQ(r.p[12], 0); T_EQ(r.p[15], 0);
+  T_EQ(r.p[16], 1); T_EQ(r.p[19], 1); T_EQ(pc_get_u16(r.p + 20), 183); T_EQ(pc_get_u16(r.p + 22), 547);
+  T_EQ(pc_get_u16(r.p + 24), 167); T_EQ(pc_get_u16(r.p + 26), 328); T_EQ(r.p[36], 0); T_EQ(r.p[37], 1);
+  T_EQ(r.p[38], PC_DISP_S_RUN | PC_DISP_S_TRACE_OK | PC_DISP_S_AVG_OK); T_EQ(r.p[39], 3);
+  T_EQ(pc_get_u16(r.p + 40), 1500); T_EQ(pc_get_u16(r.p + 42), 3000); T_EQ(r.p[46], 0); T_EQ(r.p[63], 0);
+  memcpy(b, r.p, PC_DISPLAY_LEN);
+
+  //Mask 0: a read through SET (a GET body sent back is a valid request)
+  r = disp_set(0, b);
+  T_EQ(r.h.status, 0); T_EQ(r.len, PC_DISPLAY_LEN); T_EQ(pc_get_u32(r.p + 4), 0); T_EQ(mock.display_sets, 1);
+
+  //Arguments, refused before anything changes
+  r = req(PC_CMD_SET_DISPLAY, b, 63);           T_EQ(r.h.status, PC_E_BAD_LEN);
+  r = disp_set(0x00080000, b);                   T_EQ(r.h.status, PC_E_BAD_ARG); T_EQ(pc_get_u16(r.p), 0);
+  b[4] = 1; r = req(PC_CMD_SET_DISPLAY, b, PC_DISPLAY_LEN); T_EQ(r.h.status, PC_E_BAD_ARG); T_EQ(pc_get_u16(r.p), 4);
+  b[4] = 0;
+  b[8] = 2;   r = disp_set(PC_DISP_M_GRID, b);          T_EQ(pc_get_u16(r.p), 8);  b[8] = 1;
+  b[9] = 3;   r = disp_set(PC_DISP_M_TRACE, b);         T_EQ(pc_get_u16(r.p), 9);  b[9] = 0;
+  b[10] = 101; r = disp_set(PC_DISP_M_GRID_BRIGHT, b);  T_EQ(pc_get_u16(r.p), 10); b[10] = 25;
+  b[11] = 101; r = disp_set(PC_DISP_M_SCREEN_BRIGHT, b); T_EQ(pc_get_u16(r.p), 11); b[11] = 20;
+  b[12] = 2;  r = disp_set(PC_DISP_M_AVERAGE, b);       T_EQ(pc_get_u16(r.p), 12); b[12] = 0;
+  b[15] = 2;  r = disp_set(PC_DISP_M_ALWAYS50, b);      T_EQ(pc_get_u16(r.p), 15); b[15] = 0;
+  b[16] = 3;  r = disp_set(PC_DISP_M_TRIG_POSITION, b); T_EQ(pc_get_u16(r.p), 16); b[16] = 1;
+  b[17] = 2;  r = disp_set(PC_DISP_M_TCURSOR, b);       T_EQ(pc_get_u16(r.p), 17); b[17] = 0;
+  b[18] = 2;  r = disp_set(PC_DISP_M_VCURSOR, b);       T_EQ(pc_get_u16(r.p), 18); b[18] = 0;
+  b[19] = 2;  r = disp_set(PC_DISP_M_CURSOR_LOCK, b);   T_EQ(pc_get_u16(r.p), 19); b[19] = 1;
+  pc_put_u16(b + 20, 2);   r = disp_set(PC_DISP_M_TCURSOR_POS, b); T_EQ(r.h.status, PC_E_BAD_ARG); T_EQ(pc_get_u16(r.p), 20);
+  pc_put_u16(b + 20, 300); pc_put_u16(b + 22, 300);
+  r = disp_set(PC_DISP_M_TCURSOR_POS, b);  T_EQ(pc_get_u16(r.p), 20);   //t1 = t2
+  pc_put_u16(b + 22, 727); r = disp_set(PC_DISP_M_TCURSOR_POS, b);  T_EQ(pc_get_u16(r.p), 20);
+  pc_put_u16(b + 24, 48);  r = disp_set(PC_DISP_M_VCURSOR_POS, b);  T_EQ(pc_get_u16(r.p), 24);
+  pc_put_u16(b + 24, 200); pc_put_u16(b + 26, 450); r = disp_set(PC_DISP_M_VCURSOR_POS, b); T_EQ(pc_get_u16(r.p), 24);
+  b[32] = 4;  r = disp_set(PC_DISP_M_REF_CLEAR, b);     T_EQ(pc_get_u16(r.p), 32); b[32] = 0;
+  b[35] = 5;  r = disp_set(PC_DISP_M_MATH_MODE, b);     T_EQ(pc_get_u16(r.p), 35); b[35] = 0;
+  b[36] = 4;  r = disp_set(PC_DISP_M_MATH_SOURCES, b);  T_EQ(pc_get_u16(r.p), 36); b[36] = 0;
+  b[37] = 4;  r = disp_set(PC_DISP_M_MATH_SOURCES, b);  T_EQ(pc_get_u16(r.p), 37); b[37] = 1;
+  T_EQ(mock.display_sets, 1);
+
+  //G6 / G10 / G11 fields together: display state only, settings_seq stays
+  r = status();
+  seq = pc_get_u32(r.p + 32);
+  b[8] = 0; b[9] = 1; b[10] = 60; b[11] = 70; b[17] = 1; b[18] = 1; b[19] = 0;
+  pc_put_u16(b + 20, 100); pc_put_u16(b + 22, 600); pc_put_u16(b + 24, 100); pc_put_u16(b + 26, 400);
+  pc_put_u32(b + 28, (uint32_t)-500); b[34] = 0x11; b[35] = 2; b[36] = 1; b[37] = 2;
+  r = disp_set(PC_DISP_M_GRID | PC_DISP_M_TRACE | PC_DISP_M_GRID_BRIGHT | PC_DISP_M_SCREEN_BRIGHT | PC_DISP_M_TCURSOR |
+               PC_DISP_M_VCURSOR | PC_DISP_M_CURSOR_LOCK | PC_DISP_M_TCURSOR_POS | PC_DISP_M_VCURSOR_POS |
+               PC_DISP_M_HPOS | PC_DISP_M_REF_ENABLE | PC_DISP_M_MATH_MODE | PC_DISP_M_MATH_SOURCES, b);
+  T_EQ(r.h.status, 0); T_EQ(pc_get_u32(r.p + 4), 0);
+  T_EQ(r.p[8], 0); T_EQ(r.p[9], 1); T_EQ(r.p[10], 60); T_EQ(r.p[11], 70); T_EQ(r.p[17], 1); T_EQ(r.p[18], 1);
+  T_EQ(r.p[19], 0); T_EQ(pc_get_u16(r.p + 20), 100); T_EQ(pc_get_u16(r.p + 22), 600); T_EQ(pc_get_u16(r.p + 26), 400);
+  T_EQ((int32_t)pc_get_u32(r.p + 28), -500); T_EQ(r.p[34], 0x11); T_EQ(r.p[35], 2); T_EQ(r.p[36], 1); T_EQ(r.p[37], 2);
+  T_EQ(r.p[32], 0); T_EQ(r.p[33], 0);
+  r = status();
+  T_EQ(pc_get_u32(r.p + 32), seq);
+
+  //The record position clamped; REF clear before copy before enable (bit order); copy from an off channel refused
+  r = req(PC_CMD_GET_DISPLAY, 0, 0); memcpy(b, r.p, PC_DISPLAY_LEN);
+  pc_put_u32(b + 28, 99999);
+  r = disp_set(PC_DISP_M_HPOS, b);
+  T_EQ(r.h.status, 0); T_EQ((int32_t)pc_get_u32(r.p + 28), 2000); T_EQ(pc_get_u32(r.p + 4), PC_DISP_E_HPOS_CLAMPED);
+  b[32] = 0x03; b[33] = 0x22;
+  r = disp_set(PC_DISP_M_REF_CLEAR | PC_DISP_M_REF_COPY, b);
+  T_EQ(r.h.status, 0); T_EQ(r.p[34], 0x22); T_EQ(mock.ref_copies, 0x22);
+  mock.ch[1].enable = 0;
+  b[33] = 0x10;
+  r = disp_set(PC_DISP_M_REF_COPY, b);
+  T_EQ(r.h.status, PC_E_STATE); T_EQ(pc_get_u16(r.p), PC_DISP_ST_CH_OFF); T_EQ(mock.ref_copies, 0x22);
+  b[33] = 0x01;
+  r = disp_set(PC_DISP_M_REF_COPY, b);
+  T_EQ(r.h.status, 0); T_EQ(mock.ref_copies, 0x23);
+  mock.ch[1].enable = 1;
+
+  //Greyed controls: Trace style in X-Y / Sample Peak, Average in roll / Peak, the record position in roll / X-Y
+  mock.view.xy = 1;
+  r = disp_set(PC_DISP_M_TRACE, b);  T_EQ(r.h.status, PC_E_STATE); T_EQ(pc_get_u16(r.p), PC_DISP_ST_TRACE);
+  r = disp_set(PC_DISP_M_HPOS, b);   T_EQ(r.h.status, PC_E_STATE); T_EQ(pc_get_u16(r.p), PC_DISP_ST_HPOS);
+  mock.view.xy = 0;
+  mock.decim_setting = PC_DECIM_SET_PEAK;
+  r = disp_set(PC_DISP_M_TRACE, b);   T_EQ(r.h.status, PC_E_STATE); T_EQ(pc_get_u16(r.p), PC_DISP_ST_TRACE);
+  b[12] = 1;
+  r = disp_set(PC_DISP_M_AVERAGE, b); T_EQ(r.h.status, PC_E_STATE); T_EQ(pc_get_u16(r.p), PC_DISP_ST_AVG);
+  mock.decim_setting = 0;
+  mock.long_mode = 1;
+  r = disp_set(PC_DISP_M_AVERAGE, b); T_EQ(r.h.status, PC_E_STATE); T_EQ(pc_get_u16(r.p), PC_DISP_ST_AVG);
+  r = disp_set(PC_DISP_M_HPOS, b);    T_EQ(r.h.status, PC_E_STATE); T_EQ(pc_get_u16(r.p), PC_DISP_ST_HPOS);
+  mock.long_mode = 0;
+  r = status();
+  seq = pc_get_u32(r.p + 32);                                   //the mock's own changes above stepped it
+
+  //UI Average on: reported not applied while the averaging does not run, then the state it runs in
+  mock.ui_avg_state = 0;
+  r = disp_set(PC_DISP_M_AVERAGE, b);
+  T_EQ(r.h.status, 0); T_EQ(r.p[12], 1); T_EQ(r.p[13], 0); T_EQ(pc_get_u32(r.p + 4), PC_DISP_E_AVERAGE_NOT_APPLIED);
+  mock.ui_avg_state = 2; mock.ui_avg_log2n = 4;
+  r = req(PC_CMD_GET_DISPLAY, 0, 0);
+  T_EQ(r.p[13], 2); T_EQ(r.p[14], 4);
+  r = status();
+  T_EQ(r.p[46], 2); T_EQ(pc_get_u32(r.p + 32), seq);
+  mock.ui_avg_state = 0; mock.ui_avg_log2n = 0;
+  b[12] = 0;
+  r = disp_set(PC_DISP_M_AVERAGE, b);
+  T_EQ(r.h.status, 0); T_EQ(pc_get_u32(r.p + 4), 0);
+
+  //Always 50 % is in the fingerprint: settings_seq steps
+  b[15] = 1;
+  r = disp_set(PC_DISP_M_ALWAYS50, b);
+  T_EQ(r.h.status, 0); T_EQ(r.p[15], 1);
+  r = status();
+  T_TRUE(pc_get_u32(r.p + 32) != seq); seq = pc_get_u32(r.p + 32);
+  b[15] = 0;
+  r = disp_set(PC_DISP_M_ALWAYS50, b);
+  r = status(); seq = pc_get_u32(r.p + 32);
+
+  //The 50 % level: the level moves (settings_seq steps); refused in STOP, a Spectrum view, EXT, roll with Auto
+  mock.trg.level = 90;
+  r = disp_set(PC_DISP_M_TRIG50, b);
+  T_EQ(r.h.status, 0); T_EQ(pc_get_u32(r.p + 4), PC_DISP_E_LEVEL_CHANGED); T_EQ(mock.trg.level, 128); T_EQ(mock.trig50s, 1);
+  r = status();
+  T_TRUE(pc_get_u32(r.p + 32) != seq); seq = pc_get_u32(r.p + 32);
+  mock.ui_run = 0;
+  r = disp_set(PC_DISP_M_TRIG50, b); T_EQ(r.h.status, PC_E_STATE); T_EQ(pc_get_u16(r.p), PC_DISP_ST_TRIG50);
+  mock.ui_run = 1; mock_display_mode = 1;
+  r = disp_set(PC_DISP_M_TRIG50, b); T_EQ(r.h.status, PC_E_STATE); T_EQ(pc_get_u16(r.p), PC_DISP_ST_TRIG50);
+  mock_display_mode = 0; mock.trg.source = 2;
+  r = disp_set(PC_DISP_M_TRIG50, b); T_EQ(r.h.status, PC_E_STATE); T_EQ(pc_get_u16(r.p), PC_DISP_ST_TRIG50);
+  mock.trg.source = 0; mock.long_mode = 1;
+  r = disp_set(PC_DISP_M_TRIG50, b); T_EQ(r.h.status, PC_E_STATE); T_EQ(pc_get_u16(r.p), PC_DISP_ST_TRIG50);
+  mock.trg.ui_mode = 2;                                         //roll with Normal: the channel menu's rule allows it
+  r = disp_set(PC_DISP_M_TRIG50, b); T_EQ(r.h.status, 0);
+  mock.long_mode = 0; mock.trg.ui_mode = 0;
+  T_EQ(mock.trig50s, 2);
+
+  //Position presets: the pretrigger (settings_seq steps); 75 % needs a record over 1000 samples
+  b[16] = 0;
+  r = disp_set(PC_DISP_M_TRIG_POSITION, b);
+  T_EQ(r.h.status, 0); T_EQ(r.p[16], 0); T_EQ(pc_get_u16(r.p + 40), 750); T_EQ(pc_get_u32(r.p + 4), PC_DISP_E_PRETRIGGER_CHANGED);
+  b[16] = 2;
+  r = disp_set(PC_DISP_M_TRIG_POSITION, b);
+  T_EQ(r.h.status, 0); T_EQ(r.p[16], 2); T_EQ(pc_get_u16(r.p + 40), 2000);
+  r = status();
+  T_TRUE(pc_get_u32(r.p + 32) != seq);
+  r = req(PC_CMD_GET_TRIGGER, 0, 0);
+  T_EQ(pc_get_u32(r.p + 4), 2000);
+  mock.disp.samplecount = 1000;
+  r = disp_set(PC_DISP_M_TRIG_POSITION, b); T_EQ(r.h.status, PC_E_STATE); T_EQ(pc_get_u16(r.p), PC_DISP_ST_RECORD);
+  mock.disp.samplecount = 3000;
+
+  //A host single pending: no 50 % and no Position; the display fields are fine
+  mock.polls_to_trigger = 100; mock.polls_to_done = 200;
+  r = req(PC_CMD_ARM, 0, 0);
+  T_EQ(r.h.status, 0); T_EQ(S.acq_state, PC_ACQ_ARMED);
+  r = disp_set(PC_DISP_M_TRIG50, b);         T_EQ(r.h.status, PC_E_STATE); T_EQ(pc_get_u16(r.p), PC_DISP_ST_HOST);
+  r = disp_set(PC_DISP_M_TRIG_POSITION, b);  T_EQ(r.h.status, PC_E_STATE); T_EQ(pc_get_u16(r.p), PC_DISP_ST_HOST);
+  b[8] = 1;
+  r = disp_set(PC_DISP_M_GRID, b);           T_EQ(r.h.status, 0); T_EQ(S.acq_state, PC_ACQ_ARMED);
+  r = req(PC_CMD_STOP, 0, 0);
+  T_EQ(r.h.status, 0);
+
+  //The Frequency response view stays open (not F_SCOPE); the trigger fields and the record position are refused
+  mock.bode_view = 1; mock.ui_run = 1;
+  r = disp_set(PC_DISP_M_TRIG_POSITION, b); T_EQ(r.h.status, PC_E_STATE); T_EQ(pc_get_u16(r.p), PC_DISP_ST_BODE);
+  r = disp_set(PC_DISP_M_HPOS, b);          T_EQ(r.h.status, PC_E_STATE); T_EQ(pc_get_u16(r.p), PC_DISP_ST_BODE);
+  b[8] = 0;
+  r = disp_set(PC_DISP_M_GRID, b);
+  T_EQ(r.h.status, 0); T_EQ(r.p[8], 0); T_EQ(mock.bode_view, 1); T_TRUE(r.p[38] & PC_DISP_S_BODE);
+  mock.bode_view = 0;
+
+  //Read-only GET_DISPLAY inside a menu leaves it open; a SET_DISPLAY closes it first
+  {
+    uint16_t sq;
+
+    mock.ui_modal = 1;
+    mock.ui_cancels = 0;
+    ui_run_modal(PC_MODAL_MS + 5);
+    mock_clear_resps();
+    sq = next_seq++;
+    push_frame(PC_CMD_GET_DISPLAY, sq, 0, 0);
+    ui_run_modal(5);
+    T_TRUE(find_resp(sq, &r)); T_EQ(r.h.status, 0); T_EQ(r.len, PC_DISPLAY_LEN);
+    T_EQ(mock.ui_modal, 1); T_EQ(mock.ui_cancels, 0);
+
+    mock_clear_resps();
+    sq = next_seq++;
+    pc_put_u32(b, PC_DISP_M_GRID); pc_put_u32(b + 4, 0); b[8] = 1;
+    push_frame(PC_CMD_SET_DISPLAY, sq, b, PC_DISPLAY_LEN);
+    ui_run_modal(20);
+    pc_poll(&S, PC_CTX_MAIN);
+    T_TRUE(find_resp(sq, &r)); T_EQ(r.h.status, 0); T_EQ(r.p[8], 1); T_EQ(mock.ui_modal, 0); T_EQ(mock.ui_cancels, 1);
+  }
+
+  //Allowed while logging? GET yes (F_MODAL), SET no: covered by the generic dispatch (test_logger)
+  T_EQ(mock.under_screen, 0);
+}
+
+static void test_cards(void)
+{
+  uint8_t b[PC_CARDS_LEN];
+  resp_t  r;
+  uint32_t seq;
+
+  setup(PC_FW_FPGA_VERSION);
+
+  //The defaults: spectrum CH1 Peak, Level, THD; CH2 Peak, Level; RBW, Time, Capture; Bode Level 4, -3dB 1, Peak 2, Q 3
+  r = req(PC_CMD_GET_CARDS, 0, 0);
+  T_EQ(r.h.status, 0); T_EQ(r.len, PC_CARDS_LEN);
+  T_EQ(r.p[0], PC_CARDS_M_ALL); T_EQ(r.p[1], 4); T_EQ(r.p[2], 5); T_EQ(r.p[3], 10);
+  T_EQ(r.p[4], 1); T_EQ(r.p[6], 3); T_EQ(r.p[9], 2); T_EQ(r.p[12], 1); T_EQ(r.p[16], 3);
+  T_EQ(r.p[17], 4); T_EQ(r.p[18], 1); T_EQ(r.p[21], 3); T_EQ(r.p[27], 0); T_EQ(r.p[29], 0);
+  memcpy(b, r.p, PC_CARDS_LEN);
+
+  //Errors before anything changes
+  r = req(PC_CMD_SET_CARDS, b, 31);  T_EQ(r.h.status, PC_E_BAD_LEN);
+  b[0] = 0x20; r = req(PC_CMD_SET_CARDS, b, PC_CARDS_LEN); T_EQ(r.h.status, PC_E_BAD_ARG); T_EQ(pc_get_u16(r.p), 0);
+  b[0] = 0x1F;
+  b[1] = 5; r = req(PC_CMD_SET_CARDS, b, PC_CARDS_LEN); T_EQ(pc_get_u16(r.p), 1); b[1] = 4;
+  b[2] = 4; r = req(PC_CMD_SET_CARDS, b, PC_CARDS_LEN); T_EQ(pc_get_u16(r.p), 2); b[2] = 5;
+  b[3] = 12; r = req(PC_CMD_SET_CARDS, b, PC_CARDS_LEN); T_EQ(pc_get_u16(r.p), 3); b[3] = 10;
+  b[7] = 5; r = req(PC_CMD_SET_CARDS, b, PC_CARDS_LEN); T_EQ(r.h.status, PC_E_BAD_ARG); T_EQ(pc_get_u16(r.p), 7); b[7] = 0;
+  b[16] = 6; r = req(PC_CMD_SET_CARDS, b, PC_CARDS_LEN); T_EQ(pc_get_u16(r.p), 16); b[16] = 3;
+  b[26] = 11; r = req(PC_CMD_SET_CARDS, b, PC_CARDS_LEN); T_EQ(pc_get_u16(r.p), 26); b[26] = 0;
+  b[28] = 5; r = req(PC_CMD_SET_CARDS, b, PC_CARDS_LEN); T_EQ(pc_get_u16(r.p), 28); b[28] = 0;
+  T_EQ(mock.cards_sets, 0);
+
+  //Masked lists renumbered (ties by item index), unmasked ones kept; no settings_seq step
+  r = status(); seq = pc_get_u32(r.p + 32);
+  b[0] = PC_CARDS_M_SPEC_CH2 | PC_CARDS_M_BODE | PC_CARDS_M_SOURCES;
+  b[4] = 0; b[5] = 0; b[6] = 0; b[7] = 0;                       //CH1's list is not masked: kept
+  b[8] = 3; b[9] = 3; b[10] = 0; b[11] = 1;                     //-> 2, 3, 0, 1
+  memset(b + 17, 0, 10); b[17 + 9] = 7; b[17 + 4] = 2;          //Thru, Q -> Q 1, Thru 2
+  b[27] = 2; b[28] = 4;
+  r = req(PC_CMD_SET_CARDS, b, PC_CARDS_LEN);
+  T_EQ(r.h.status, 0);
+  T_EQ(r.p[4], 1); T_EQ(r.p[5], 2); T_EQ(r.p[6], 3);
+  T_EQ(r.p[8], 2); T_EQ(r.p[9], 3); T_EQ(r.p[10], 0); T_EQ(r.p[11], 1);
+  T_EQ(r.p[17], 0); T_EQ(r.p[21], 1); T_EQ(r.p[26], 2); T_EQ(r.p[27], 2); T_EQ(r.p[28], 4);
+  r = status();
+  T_EQ(pc_get_u32(r.p + 32), seq);
+
+  //The expanded flag is SET_MEASURES' (read only here)
+  {
+    uint8_t m[28];
+
+    r = req(PC_CMD_GET_MEASURES, 0, 0); memcpy(m, r.p, 28);
+    m[0] = PC_MEAS_F_EXPANDED; m[2] = 0x04;
+    r = req(PC_CMD_SET_MEASURES, m, 28);
+    T_EQ(r.h.status, 0);
+    r = req(PC_CMD_GET_CARDS, 0, 0);
+    T_EQ(r.p[29], 1);
+  }
+}
+
+//The shared vectors (docs/protocol-vectors.json, written by mcp/src/fnirsi1013d/vectors.py): the payload of frame 0 of
+//vector `name`, hex in the file. Returns its length, -1 when the vector is not there
+static char *vec_text;
+
+static int vec_payload(const char *name, uint8_t *out, int max)
+{
+  char key[96], *p, *q;
+  int  n;
+
+  snprintf(key, sizeof(key), "\"%s\"", name);
+  if(!vec_text || !(p = strstr(vec_text, key)) || !(p = strstr(p, "\"payload\": \"")))
+    return -1;
+
+  p += strlen("\"payload\": \"");
+  if(!(q = strchr(p, '"')))
+    return -1;
+
+  *q = 0;
+  n = unhex(p, out, max);
+  *q = '"';
+  return n;
+}
+
+//1.34: the host vectors of the MCP side against this firmware: the boot bodies byte for byte, a request accepted, a
+//refusal's payload (detail and text)
+static void test_display_vectors(const char *path)
+{
+  FILE   *f = fopen(path, "rb");
+  long    size;
+  uint8_t v[512];
+  int     n;
+  resp_t  r;
+
+  T_TRUE(f != NULL);
+  if(!f)
+    return;
+
+  fseek(f, 0, SEEK_END);
+  size = ftell(f);
+  fseek(f, 0, SEEK_SET);
+  vec_text = calloc((size_t)size + 1, 1);
+  T_EQ(fread(vec_text, 1, (size_t)size, f), size);
+  fclose(f);
+
+  setup(PC_FW_FPGA_VERSION);
+  n = vec_payload("host_resp_display_1_34", v, sizeof(v));
+  T_EQ(n, PC_DISPLAY_LEN);
+  r = req(PC_CMD_GET_DISPLAY, 0, 0);
+  if(n == PC_DISPLAY_LEN)
+    T_MEM(r.p, v, PC_DISPLAY_LEN);
+
+  n = vec_payload("host_resp_cards_1_34", v, sizeof(v));
+  T_EQ(n, PC_CARDS_LEN);
+  r = req(PC_CMD_GET_CARDS, 0, 0);
+  if(n == PC_CARDS_LEN)
+    T_MEM(r.p, v, PC_CARDS_LEN);
+
+  T_EQ(vec_payload("host_req_get_display", v, sizeof(v)), 0);
+  T_EQ(vec_payload("host_req_get_cards", v, sizeof(v)), 0);
+
+  n = vec_payload("host_req_set_display_grid", v, sizeof(v));
+  T_EQ(n, PC_DISPLAY_LEN);
+  if(n == PC_DISPLAY_LEN)
+  {
+    r = req(PC_CMD_SET_DISPLAY, v, (uint32_t)n);
+    T_EQ(r.h.status, 0); T_EQ(r.p[8], 0); T_EQ(pc_get_u32(r.p + 4), 0);
+  }
+
+  //STOP, then 50 %: the refusal exactly as the vector has it
+  r = req(PC_CMD_STOP, 0, 0);
+  T_EQ(r.h.status, 0);
+  {
+    uint8_t p[PC_DISPLAY_LEN];
+
+    memset(p, 0, sizeof(p));
+    pc_put_u32(p, PC_DISP_M_TRIG50);
+    r = req(PC_CMD_SET_DISPLAY, p, PC_DISPLAY_LEN);
+  }
+  n = vec_payload("host_resp_set_display_e_state_trig50", v, sizeof(v));
+  T_EQ(r.h.status, PC_E_STATE); T_EQ(n, (int)r.len);
+  if(n == (int)r.len)
+    T_MEM(r.p, v, r.len);
+
+  free(vec_text);
+  vec_text = NULL;
 }
 
 static void test_timebase_adopt(void)
@@ -5159,7 +5526,7 @@ static void test_logger(void)
 
   r = req(PC_CMD_GET_INFO, 0, 0);
   T_EQ(pc_get_u32(r.p + 20) & PC_CAP_LOGGER, PC_CAP_LOGGER);
-  T_EQ(r.p[1], 33);
+  T_EQ(r.p[1], 34);
   r = status();
   T_EQ(pc_get_u16(r.p + 44) & PC_FEAT_W_LOGGER, PC_FEAT_W_LOGGER);
 
@@ -5406,7 +5773,7 @@ static void test_relay_cycle(void)
   T_EQ(r.h.status, 0); T_EQ(mock.relay_writes, 1);
 }
 
-int main(void)
+int main(int argc, char **argv)
 {
   test_diag_wire();
   test_info();
@@ -5422,6 +5789,15 @@ int main(void)
   test_auto_set();
   test_measures();
   test_view();
+  test_display();
+  test_cards();
+
+  //1.34: with the vector file (make test passes it) the MCP side's host vectors are checked against this firmware
+  if(argc > 1)
+    test_display_vectors(argv[1]);
+  else
+    printf("test_session: no vector file given, 1.34 host vectors not checked\n");
+
   test_trigger();
   test_trigger2();
   test_capture_and_raw();

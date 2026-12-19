@@ -341,6 +341,99 @@ typedef struct
 void     pc_hal_view_get(pc_hw_view *v);          //memory only: any context
 //[UI][FPGA] MAIN only. The caller checked every masked field and the state rules; returns PC_VIEW_E_*
 uint32_t pc_hal_view_set(const pc_hw_view *v, uint32_t mask);
+//1.34 (cap UI_DISPLAY, docs/protocol.md row 77, docs/plans/ui-control-p2.md): the display settings as the touch UI
+//sets them. SET_DISPLAY's mask bits, applied in ascending bit order (pc_hal_scope.c pc_hal_display_set)
+#define PC_DISP_M_GRID          0x00000001   //CTRL page Grid
+#define PC_DISP_M_TRACE         0x00000002   //CTRL page Trace style
+#define PC_DISP_M_GRID_BRIGHT   0x00000004   //Settings: grid brightness
+#define PC_DISP_M_SCREEN_BRIGHT 0x00000008   //Settings: screen brightness (the sun follows)
+#define PC_DISP_M_AVERAGE       0x00000010   //ACQ menu Average box
+#define PC_DISP_M_ALWAYS50      0x00000020   //trigger menu Always 50 %
+#define PC_DISP_M_TRIG50        0x00000040   //action: the CTRL page's 50 % TRIG
+#define PC_DISP_M_TRIG_POSITION 0x00000080   //trigger menu Position 25 / 50 / 75 %
+#define PC_DISP_M_TCURSOR       0x00000100   //right bar T CURSOR
+#define PC_DISP_M_VCURSOR       0x00000200   //right bar V CURSOR
+#define PC_DISP_M_CURSOR_LOCK   0x00000400   //Settings: Cursors move together
+#define PC_DISP_M_TCURSOR_POS   0x00000800   //t1, t2 (the drags' end values)
+#define PC_DISP_M_VCURSOR_POS   0x00001000   //v1, v2
+#define PC_DISP_M_HPOS          0x00002000   //the record position (the sideways drag, the record slider)
+#define PC_DISP_M_REF_CLEAR     0x00004000   //action: the REF menus' CLEAR ALL per group
+#define PC_DISP_M_REF_COPY      0x00008000   //action: CH -> REFn
+#define PC_DISP_M_REF_ENABLE    0x00010000   //REF1..8 shown
+#define PC_DISP_M_MATH_MODE     0x00020000
+#define PC_DISP_M_MATH_SOURCES  0x00040000
+#define PC_DISP_M_ALL           0x0007FFFF
+//What a SET_DISPLAY caused (the response's effects word)
+#define PC_DISP_E_LEVEL_CHANGED       0x0001
+#define PC_DISP_E_PRETRIGGER_CHANGED  0x0002
+#define PC_DISP_E_HPOS_CLAMPED        0x0004
+#define PC_DISP_E_AVERAGE_NOT_APPLIED 0x0008
+//state bits (body byte 38)
+#define PC_DISP_S_RUN           0x01
+#define PC_DISP_S_ROLL          0x02
+#define PC_DISP_S_XY            0x04
+#define PC_DISP_S_PEAK          0x08         //Sample Peak applied
+#define PC_DISP_S_BODE          0x10         //the Frequency response view is open
+#define PC_DISP_S_SPECTRUM      0x20         //a Spectrum view shows
+#define PC_DISP_S_TRACE_OK      0x40         //Trace style not greyed
+#define PC_DISP_S_AVG_OK        0x80         //Average box not greyed
+#define PC_DISP_TRIG_POS_NONE   0xFF         //trig_position read: the pretrigger is none of the presets
+#define PC_DISP_T_MIN           3            //time cursors: screen x 3 .. 726 (move_*_time_cursor_position)
+#define PC_DISP_T_MAX           726
+#define PC_DISP_V_MIN           49           //volt cursors: screen y 49 .. 449
+#define PC_DISP_V_MAX           449
+typedef struct
+{
+  uint8_t  grid;
+  uint8_t  trace;               //0 Linear, 1 Dots, 2 Bars
+  uint8_t  grid_bright;         //0..100
+  uint8_t  screen_bright;       //0..100
+  uint8_t  average;             //scopesettings.average_mode
+  uint8_t  avg_state;           //GET_STATUS 46 / 47
+  uint8_t  avg_log2n;
+  uint8_t  always50;
+  uint8_t  trig_position;       //write 0..2; read the preset or PC_DISP_TRIG_POS_NONE
+  uint8_t  tcursor, vcursor, cursor_lock;
+  uint16_t t1, t2, v1, v2;
+  int32_t  hpos;                //scopesettings.triggerhorizontalposition
+  uint8_t  ref_clear;           //write: bit 0 REF1..4, bit 1 REF5..8
+  uint8_t  ref_copy;            //write: bit n REF n+1
+  uint8_t  ref_on;              //bit n REF n+1
+  uint8_t  math_mode;           //0..4
+  uint8_t  math_a, math_b;      //0..3
+  uint8_t  state;               //PC_DISP_S_*
+  uint8_t  ch_on;               //bit 0 CH1, bit 1 CH2
+  uint16_t pretrigger;          //fpgasettings.settriggerpoint
+  uint16_t samplecount;         //scopesettings.samplecount
+  uint8_t  trig_source;         //0 CH1, 1 CH2, 2 EXT
+  uint8_t  trig_mode;           //0 Auto, 1 Single, 2 Normal
+} pc_hw_display;
+
+void     pc_hal_display_get(pc_hw_display *d);    //memory only: any context
+//[UI][FPGA] MAIN only. The caller checked every masked field and the state rules; returns PC_DISP_E_*
+uint32_t pc_hal_display_set(const pc_hw_display *d, uint32_t mask);
+//1.34: the Spectrum and Frequency response MEASURES lists, the Scope's measure sources (GET_CARDS / SET_CARDS)
+#define PC_CARDS_SP_CH          4            //Peak, Level, THD, Noise
+#define PC_CARDS_SP_VIEW        5            //RBW, Span, Center, Time, Capture
+#define PC_CARDS_BODE           10           //Level, -3dB, BW, Peak, Q, Ph45, Ph90, Ph180, Sweep, Thru
+#define PC_CARDS_M_SPEC_CH1     0x01
+#define PC_CARDS_M_SPEC_CH2     0x02
+#define PC_CARDS_M_SPEC_VIEW    0x04
+#define PC_CARDS_M_BODE         0x08
+#define PC_CARDS_M_SOURCES      0x10
+#define PC_CARDS_M_ALL          0x1F
+typedef struct
+{
+  uint8_t spec_ch[2][PC_CARDS_SP_CH];
+  uint8_t spec_view[PC_CARDS_SP_VIEW];
+  uint8_t bode[PC_CARDS_BODE];
+  uint8_t source[2];            //0 the channel, 1..4 REF1..4 (CH1) / REF5..8 (CH2)
+  uint8_t expanded;             //read only (SET_MEASURES flags bit 2)
+} pc_hw_cards;
+
+void     pc_hal_cards_get(pc_hw_cards *c);        //memory only: any context
+//[UI] MAIN only: the masked lists (renumbered 1..k) and the sources; redraws the Frequency response cards when shown
+void     pc_hal_cards_set(const pc_hw_cards *c, uint8_t mask);
 uint32_t pc_hal_settings_fingerprint(void);      //hash of the capture-relevant UI settings (protocol section 14)
 void     pc_hal_indicator(int state);            //[UI] MCP chip in the top bar: 0 off, 1 on, 2 pulse
 //1.23 (fw 0.2.78): what keeps the UI from yielding to a host request now: 0 nothing (the modal loops leave by their
