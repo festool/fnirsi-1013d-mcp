@@ -92,6 +92,16 @@ of 30-60 ms. `eye_core.o` text 19,696 B (GCC10 -O3).
   set closer than about 140 mV, or a sample point within about 0.15 UI of a bit boundary, make labels overlap (no
   collision handling).
 
+- Guide layout proposals (muse, not applied; to decide after a look at the panel): voltage guides as short stubs
+  either side of the mask instead of full width, value-only labels (0.9 / 0.7 / 0.5 V) in the left margin, the SP label
+  in the top tick area, a guide on / off bit (would be CFG 62 bit 5, default on). The threshold and the `Th` guide are
+  already one line.
+- Persistence: the existing decay is time based (first-order, time constant tau = 1 / 5 / 20 s, half-life tau ln 2)
+  and acts on the display map only; counters, mask hits and the verdict accumulate separately.
+- Gamma: offline comparison only (`gamma_0.6_1.0_1.3.png`, I = t^g on the log step t in 0 .. 1): g 0.6 lifts the 1-2
+  hit cells and flattens the core to red, g 1.3 pushes them toward the background; g 1.0 (shipped) keeps the core
+  readable.
+
 ## 9. To check on the panel
 
 `pass_ms` with Graded at 5M and 8M, readability of faint steps and labels, legend placement against the numbers,
@@ -99,4 +109,6 @@ the Display row, the CTRL label following a host rate change, "Accumulating..." 
 
 Tests: `host_tests/test_eye.c` (Classic golden hash = old code, step / log / saturation / line cells, results
 identical in both modes), `host_tests/test_ui.c`, `mcp/tests/test_canfd_eye.py` (C = Python pixels). Comparison PNGs:
-`work/p4_eye_png_new/`.
+`work/p4_eye_png_new/` (per scenario `*_compare.png`; `ab_classic_graded_2M_5M_8M.png` the same seeded captures
+folded in both modes with waveforms, captures, p99.5 top and map max in the captions; `lut_32_64_128.png` the same map
+and top at 32 / 64 / 128 steps; `gamma_0.6_1.0_1.3.png`).
