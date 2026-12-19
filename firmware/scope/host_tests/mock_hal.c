@@ -1151,6 +1151,13 @@ uint32_t pc_hal_cp15_control(void)       { return mock.cp15; }
 void     pc_hal_life(pc_hw_life *l)      { *l = mock.life; }
 void     pc_hal_life_clear_restart(void) { mock.life.rst.valid = 0; mock.life_clears++; }
 void     pc_hal_restart_test(void)       { mock.restart_tests++; }
+int      pc_hal_reboot_save_ok(void)     { return !mock.reboot_no_save; }
+void     pc_hal_reboot(uint32_t save, uint32_t delay_ms)
+{
+  mock.reboots++;
+  mock.reboot_save  = save;
+  mock.reboot_delay = delay_ms;
+}
 
 int pc_hal_cal_prov(uint8_t *raw)
 {

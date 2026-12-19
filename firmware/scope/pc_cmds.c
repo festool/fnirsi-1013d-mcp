@@ -114,6 +114,7 @@ void pc_variant_init(uint16_t version, pc_variant *v)
                   PC_CAP_LOGGER |                                                                      //D4 logger
                   PC_CAP_UI_CONTROL |                                                                  //1.33 view
                   PC_CAP_UI_DISPLAY |                                                                  //1.34 display, cards
+                  PC_CAP_REBOOT |                                                                      //1.36 reboot
                   PC_CAP_ENTER_FEL | PC_CAP_SHARED_MODE | PC_CAP_SD_SECTORS | PC_CAP_SCREENSHOT;
 
 #if PC_DEBUG
@@ -3420,6 +3421,55 @@ static int h_enter_fel(pc_session *s, const uint8_t *req, uint32_t len, uint8_t 
   return PC_OK;
 }
 
+//REBOOT (1.36, docs/protocol.md section 8.8 / row 78). Request 8 bytes: u32 magic 'BOOT', u8 flags (bit 0 SAVE), u8 0,
+//u16 delay_ms (0..5000). Response 8 bytes: u8 the card's boot-mode byte (sector 710 byte 31; 0xFF when not read), u8
+//flags (bit 0 the settings will be saved, bit 1 sector 710 was read), u16 the delay, u32 0. Nothing on the card is
+//changed by REBOOT itself; the save (flag bit 0) writes sector 709 as the power-off save does. Answer first; pc_poll
+//resets once the response has left.
+static int h_reboot(pc_session *s, const uint8_t *req, uint32_t len, uint8_t *resp, uint32_t *rl)
+{
+  uint8_t *sec = resp + 64;            //scratch in the TX staging buffer after the answer (4-byte aligned)
+  uint16_t delay;
+  uint8_t  flags = 0, mode = 0xFF;
+
+  if(len < PC_REBOOT_REQ_LEN)
+    return pc_error(s, PC_E_BAD_LEN, 0, "8 bytes");
+
+  if(pc_get_u32(req) != PC_REBOOT_MAGIC)
+    return pc_error(s, PC_E_BAD_ARG, 0, "magic");
+
+  if(req[4] & ~PC_REBOOT_F_SAVE)
+    return pc_error(s, PC_E_BAD_ARG, 4, "flags bit 0");
+
+  if(req[5])
+    return pc_error(s, PC_E_BAD_ARG, 5, "reserved");
+
+  delay = pc_get_u16(req + 6);
+  if(delay > PC_REBOOT_DELAY_MAX)
+    return pc_error(s, PC_E_BAD_ARG, 6, "delay 0..5000 ms");
+
+  //What the bootloader will do next: its boot-mode byte as the card holds it now (read only)
+  if((pc_hal_sd_sectors() > PC_REBOOT_BOOT_SECTOR) && !pc_hal_sd_read(PC_REBOOT_BOOT_SECTOR, 1, sec))
+  {
+    mode   = sec[31];
+    flags |= PC_REBOOT_RF_BOOT;
+  }
+
+  if((req[4] & PC_REBOOT_F_SAVE) && pc_hal_reboot_save_ok())
+    flags |= PC_REBOOT_RF_SAVE;
+
+  s->reboot_pending = 1;
+  s->reboot_flags   = (flags & PC_REBOOT_RF_SAVE) ? PC_REBOOT_F_SAVE : 0;
+  s->reboot_delay   = delay;
+
+  memset(resp, 0, PC_REBOOT_LEN);
+  resp[0] = mode;
+  resp[1] = flags;
+  pc_put_u16(resp + 2, delay);
+  *rl = PC_REBOOT_LEN;
+  return PC_OK;
+}
+
 //----------------------------------------------------------------------------------------------------------------------------------
 // SD card sectors (protocol 1.3, section 14 row 40): persist a FEL-loaded image to sector 750 without removing the card
 
@@ -4222,6 +4272,7 @@ static const pc_cmd_entry pc_cmds[] =
   { PC_CMD_DEBUG_FPGA,   0,                            PC_CAP_DEBUG_RAW, h_debug_fpga },
   { PC_CMD_ENTER_FEL,    F_BASIC,                      PC_CAP_ENTER_FEL, h_enter_fel },
   { PC_CMD_FFT_BENCH,    F_BASIC,                      0, h_fft_bench },
+  { PC_CMD_REBOOT,       F_BASIC,                      PC_CAP_REBOOT, h_reboot },
 };
 
 static const pc_cmd_entry *pc_find(uint16_t cmd)
@@ -4985,6 +5036,13 @@ void pc_poll(pc_session *s, int ctx)
   {
     s->fel_pending = 0;
     pc_hal_enter_fel();
+  }
+
+  //REBOOT: as ENTER_FEL, once the OK response has been handed to the controller
+  if((ctx == PC_CTX_MAIN) && s->reboot_pending && !pc_hal_tx_busy())
+  {
+    s->reboot_pending = 0;
+    pc_hal_reboot(s->reboot_flags & PC_REBOOT_F_SAVE, s->reboot_delay);
   }
 
   if((ctx == PC_CTX_MAIN) && s->restart_pending && !pc_hal_tx_busy())

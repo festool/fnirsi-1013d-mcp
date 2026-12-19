@@ -16,7 +16,7 @@
 #define PC_MAGIC0                 0xA5
 #define PC_MAGIC1                 0x13
 #define PC_PROTO_MAJOR            1
-#define PC_PROTO_MINOR            34   //1.1: GET_STATUS pass times (fw 0.1.1); 1.2: GET_LINK_STATS (fw 0.1.4);
+#define PC_PROTO_MINOR            36   //1.1: GET_STATUS pass times (fw 0.1.1); 1.2: GET_LINK_STATS (fw 0.1.4);
                                         //1.3: shared control, SET_ACQ_STATE, GET_CAPTURE_INFO (fw 0.2.0),
                                         //     SD sector commands (fw 0.2.2); 1.4: EXT trigger (FPGA 0x1533, fw 0.2.9);
                                         //1.5: GET_EVENT_LOG (fw 0.2.12); 1.6: FFT_BENCH (fw 0.2.27);
@@ -79,6 +79,11 @@
                                         //      brightness, UI Average, 50 % trigger, cursors, record position, REF,
                                         //      MATH) and GET_CARDS / SET_CARDS (the Spectrum and Frequency response
                                         //      cards, the Scope's measure sources), caps bit 29 UI_DISPLAY
+                                        //1.35: reserved for branch canfd-p4 (CAN FD eye, caps bit 30 CANFD_EYE), not
+                                        //      merged yet; no build speaks 1.35. When it merges the minor stays 36
+                                        //      (monotonic): hosts gate the eye on caps bit 30, not on the minor
+                                        //1.36 (reboot-cmd, merged on branch integration): REBOOT, a watchdog reset
+                                        //      through the card's boot chain (caps bit 31 REBOOT)
 
 #define PC_HDR_SIZE               16
 #define PC_CRC_SIZE               4
@@ -167,6 +172,7 @@
 #define PC_CMD_DEBUG_FPGA         0x0F00
 #define PC_CMD_ENTER_FEL          0x0F01
 #define PC_CMD_FFT_BENCH          0x0F02     //1.6: time the on-scope FFT (fw 0.2.27)
+#define PC_CMD_REBOOT             0x0F03     //1.36: watchdog reset, the card's boot chain starts again (cap REBOOT)
 
 //----------------------------------------------------------------------------------------------------------------------------------
 // Error codes (P-9)
@@ -220,6 +226,8 @@
 #define PC_CAP_UI_CONTROL             (1u << 28)   //1.33: GET_VIEW / SET_VIEW, SET_TIMEBASE roll indices 0..8 (no FPGA
                                                    //      dependency; bits 25 and 26 keep their draft / planned names)
 #define PC_CAP_UI_DISPLAY             (1u << 29)   //1.34: GET/SET_DISPLAY, GET/SET_CARDS (no FPGA dependency)
+                                                   //bit 30: reserved for CANFD_EYE (1.35, branch canfd-p4, not merged)
+#define PC_CAP_REBOOT                 (1u << 31)   //1.36: REBOOT (watchdog reset; no FPGA dependency)
 
 //GET_STATUS bytes 44-45 / GET_DECIM bytes 32-33 (1.17): what the running bitstream has
 #define PC_FEAT_W_EXT_TRIGGER         0x0001       //0x1533+

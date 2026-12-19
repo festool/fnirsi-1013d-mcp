@@ -39,7 +39,7 @@ Package layout in `mcp/`: `fnirsi/protocol.py` (frame codec, CRCs, structs), `fn
 | 0 | READ_ONLY | nothing | `scope_info`, `scope_profile`, `scope_status`, `get_config`, `fetch_waveform` (LOCAL), `read_calibration`, `screenshot`, `report`, `export_csv`, `decode` and `measure` on existing data, `log_status` | allowed |
 | 1 | ACQUIRE | FPGA acquisition registers only (sample rate, trigger, memory geometry, arming); no effect outside the scope; takes the UI away from the person at the scope | `remote_session`, `set_timebase`, `set_trigger`, `capture`, `acquisition_control`, `averaged_capture`, `capture_segments`, `capture_and_fft`, `decay_fit`, `measure` / `decode` with `capture=true`, `wait_for_event`, `mask_test`, `dvm`, `log`, `log_stop`, `measures`, `view`, `spectrum_settings` (screen settings, protocol 1.33), `display`, `cursors`, `ref_math`, `cards` (protocol 1.34); reads audited as tier 0 | allowed |
 | 2 | FRONT_END | relays (range, AC/DC) and the offset PWM; audible clicks, relay wear, a small transient at the input when AC coupling switches | `set_channel` | allowed, rate-limited to 5 relay changes per second by the server |
-| 3 | OUTPUT | drives the calibration pin (3.3 V logic square wave). If that pin is wired into the detector (e.g. as a TX gate drive), this switches real coil current | `generator`, `sweep`, `bode_sweep`, `self_test_loopback` | needs a confirmation token; off at server start |
+| 3 | OUTPUT | drives the calibration pin (3.3 V logic square wave). If that pin is wired into the detector (e.g. as a TX gate drive), this switches real coil current | `generator`, `sweep`, `bode_sweep`, `self_test_loopback`; `reboot` (restarts the scope into its card's image: the USB link drops, a running measurement ends) | needs a confirmation token; off at server start |
 | 4 | RAW | arbitrary FPGA bus writes, rebooting into FEL | `raw_fpga`, `enter_fel` | disabled unless `FNIRSI_MCP_ENABLE_RAW=1`; needs a confirmation token |
 
 Configuration (environment variables of the server process):
@@ -726,6 +726,20 @@ a point still flat is flagged `ch1_low` + `incoherent` with no H, and a caveat n
 `scope_report`'s plot); when such points sit on CH2's finest range (100 mV/div) the first caveat is the scope's note,
 "CH2 too small above 541 kHz to measure: set Stop below it or press AUTO SET. Less pickup: short ground lead on
 CH2." with the frequency where that tail begins (`bode.ch2_floor_hz`).
+
+**`reboot`** (tier 3, protocol 1.36, caps REBOOT; docs/protocol.md section 8.8). Restarts the scope with its watchdog
+so the card's boot chain runs again and the image at sector 750 starts: the way to run an image just written to the
+card (`fnirsi1013d-sd write --reboot`, `fnirsi1013d-flash --persist-only --reboot` do the same from the command line).
+Arguments: `save_settings` (default true: the power-off settings save first), `delay_ms` (0..5000), `wait` (default
+true: wait for the port and report `before` / `after` firmware version and build, `image_changed`), `timeout_s`
+(default 30). The tool reads the card's boot-mode byte first and says where the restart leads (`boot_path`): 0 the open
+firmware at once, 4 (the usual card) the boot menu, which starts the preselected open firmware by itself when its
+countdown ends (seconds [U]); 1 / 2 / 3 or 5..7 lead to the stock firmware, FEL or the updater, and the port does not
+come back (caveat; no waiting). It refuses when sector 750 holds no valid eGON.EXE image. The first call returns a
+confirmation token. `set_boot_mode` (`open_firmware` = 0, `menu_then_open_firmware` = 4) is a **persistent** opt-in
+change of the boot-mode byte for every later power-on (sector 710 is backed up under `<data_dir>/backups` first); it
+needs a second token, `boot_mode_token`, returned with the first. REBOOT itself never changes the card's boot
+configuration.
 
 ### 4.4a Presenting results (tier 0)
 

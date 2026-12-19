@@ -1803,6 +1803,83 @@ void pc_hal_enter_fel(void)
 }
 
 //----------------------------------------------------------------------------------------------------------------------------------
+// REBOOT (protocol 1.36)
+//
+// A whole-SoC reset by the watchdog, so the boot ROM starts the card's boot chain again (bootloader at sector 16, then
+// what the boot-mode byte in sector 710 selects; docs/protocol.md section 8.8). The register use follows mainline
+// Linux: suniv-f1c100s.dtsi puts the watchdog at 0x01C20CA0 with the sun6i-a31 layout, and sunxi_wdt.c's restart
+// writes CFG bits 1:0 = 1 (whole system), MODE interval field (bits 7:4) 0 = 0.5 s plus enable, then CTRL = key 0xA57
+// << 1 | restart. timer.h has the same addresses (WDOG_CTRL/CFG/MODE at 0xCB0/0xCB4/0xCB8). Atlan's unused
+// system_reset (menu.c) uses 0x01C20C90, the sun4i layout, which is not this SoC's.   BENCH: REBOOT [U]
+
+int pc_hal_reboot_save_ok(void)
+{
+  return (viewactive == VIEW_NOT_ACTIVE) && PC_POWER_OFF_SAVE_OK();
+}
+
+void pc_hal_reboot(uint32_t save, uint32_t delay_ms)
+{
+  uint32 t0 = timer0ticks;
+  uint32 cpsr, i;
+
+  //1. The OK response must reach the host before USB goes away (at most 200 ms), then the host's grace time
+  while(!pc_transport_tx_drained() && ((timer0ticks - t0) < 200));
+  timer0_delay(10 + delay_ms);
+
+  //2. Tell the person at the scope
+  display_set_screen_buffer((uint16 *)maindisplaybuffer);
+  display_set_fg_color(BLACK_COLOR);
+  display_fill_rect(0, 0, SCREEN_WIDTH, SCREEN_HEIGHT);
+  display_set_fg_color(WHITE_COLOR);
+  display_set_font(&font_3);
+  display_text(300, 220, "Restarting (PC request)");
+
+  //3. The settings, as the power-off save writes them (closes the life record's session); the power key is held off
+  //   meanwhile so its own save cannot run into this one
+  if(save && pc_hal_reboot_save_ok())
+  {
+    *EINT_PE_ENB_REG &= ~PC_POWER_EINT_BIT;
+    PC_POWER_OFF();
+    scope_save_configuration_data();
+  }
+
+  //4. Detach from the host so it sees the CDC device leave now, not when the reset cuts it
+  usb_device_disable();
+  timer0_delay(300);
+
+  //5. A deliberate restart: the next image must not count it as a crash restart (DDR may survive the reset)
+  pc_restart_clear();
+
+  //6. No interrupt may run while the watchdog counts down
+  __asm__ __volatile__ ("mrs %0, cpsr" : "=r" (cpsr));
+  __asm__ __volatile__ ("msr cpsr_c, %0" : : "r" (cpsr | 0xC0) : "memory");
+
+  *TMR_IRQ_EN_REG  = 0;
+  *TMR0_CTRL_REG   = 0;
+  *EINT_PE_ENB_REG = 0;
+  INTC_EN_REG0[0]  = 0;
+  INTC_EN_REG0[1]  = 0;
+
+  //7. Watchdog: whole-system reset after its shortest interval (0.5 s)
+  *WDOG_IRQ_EN_REG = 0;
+  *WDOG_CFG_REG    = (*WDOG_CFG_REG & ~0x3u) | 0x1u;
+  *WDOG_MODE_REG   = (*WDOG_MODE_REG & ~0xF0u) | 0x1u;
+  *WDOG_CTRL_REG   = (0xA57u << 1) | 0x1u;
+
+  //8. Busy wait (the tick is off): an iteration takes at least 3 cycles at 600 MHz, so this is 2 s or more (inference;
+  //   up to tens of seconds with slow fetches). If the reset has not come by then it never will: say so on the screen
+  for(i=0;i<400000000u;i++)
+    __asm__ __volatile__ ("nop");
+
+  display_set_fg_color(BLACK_COLOR);
+  display_fill_rect(0, 200, SCREEN_WIDTH, 80);
+  display_set_fg_color(WHITE_COLOR);
+  display_text(220, 220, "Restart failed: power-cycle the scope");
+
+  while(1);
+}
+
+//----------------------------------------------------------------------------------------------------------------------------------
 // Glue called from the 1.00o5 code (pc_hooks.h)
 
 //----------------------------------------------------------------------------------------------------------------------------------

@@ -21,9 +21,14 @@ Steps (each printed with its duration; non-zero exit on the first failure):
    pieces (stage, write, read-back CRC per piece), then SD_INFO VERIFY (eGON checksum on the card). The next
    power cycle boots it from the card. ``--persist-only`` skips steps 2-5 (the running firmware writes the card).
    ``--restore <backup>`` writes a backup file back to the sectors in its name.
+7. with ``--reboot`` (off by default; with ``--persist`` / ``--persist-only``, firmware with protocol 1.36 REBOOT): after
+   the verified write the scope restarts through the card's boot chain (watchdog reset; the boot-mode byte is read and
+   reported, never changed), the tool waits for the port and prints the firmware version and build it came back with
+   (exit 6 when it does not come back, 8 when the boot chain leads away from the open firmware).
 
     fnirsi1013d-flash --image <bin> --sha256 <hash> --persist      # RAM load, then make it permanent
     fnirsi1013d-flash --image <bin> --persist-only                 # just write the card
+    fnirsi1013d-flash --image <bin> --persist-only --reboot        # write the card, restart into it
     fnirsi1013d-flash --restore backups/sd_750-2262_20261020-120000.bin
 
 This changes what the scope runs. Announce it to whoever is at the bench before running it (AGENTS.md bench rules).
@@ -36,6 +41,7 @@ import hashlib
 import os
 import re
 import shlex
+import struct
 import subprocess
 import sys
 import time
@@ -45,6 +51,8 @@ from typing import Callable, Sequence
 
 from . import protocol as P
 from .paths import checkout_dir, checkout_path
+from .reboot import RebootError, reboot_and_wait
+from .scope import Scope
 from .sdcard import IMAGE_SECTOR, WRITE_SECTORS, SdCard, SdError, check_image, image_fit_problem, image_version
 from .transport import (PIDCODES_TEST_PIDS, PIDCODES_VID, DeviceError, Transport, TransportError, list_candidates,
                         open_link, parse_ver)
@@ -124,6 +132,19 @@ def parse_usbipd_list(text: str) -> list[UsbipdDevice]:
     return out
 
 
+def image_build(data: bytes) -> int | None:
+    """The build (commit hash) of an image's identity record (fw 0.2.52+: the last 36-byte record in its last 1024
+    bytes), or None."""
+    length = P.egon_info(data[:512])[1] if len(data) >= 512 else 0
+    img = data[:length] if 0 < length <= len(data) else data
+    tail = img[-1024:]
+    rec = None
+    for off in range(0, len(tail) - 35, 4):
+        if struct.unpack_from("<II", tail, off) == P.IDENT_MAGIC:
+            rec = P.parse_ident_record(tail[off: off + 36])
+    return rec.build if rec is not None else None
+
+
 class Flasher:
     def __init__(self, *, port: str = "auto", image: Path | None = None, no_fel: bool = False,
                  sha256: str | None = None,
@@ -133,7 +154,7 @@ class Flasher:
                  sleep: Callable[[float], None] = time.sleep, persist: bool = False, persist_only: bool = False,
                  restore: Path | None = None, backup_dir: Path | None = None, force: bool = False,
                  stage_delay_ms: float = 0.0, port_return_s: float = 15.0, piece_attempts: int = 4,
-                 write_sectors: int = WRITE_SECTORS):
+                 write_sectors: int = WRITE_SECTORS, reboot: bool = False, reboot_timeout: float = 30.0):
         self.port = port
         self.image = Path(image) if image is not None else None
         self.sha256 = sha256.lower() if sha256 else None
@@ -158,6 +179,10 @@ class Flasher:
         #: tries per 64 KiB piece (first try + resends after drops or E_IO)
         self.piece_attempts = piece_attempts
         self.write_sectors = write_sectors
+        self.reboot = reboot
+        #: the build in the image's identity record (fw 0.2.52+), what --reboot expects back; None: no record
+        self._image_build: int | None = None
+        self.reboot_timeout = reboot_timeout
         self.running_fw: str | None = None
         self.t0 = time.monotonic()
 
@@ -200,6 +225,7 @@ class Flasher:
             raise FlashError(f"image sha256 {digest} does not match --sha256 {self.sha256}: the file changed (was it "
                              "rebuilt in place?)", 2)
         self._image_bytes = data
+        self._image_build = image_build(data)
 
     def enter_fel(self) -> None:
         port = self._scope_port()
@@ -502,6 +528,33 @@ class Flasher:
         finally:
             t.close()
 
+    def _scope(self, url: str) -> Scope:
+        s = Scope(self.transport_factory(url))
+        s.identify()
+        return s
+
+    def reboot_into_card(self) -> None:
+        """--reboot: REBOOT (protocol 1.36), wait for the port, report what came back."""
+        port = self._scope_port()
+        try:
+            s = self._scope(port)
+        except (TransportError, DeviceError) as e:
+            raise FlashError(f"--reboot: talking to the scope on {port} failed: {e}", 3) from e
+        try:
+            r = reboot_and_wait(s, port, timeout_s=self.reboot_timeout, say=self.step, connect=self._scope,
+                                sleep=self.sleep)
+        except RebootError as e:
+            raise FlashError(f"--reboot: {e}", 6) from e
+        except (TransportError, DeviceError) as e:
+            raise FlashError(f"--reboot: REBOOT failed: {e}", 6) from e
+        for n in r.notes:
+            self.step(f"note: {n}")
+        if not r.boot.reaches_open_firmware:
+            raise FlashError(f"--reboot: {r.boot.text}; the scope port does not come back", 8)
+        if self._image_build is not None and r.new_build != self._image_build:
+            raise FlashError(f"--reboot: the scope came back with build {r.new_build:08x}, the image's identity is "
+                             f"{self._image_build:08x}: the card did not boot the written image", 6)
+
     def restore_backup(self) -> None:
         f = self.restore_file
         assert f is not None
@@ -541,6 +594,8 @@ class Flasher:
                 self.wait_port()
             if self.persist:
                 self.persist_image()
+                if self.reboot:
+                    self.reboot_into_card()
             self.step("done")
             return 0
         except FlashError as e:
@@ -582,7 +637,12 @@ def main(argv: list[str] | None = None) -> None:
                     "during a card write before giving up")
     ap.add_argument("--force", action="store_true", help="persist even if the image's version differs from the "
                     "running firmware's #VER")
+    ap.add_argument("--reboot", action="store_true", help="with --persist / --persist-only: after the verified write, "
+                    "restart the scope (REBOOT, protocol 1.36) into the card's image and report what came back")
+    ap.add_argument("--reboot-timeout", type=float, default=30.0, help="seconds to wait for the port after --reboot")
     a = ap.parse_args(argv)
+    if a.reboot and not (a.persist or a.persist_only):
+        ap.error("--reboot needs --persist or --persist-only (it restarts into the image just written to the card)")
     if a.image is None and not a.restore:
         ap.error("--image is required: no checkout build (firmware/scope/build-gcc10-pc/fnirsi_1013d.bin) around "
                  "this package")
@@ -592,7 +652,8 @@ def main(argv: list[str] | None = None) -> None:
     f = Flasher(port=a.port, image=a.image, no_fel=a.no_fel, sha256=a.sha256, distro=a.distro, sunxi_fel=a.sunxi_fel,
                 fel_timeout=a.fel_timeout, port_timeout=a.port_timeout, persist=a.persist,
                 persist_only=a.persist_only, restore=a.restore, backup_dir=a.backup_dir, force=a.force,
-                stage_delay_ms=a.stage_delay_ms, port_return_s=a.port_return, write_sectors=a.write_sectors)
+                stage_delay_ms=a.stage_delay_ms, port_return_s=a.port_return, write_sectors=a.write_sectors,
+                reboot=a.reboot, reboot_timeout=a.reboot_timeout)
     sys.exit(f.run_all())
 
 

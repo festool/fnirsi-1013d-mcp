@@ -149,6 +149,7 @@ def build_host_vectors() -> list[dict[str, Any]]:
     v += build_host_vectors_1_32()
     v += build_host_vectors_1_33()
     v += build_host_vectors_1_34()
+    v += build_host_vectors_1_36()
     return v
 
 
@@ -219,6 +220,20 @@ def build_host_vectors_1_33() -> list[dict[str, Any]]:
                                                        flags=R).encode(),
                  "1.33 SET_VIEW refused: E_STATE detail 1, the Frequency response view is open and the request has "
                  "no MODE")]
+
+
+def build_host_vectors_1_36() -> list[dict[str, Any]]:
+    """Protocol 1.36 (row 78; 1.35 is reserved for canfd-p4): REBOOT 0x0F03 (caps REBOOT)."""
+    R = P.FLAG_RESPONSE
+    err = P.error_payload(P.REBOOT_D_MAGIC, "magic")
+    return [_vec("host_req_reboot_save", _f(P.Cmd.REBOOT, 83, P.RebootReq(delay_ms=250).pack()).encode(),
+                 "1.36 REBOOT 0x0F03: magic 0x544F4F42 ('BOOT'), flags 1 (SAVE), reserved 0, delay_ms 250"),
+            _vec("host_resp_reboot_menu", _f(P.Cmd.REBOOT, 83, P.RebootResp(4, 3, 250).pack(), flags=R).encode(),
+                 "1.36 REBOOT answered before the reset: boot-mode byte 4 (the boot menu, the open firmware "
+                 "preselected), flags 3 (settings will be saved, sector 710 read), delay 250, reserved 0"),
+            _vec("host_resp_reboot_e_bad_arg_magic", _f(P.Cmd.REBOOT, 84, err, status=P.Status.E_BAD_ARG,
+                                                        flags=R).encode(),
+                 "1.36 REBOOT refused: E_BAD_ARG detail 0, the magic is not 'BOOT' (ENTER_FEL's is refused too)")]
 
 
 def build_host_vectors_1_32() -> list[dict[str, Any]]:

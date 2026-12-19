@@ -667,6 +667,13 @@ uint8_t *pc_hal_sd_stage(uint32_t *capacity);                                   
 // the target.
 void     pc_hal_enter_fel(void);
 
+//REBOOT (1.36) [UI]: 1 when a settings save may run now (no picture / waveform viewer open, the power-off save rule
+//PC_POWER_OFF_SAVE_OK). pc_hal_reboot: wait until the last response left, wait delay_ms, show "Restarting", save the
+//settings when save is set and allowed, detach USB, clear the restart record, quiesce IRQs and reset the SoC with the
+//watchdog (0.5 s). No return on the target.
+int      pc_hal_reboot_save_ok(void);
+void     pc_hal_reboot(uint32_t save, uint32_t delay_ms);
+
 //----------------------------------------------------------------------------------------------------------------------------------
 // Spectrum analyser (MAIN context). fw 0.2.27: FFT_BENCH times the FFT on the CH1 trace buffer, reps runs per size;
 // writes the response body (docs/protocol.md section 14 row 44) and returns its length (<= PC_FFT_BENCH_MAX).
