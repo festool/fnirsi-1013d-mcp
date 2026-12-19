@@ -600,6 +600,9 @@ class SimConfig:
     #: result held before the configuration, which the next main-loop pass applies (restarting the gate). Off: the
     #: simulator answers with the new configuration at once
     counter_stale_config: bool = False
+    #: protocol 1.36 REBOOT: seconds the scope's port is gone after the reset when the boot path reaches the open
+    #: firmware (the real figure, delay + detach + watchdog + the boot menu's countdown + boot, is not measured [U])
+    reboot_return_s: float = 1.0
 
 
 #: the simulated running build's commit time (yy mm dd hh mm ss, UTC) and hash (GET_INFO fw_build)
@@ -974,6 +977,18 @@ class Device:
         self.last_resp: tuple[int, int, bytes] | None = None  # seq, cmd, encoded frame
         self.dtr = False
         self.fel_requested = False
+        #: 1.36 REBOOT: (save, delay_ms) once answered; the server then drops the link and calls reboot_now()
+        self.reboot_requested: tuple[bool, int] | None = None
+        #: after a REBOOT: no host connection is accepted until this time (or ever, when the boot path leaves the
+        #: open firmware: stock firmware, FEL, updater, a card image that does not start)
+        self.offline_until = 0.0
+        self.offline_forever = False
+        self.reboots = 0
+        #: test hook: the power-off save is not allowed now (a viewer open): REBOOT answers flag bit 0 clear
+        self.reboot_no_save = False
+        #: the running image's identity (GET_INFO fw_build; after a REBOOT the card's image identity record)
+        self.fw_build = SIM_BUILD
+        self.fw_build_time = SIM_BUILD_TIME
         self.trace_cache: dict | None = None
         self.lock = threading.RLock()
         # FPGA register model for DEBUG_FPGA
@@ -1153,6 +1168,8 @@ class Device:
             c |= P.Caps.LOGGER
         if self.view_on:  # 1.33: GET_VIEW / SET_VIEW, the roll time bases (no FPGA dependency)
             c |= P.Caps.UI_CONTROL
+        if self.reboot_on:  # 1.36: REBOOT
+            c |= P.Caps.REBOOT
         return int(c) & ~self.cfg.caps_clear
 
     @property
@@ -1165,6 +1182,11 @@ class Device:
     def view_on(self) -> bool:
         """Protocol 1.33 (row 76): the firmware knows GET_VIEW / SET_VIEW and SET_TIMEBASE's roll indices."""
         return not self.cfg.legacy and (self.cfg.proto_minor is None or self.cfg.proto_minor >= P.VIEW_MINOR)
+
+    @property
+    def reboot_on(self) -> bool:
+        """Protocol 1.36 (row 77): REBOOT."""
+        return not self.cfg.legacy and (self.cfg.proto_minor is None or self.cfg.proto_minor >= P.REBOOT_MINOR)
 
     @property
     def d27_on(self) -> bool:
@@ -2515,7 +2537,7 @@ class Device:
             fpga_version=self.cfg.fpga_version, fpga_variant=int(P.FpgaVariant.AL3), ring_words=RING_WORDS,
             caps=self.caps, gen_clock_hz=P.GEN_CLOCK_HZ, max_total_samples=MAX_TOTAL_SAMPLES, min_total_samples=80,
             read_lag=self.cfg.fw_read_lag, interleave_order=0, fw_version=self.cfg.fw_version.encode(),
-            fw_build=SIM_BUILD, serial=self.cfg.serial.encode())
+            fw_build=self.fw_build, serial=self.cfg.serial.encode())
         if self.proto_minor >= 25:
             i.fw_fpga_version, i.fpga_flags = FPGA_VERSION, self.fpga_flags
         return i
@@ -2658,7 +2680,8 @@ class Device:
                 cmd = P.Cmd(req.cmd)
             except ValueError:
                 return self._done(req, self._err(req, P.Status.E_UNKNOWN_CMD, 0, f"cmd 0x{req.cmd:04X}"))
-            if cmd in (P.Cmd.GET_VIEW, P.Cmd.SET_VIEW) and not self.view_on:
+            if (cmd in (P.Cmd.GET_VIEW, P.Cmd.SET_VIEW) and not self.view_on) or (cmd == P.Cmd.REBOOT
+                                                                                  and not self.reboot_on):
                 # firmware before protocol 1.33 does not know them
                 return self._done(req, self._err(req, P.Status.E_UNKNOWN_CMD, 0, f"cmd 0x{req.cmd:04X}"))
             if not self.shared and cmd in (P.Cmd.SET_ACQ_STATE, P.Cmd.GET_CAPTURE_INFO, P.Cmd.READ_SPECTRUM,
@@ -4662,7 +4685,7 @@ class Device:
         for off in range(0, len(tail) - 35, 4):
             if struct.unpack_from("<II", tail, off) == P.IDENT_MAGIC:
                 rec = P.parse_ident_record(tail[off: off + 36])
-        own = (self.cfg.fw_version, SIM_BUILD, SIM_BUILD_TIME)
+        own = (self.cfg.fw_version, self.fw_build, self.fw_build_time)
         if rec is not None:
             running = (rec.version, rec.build, rec.time) == own
             return P.SdIdent(1, P.SD_IDENT_RUNNING if running else 0, rec.proto[0], rec.proto[1],
@@ -4719,7 +4742,7 @@ class Device:
                 break
         else:
             raise _DevErr(P.Status.E_IO, 8, "FR_EXIST: 100 reports with this power_on")
-        text = (f"FNIRSI 1013D report\nrunning fw {self.cfg.fw_version} build {SIM_BUILD:08x}\n"
+        text = (f"FNIRSI 1013D report\nrunning fw {self.cfg.fw_version} build {self.fw_build:08x}\n"
                 f"power-on {self.power_on}\nserial {self.cfg.serial}\n")
         self.reports[name] = text
         nb = name.encode()
@@ -4858,6 +4881,57 @@ class Device:
         self.fel_requested = True
         return self._ok(req)
 
+    def _cmd_reboot(self, req: P.Frame) -> P.Frame:
+        """REBOOT (1.36): the firmware's checks in its order, the card's boot-mode byte read, answer first."""
+        if self._req_len < 8:
+            raise _DevErr(P.Status.E_BAD_LEN, 0, "8 bytes")
+        r = P.RebootReq.unpack(req.payload[:8])
+        if r.magic != P.REBOOT_MAGIC:
+            raise _DevErr(P.Status.E_BAD_ARG, P.REBOOT_D_MAGIC, "magic")
+        if r.flags & ~P.REBOOT_F_SAVE:
+            raise _DevErr(P.Status.E_BAD_ARG, P.REBOOT_D_FLAGS, "flags bit 0")
+        if r.reserved:
+            raise _DevErr(P.Status.E_BAD_ARG, P.REBOOT_D_RESERVED, "reserved")
+        if r.delay_ms > P.REBOOT_DELAY_MAX_MS:
+            raise _DevErr(P.Status.E_BAD_ARG, P.REBOOT_D_DELAY, "delay 0..5000 ms")
+        flags, mode = 0, 0xFF
+        if self.sd.present:
+            mode = self.sd.read(P.BOOT_MODE_SECTOR, 1)[P.BOOT_MODE_OFFSET]
+            flags |= P.REBOOT_RF_BOOT
+        if r.flags & P.REBOOT_F_SAVE and not self.reboot_no_save:
+            flags |= P.REBOOT_RF_SAVE
+        self.reboot_requested = (bool(flags & P.REBOOT_RF_SAVE), r.delay_ms)
+        return self._ok(req, P.RebootResp(mode, flags, r.delay_ms).pack())
+
+    def reboot_now(self) -> P.BootPath:
+        """The watchdog reset after an answered REBOOT: the boot chain as the bootloader v0.8 runs it (P.boot_path;
+        the menu's countdown is modelled as untouched). Reaching the open firmware: the card's image at 750 starts (its
+        identity record becomes the running identity; an image without one keeps the version string it carries, or
+        the old one), uptime, the event ring and the card identity cache start over, the settings stay (saved or
+        not: the simulator keeps one live set). Any other path: the port never comes back."""
+        with self.lock:
+            self.reboot_requested = None
+            self.reboots += 1
+            path = P.boot_path(self.sd.read(P.BOOT_MODE_SECTOR, 1)[P.BOOT_MODE_OFFSET] if self.sd.present else None)
+            if not self.sd.present:
+                # no card: the boot ROM falls back to the SPI flash, the stock firmware [U]
+                path = P.BootPath(None, "stock_firmware", False, "no card: the stock firmware from SPI flash [U]")
+            ident = self._identify_card_image() if path.reaches_open_firmware else None
+            if ident is None or ident.state == 5:
+                self.offline_forever = True
+                return path
+            if ident.state in (1, 3) and ident.version_str:
+                self.cfg.fw_version = ident.version_str
+            if ident.state == 1:
+                self.fw_build, self.fw_build_time = ident.build, tuple(ident.time)
+            self.ident_cache = None
+            self.offline_until = self.now() + self.cfg.reboot_return_s
+            self.dtr = False
+            self.deferred = None
+            self.last_resp = None
+        self.self_restart()
+        return path
+
     # --- ASCII -----------------------------------------------------------------------------------------
 
     def handle_ascii(self, line: str) -> str:
@@ -4976,6 +5050,9 @@ class SimServer:
                     new, _ = self._lsock.accept()
                 except OSError:
                     break
+                if self.device.offline_forever or self.device.now() < self.device.offline_until:
+                    new.close()  # 1.36: the scope is resetting or booted something without the protocol port
+                    continue
                 new.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
                 if client:
                     self._close_client(client)
@@ -5008,6 +5085,12 @@ class SimServer:
                         continue
                     for ev in parser.feed(chunk):
                         self._event(client, ev)
+                if self.device.reboot_requested is not None:
+                    log.info("closing the link (REBOOT)")
+                    self._close_client(client)
+                    client = None
+                    self.device.reboot_now()
+                    continue
                 if self.device.fel_requested or self._drop_link:
                     log.info("closing the link (%s)", "ENTER_FEL" if self.device.fel_requested else "drop hook")
                     self.device.fel_requested = False

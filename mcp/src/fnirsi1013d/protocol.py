@@ -70,7 +70,9 @@ PROTO_MAJOR = 1
 #: 1.33 (ui-control-p1, row 76): GET_VIEW 0x0108 / SET_VIEW 0x0109, the view as the touch UI sets it (display mode, roll,
 #: X-Y, the phosphor switch / persistence / palette, the spectrum's Analyse / Display settings, span and centre): ``View``,
 #: caps bit 28 ``UI_CONTROL``; SET_TIMEBASE mode 0 takes the roll time bases 0..8 (9 / 10 stay E_UNSUPPORTED detail 4)
-PROTO_MINOR = 33
+#: 1.36 (reboot-cmd, row 77): REBOOT 0x0F03, a watchdog reset through the card's boot chain (caps bit 31 ``REBOOT``);
+#: ``RebootReq`` / ``RebootResp``, ``boot_path``. 1.34 / 1.35 are other branches' numbers (to be reconciled at merge)
+PROTO_MINOR = 36
 #: 1.30: the first protocol minor with the kept host capture
 KEPT_MINOR = 30
 #: 1.32: the first protocol minor with GET_MEASURES / SET_MEASURES
@@ -188,6 +190,8 @@ class Cmd(enum.IntEnum):
     DEBUG_FPGA = 0x0F00
     ENTER_FEL = 0x0F01
     FFT_BENCH = 0x0F02  # protocol 1.6, fw 0.2.27: time the on-scope FFT (main loop, any bitstream)
+    #: protocol 1.36 (row 77): watchdog reset, the card's boot chain starts again (cap REBOOT, any bitstream)
+    REBOOT = 0x0F03
 
 
 #: Commands accepted while the UI owns the scope (section 8.1, column LOCAL).
@@ -212,7 +216,7 @@ CONTROL_CMDS = frozenset({Cmd.GET_STATUS, Cmd.STOP, Cmd.SET_REMOTE, Cmd.PING, Cm
 BASIC_CMDS = frozenset({Cmd.PING, Cmd.GET_INFO, Cmd.GET_STATUS, Cmd.GET_BATTERY, Cmd.TEST_PATTERN, Cmd.GET_LINK_STATS,
                         Cmd.GET_BAD_FRAME, Cmd.GET_EVENT_LOG, Cmd.GET_HEALTH, Cmd.READ_SPECTRUM, Cmd.SD_INFO,
                         Cmd.SD_READ_SECTORS, Cmd.SD_STAGE, Cmd.SD_WRITE_SECTORS, Cmd.SAVE_REPORT, Cmd.GET_CAL,
-                        Cmd.READ_SCREEN, Cmd.FFT_BENCH, Cmd.ENTER_FEL})
+                        Cmd.READ_SCREEN, Cmd.FFT_BENCH, Cmd.ENTER_FEL, Cmd.REBOOT})
 #: fw 0.2.105 (fw-relay, owner 2026-10-22): the requests that set up or run the scope's acquisition (pc_cmds.c F_SCOPE).
 #: With the Bode view open they close it first (its settings from before come back, as Menu > Scope), then apply;
 #: SET_ACQ_STATE RUN closes it too (its handler). No Bode sweep starts from them; BODE_CTRL and the reads keep the view.
@@ -318,6 +322,8 @@ class Caps(enum.IntFlag):
     #: bit 27 reserved (PATTERN_TRIGGER of the 1.27 drafts, cut)
     #: protocol 1.33 (row 76): GET_VIEW / SET_VIEW and SET_TIMEBASE's roll time bases 0..8; set on every 1.33 build
     UI_CONTROL = 1 << 28
+    #: protocol 1.36 (row 77): REBOOT (watchdog reset); bit 31 so it does not collide with the 1.34 / 1.35 branches
+    REBOOT = 1 << 31
 
 
 class Features(enum.IntFlag):
@@ -369,6 +375,7 @@ CMD_CAP: dict[Cmd, Caps] = {
     Cmd.READ_SCREEN: Caps.SCREENSHOT,
     Cmd.DEBUG_FPGA: Caps.DEBUG_RAW,
     Cmd.ENTER_FEL: Caps.ENTER_FEL,
+    Cmd.REBOOT: Caps.REBOOT,
     Cmd.SET_ACQ_STATE: Caps.SHARED_MODE,
     Cmd.GET_CAPTURE_INFO: Caps.SHARED_MODE,
     Cmd.SD_INFO: Caps.SD_SECTORS,
@@ -571,6 +578,18 @@ BASE_CLOCK_HZ = 200_000_000
 #: the generator clock (GET_INFO gen_clock_hz): the square runs on the 200 MHz sample clock since 0x153D
 GEN_CLOCK_HZ = 200_000_000
 ENTER_FEL_MAGIC = 0x4C45465F
+#: REBOOT (1.36, row 77): magic 'BOOT' little-endian, request flags, the delay limit, response flags
+REBOOT_MINOR = 36
+REBOOT_MAGIC = 0x544F4F42
+REBOOT_F_SAVE = 0x01
+REBOOT_DELAY_MAX_MS = 5000
+REBOOT_RF_SAVE = 0x01
+REBOOT_RF_BOOT = 0x02
+#: E_BAD_ARG details: magic, flags, reserved byte, delay
+REBOOT_D_MAGIC, REBOOT_D_FLAGS, REBOOT_D_RESERVED, REBOOT_D_DELAY = 0, 4, 5, 6
+#: the bootloader's boot-mode byte: SD sector 710 byte 31 (firmware/README.md section 3)
+BOOT_MODE_SECTOR = 710
+BOOT_MODE_OFFSET = 31
 
 
 # ---------------------------------------------------------------------------------------------------------
@@ -2337,6 +2356,74 @@ class U32Req(Payload):
 
     FIELDS = [("value", "I")]
     value: int = 0
+
+
+@dataclass
+class RebootReq(Payload):
+    """REBOOT (1.36): magic, flags (bit 0 SAVE: the power-off settings save first), 0, delay_ms (0..5000) between the
+    response leaving and the shutdown steps."""
+
+    FIELDS = [("magic", "I"), ("flags", "B"), ("reserved", "B"), ("delay_ms", "H")]
+    magic: int = REBOOT_MAGIC
+    flags: int = REBOOT_F_SAVE
+    reserved: int = 0
+    delay_ms: int = 0
+
+
+@dataclass
+class RebootResp(Payload):
+    """REBOOT's answer, sent before the reset: the card's boot-mode byte (sector 710 byte 31; 0xFF = not read),
+    flags (bit 0 the settings will be saved, bit 1 sector 710 was read), the delay."""
+
+    FIELDS = [("boot_mode", "B"), ("flags", "B"), ("delay_ms", "H"), ("reserved", "I")]
+    boot_mode: int = 0xFF
+    flags: int = 0
+    delay_ms: int = 0
+    reserved: int = 0
+
+    @property
+    def boot_mode_known(self) -> int | None:
+        return self.boot_mode if self.flags & REBOOT_RF_BOOT else None
+
+    @property
+    def will_save(self) -> bool:
+        return bool(self.flags & REBOOT_RF_SAVE)
+
+
+@dataclass
+class BootPath:
+    """What Atlan's bootloader (BOOT fw v0.8 at sector 16) does with a boot-mode byte after a reset. From its
+    disassembly (docs/protocol.md section 8.8): mode <= 3 starts that target at once; mode > 3 shows the touch menu
+    with ``mode & 3`` preselected and, untouched, starts the preselected target when its countdown ends (a touch
+    restarts the countdown with a longer value, a button starts that target). The countdown is a loop count, its
+    length in seconds is not measured (Atlan's manual: about 3 s, 10 s after a touch) [U]."""
+
+    mode: int | None
+    target: str          # "open_firmware" | "stock_firmware" | "fel" | "updater" | "unknown"
+    menu: bool
+    text: str
+
+    @property
+    def reaches_open_firmware(self) -> bool:
+        return self.target == "open_firmware"
+
+
+BOOT_TARGETS = ("open_firmware", "stock_firmware", "fel", "updater")
+_BOOT_TARGET_TEXT = {"open_firmware": "the open firmware image at sector 750",
+                     "stock_firmware": "the stock FNIRSI firmware from SPI flash (no USB protocol)",
+                     "fel": "FEL mode (the boot ROM's USB loader, 1f3a:efe8; no scope port)",
+                     "updater": "Atlan's updater at sector 80 (no USB protocol)"}
+
+
+def boot_path(mode: int | None) -> BootPath:
+    if mode is None:
+        return BootPath(None, "unknown", False, "boot-mode byte not read (no card or a read error): the next boot is "
+                        "not predicted")
+    target = BOOT_TARGETS[mode & 3]
+    if mode <= 3:
+        return BootPath(mode, target, False, f"boot mode {mode}: straight to {_BOOT_TARGET_TEXT[target]}")
+    return BootPath(mode, target, True, f"boot mode {mode}: the boot menu, {_BOOT_TARGET_TEXT[target]} preselected; "
+                    "untouched, the menu starts it when its countdown ends (a few seconds) [U: timing]")
 
 
 @dataclass
@@ -4952,6 +5039,7 @@ REQUEST_SIZES: dict[Cmd, int] = {
     Cmd.LOG_START: LogStartReq.size(), Cmd.LOG_READ: LogReadReq.size(), Cmd.LOG_STOP: 0, Cmd.AUTO_SET: 0,
     Cmd.GET_MEASURES: 0, Cmd.SET_MEASURES: Measures.size(),
     Cmd.GET_VIEW: 0, Cmd.SET_VIEW: View.size(),
+    Cmd.REBOOT: 8,
 }
 
 

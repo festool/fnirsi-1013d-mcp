@@ -1461,6 +1461,25 @@ class Scope:
     def enter_fel(self) -> None:
         self._req(P.Cmd.ENTER_FEL, P.U32Req(P.ENTER_FEL_MAGIC).pack())
 
+    @property
+    def has_reboot(self) -> bool:
+        """REBOOT (protocol 1.36, cap REBOOT)."""
+        return self.info.proto_minor >= P.REBOOT_MINOR and bool(self.info.caps & P.Caps.REBOOT)
+
+    def reboot(self, save: bool = True, delay_ms: int = 0) -> P.RebootResp:
+        """REBOOT: the scope answers, then resets itself with the watchdog; the card's boot chain decides what starts
+        (``P.boot_path(resp.boot_mode_known)``). ``save``: the power-off settings save first. The link goes away: close
+        this Scope and reconnect (``fnirsi1013d.reboot.wait_for_scope``). Resends keep the seq, so the firmware's
+        duplicate cache answers them without a second reset; no link recovery (#RESET) in between."""
+        if not self.has_reboot:
+            raise DeviceError(P.Cmd.REBOOT, P.Status.E_UNSUPPORTED, 0, "REBOOT needs protocol 1.36 with caps REBOOT")
+        if not 0 <= delay_ms <= P.REBOOT_DELAY_MAX_MS:
+            raise ValueError(f"delay_ms {delay_ms} outside 0..{P.REBOOT_DELAY_MAX_MS}")
+        req = P.RebootReq(flags=P.REBOOT_F_SAVE if save else 0, delay_ms=delay_ms).pack()
+        with self.lock, self.t._lock:
+            # resends with the same seq only (Transport.request would add a link recovery and a new-seq try)
+            return P.RebootResp.unpack(self.t._request(P.Cmd.REBOOT, req, None, retries=2).payload)
+
     def acquire_avg_device(self, n: int, channels: Iterable[int | str], start: int, count: int,
                            per_capture_timeout_ms: int = 1000, require_trigger: bool = True,
                            cancel: Callable[[], bool] | None = None) -> tuple[P.AcquireAvgHeader, dict[int, np.ndarray]]:

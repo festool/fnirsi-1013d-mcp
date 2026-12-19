@@ -268,6 +268,7 @@ name in docs/mcp-tools.md section 4 (`set_channel` there is `scope_set_channel` 
 | `scope_mask_test` | 1 | a tolerance band (volts or divisions, time) around a reference capture or a stored mask, then `n` captures tested: pass / fail, first failing sample, worst excursion; the mask file is reusable (`mask_name`) |
 | `scope_export_csv` | 0 | any saved result as CSV with a `#` header (tool, settings, channels, trigger, scaling, caveats); segments in long format; `raw` adds the codes |
 | `scope_dvm` | 1 | DC, AC RMS, true RMS, min / max / Vpp and the dominant frequency per channel over `n` captures or a duration, with a resolution statement (range, volts per code, measured noise, 1-sigma uncertainty, digits of full scale) |
+| `scope_reboot` | 3 | restart the scope into its card's image (REBOOT, protocol 1.36): says where the boot-mode byte leads, waits for the port, reports the new firmware version and build; a token (a second one for the opt-in, persistent `set_boot_mode`) |
 | `scope_raw_fpga` | 4 | raw FPGA bus operations (DEBUG_RAW builds); needs `FNIRSI_MCP_ENABLE_RAW=1` and a token |
 | `scope_enter_fel` | 4 | reboot into FEL; needs `FNIRSI_MCP_ENABLE_RAW=1` and a token |
 

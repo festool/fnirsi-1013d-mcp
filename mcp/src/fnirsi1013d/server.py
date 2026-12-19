@@ -5276,6 +5276,91 @@ def build_server(cfg: ServerConfig | None = None) -> tuple[FastMCP, Session]:
             return out
         return await run("scope_bode_sweep", 3, args, go)
 
+    @register(3, title="Restart the scope", destructive=True)
+    async def scope_reboot(
+        save_settings: Annotated[bool, Field(description="save the scope's settings to the card first, as at "
+                                             "power-off (default true)")] = True,
+        delay_ms: Annotated[int, Field(ge=0, le=5000, description="ms between the answer and the restart")] = 0,
+        wait: Annotated[bool, Field(description="wait for the scope to come back and report its firmware")] = True,
+        timeout_s: Annotated[float, Field(gt=0, le=120, description="how long to wait for it")] = 30.0,
+        set_boot_mode: Annotated[Literal["open_firmware", "menu_then_open_firmware"] | None, Field(
+            description="PERSISTENT, opt-in: change the card's boot-mode byte (sector 710 byte 31) before the "
+            "restart: open_firmware = 0 (no boot menu at any later power-on either), menu_then_open_firmware = 4 "
+            "(the boot menu with the open firmware preselected; it starts it by itself after a few seconds). "
+            "Needs its own boot_mode_token. Leave unset to keep the card as it is")] = None,
+        confirm_token: Annotated[str | None, Field(description="token from the confirmation response")] = None,
+        boot_mode_token: Annotated[str | None, Field(description="token from the boot-mode confirmation "
+                                                     "(only with set_boot_mode)")] = None,
+    ) -> dict[str, Any]:
+        """Restart the scope (REBOOT, protocol 1.36): a watchdog reset, after which the card's boot chain starts again,
+        so the image on the card at sector 750 runs (e.g. after writing a new one with fnirsi1013d-sd /
+        fnirsi1013d-flash --persist-only). The card's boot-mode byte decides: 0 starts the open firmware at once; 4
+        (the usual card) shows the boot menu with the open firmware preselected, which starts it by itself when its
+        countdown ends (a few seconds; nobody needs to touch the scope); 1 / 2 / 3 (or 5..7) lead to the stock
+        firmware, FEL or the updater, and the USB port does not come back. The call reads that byte first and says
+        where the restart leads. It refuses when sector 750 holds no valid image. The USB port drops; with
+        wait=true the tool waits for the scope and reports the new firmware version and build. Needs a confirmation
+        token; changing the boot-mode byte (set_boot_mode) is a separate, persistent step with its own token."""
+        from . import reboot as RB
+        args = {"save_settings": save_settings, "delay_ms": delay_ms, "wait": wait, "timeout_s": timeout_s,
+                "set_boot_mode": set_boot_mode}
+
+        def go() -> dict[str, Any]:
+            s = sess.get_scope()
+            if not s.has_reboot:
+                raise ToolError(f"scope_reboot: firmware {s.info.fw_version_str} (protocol 1.{s.info.proto_minor}) "
+                                "has no REBOOT (protocol 1.36, caps REBOOT)")
+            mode = RB.read_boot_mode(s)
+            new_mode = {"open_firmware": 0, "menu_then_open_firmware": 4}.get(set_boot_mode or "")
+            path = P.boot_path(new_mode if new_mode is not None else mode)
+            problem = RB.image_problem(s) if path.reaches_open_firmware else None
+            if problem:
+                raise ToolError(f"scope_reboot: {problem}; not restarting (write a valid image first)")
+            need_boot = new_mode is not None and new_mode != mode
+            summary = (f"restart the scope (fw {s.info.fw_version_str} now); next boot: {path.text}; settings "
+                       f"{'saved first' if save_settings else 'not saved'}; the USB port drops")
+            boot_summary = (f"PERSISTENT card change: boot-mode byte (SD sector 710 byte 31) {mode} -> {new_mode} "
+                            f"({P.boot_path(new_mode).text}); this applies to every later power-on too. Sector 710 "
+                            "is backed up first") if need_boot else ""
+
+            def valid(tool: str, tok: str | None) -> bool:
+                e = sess.tokens.get(tok) if tok else None
+                return bool(e) and e[0] == sess._args_hash(tool, args) and e[1] >= time.monotonic()
+
+            if not valid("scope_reboot", confirm_token) or (need_boot
+                                                             and not valid("scope_reboot:boot_mode", boot_mode_token)):
+                req = sess.confirm("scope_reboot", args, None, summary)
+                assert req is not None
+                if need_boot:
+                    breq = sess.confirm("scope_reboot:boot_mode", args, None, boot_summary)
+                    assert breq is not None
+                    req.update({"boot_mode_token": breq["token"], "boot_mode_summary": boot_summary,
+                                "how_to_confirm": f"Repeat the same scope_reboot call with confirm_token="
+                                f"'{req['token']}' and boot_mode_token='{breq['token']}' and identical arguments."})
+                if confirm_token or boot_mode_token:
+                    req["reason"] = "a token is expired, unknown or for different arguments"
+                return req
+            sess.confirm("scope_reboot", args, confirm_token, summary)
+            if need_boot:
+                sess.confirm("scope_reboot:boot_mode", args, boot_mode_token, boot_summary)
+            notes = []
+            if new_mode is not None and new_mode != mode:
+                RB.set_boot_mode(s, new_mode, Path(cfg.data_dir) / "backups", say=notes.append)
+            res = RB.reboot_and_wait(s, cfg.port, save=save_settings, delay_ms=delay_ms, wait=wait,
+                                     timeout_s=timeout_s, say=notes.append, force=True,
+                                     connect=lambda url: Scope.connect(url, max_response=cfg.max_response))
+            sess.drop_connection()
+            out = {"ok": True, **res.as_dict(), "log": notes}
+            cav = list(res.notes)
+            if wait and res.boot.reaches_open_firmware and not res.changed:
+                cav.append("the scope came back with the same firmware version and build as before")
+            if not res.boot.reaches_open_firmware:
+                cav.append("the USB port will not come back: the card's boot chain leads away from the open firmware")
+            out["caveats"] = cav
+            out["applied"] = {"rebooted": True, "boot_mode": res.boot.mode}
+            return out
+        return await run("scope_reboot", 3, args, go)
+
     # ---- tier 4: raw ---------------------------------------------------------------------------------------
 
     @register(4, title="Raw FPGA bus access", destructive=True)

@@ -4,13 +4,16 @@
     fnirsi1013d-sd read 750 128 -o sectors.bin           # CRC-checked SD_READ_SECTORS
     fnirsi1013d-sd write image.bin --sector 750 --dry-run
     fnirsi1013d-sd write image.bin --sector 750 --yes    # asks to type the confirmation, backs up first
+    fnirsi1013d-sd write image.bin --sector 750 --yes --reboot   # then restart into it (protocol 1.36 REBOOT)
 
 ``write`` backs up the target sectors to ``<backup dir>/sd_<first>-<end>_<time>.bin`` (verified; ``--backup-dir``,
 default ``backups/sdcard`` of the repository checkout when run from one, required otherwise), stages and
 writes 128-sector pieces (stage CRC and the card's read-back CRC checked), then reads everything back and
 compares. Sectors 16-79 (bootloader) need ``--boot``, 708-710 (calibration, settings, boot mode) ``--config``.
 Writing changes what the scope boots: only with the lead's ack and the owner present (AGENTS.md bench rules).
-Exit 0 on success; every failure prints one ``FAILED:`` line and exits 7 (2 for bad arguments or files).
+``--reboot`` (off by default; firmware with protocol 1.36 REBOOT): after the verified write the scope restarts
+through the card's boot chain (the boot-mode byte is read and reported, never changed), the tool waits for the port
+and prints the new firmware version and build. Exit 0 on success; every failure prints one ``FAILED:`` line and exits 7 (2 for bad arguments or files).
 """
 
 from __future__ import annotations
@@ -24,6 +27,7 @@ from typing import Callable
 
 from . import protocol as P
 from .paths import checkout_dir
+from .reboot import RebootError, reboot_and_wait
 from .sdcard import SdError, plan_write
 from .scope import Scope
 from .transport import DeviceError, TransportError
@@ -75,6 +79,9 @@ def run(argv: list[str] | None = None, *, scope_factory: Callable[[str], Scope] 
     pw.add_argument("--config", action="store_true", help="allow sectors 708-710")
     pw.add_argument("--dry-run", action="store_true", help="check the window and flags only, write nothing")
     pw.add_argument("--yes", action="store_true", help="required for a real write (then type the confirmation)")
+    pw.add_argument("--reboot", action="store_true", help="after the verified write, restart the scope (REBOOT, "
+                    "protocol 1.36) and wait for it to come back with the new image")
+    pw.add_argument("--reboot-timeout", type=float, default=30.0, help="seconds to wait for the port after --reboot")
     pw.add_argument("--backup-dir", type=Path, help="where the backup of the target sectors goes (default: "
                     "backups/sdcard of the checkout, when run from one; required otherwise)")
     a = ap.parse_args(argv)
@@ -89,15 +96,20 @@ def run(argv: list[str] | None = None, *, scope_factory: Callable[[str], Scope] 
             return fail(f"{a.file} not found", 2)
         if not a.dry_run and not a.yes:
             return fail("a real write needs --yes (try --dry-run first)", 2)
+        if a.reboot and a.dry_run:
+            return fail("--reboot needs a real write (not --dry-run)", 2)
         backup_dir = a.backup_dir or backup_dir or DEFAULT_BACKUP_DIR
         if backup_dir is None and not a.dry_run:
             return fail("pass --backup-dir: not running from a repository checkout, and the target sectors are "
                         "backed up before the write", 2)
     try:
-        s = (scope_factory or (lambda url: Scope.connect(url)))(_port(a.port))
+        port = _port(a.port)
+        s = (scope_factory or (lambda url: Scope.connect(url)))(port)
     except (SdError, TransportError) as e:
         return fail(f"cannot connect: {e}")
     try:
+        if a.cmd == "write" and a.reboot and not s.has_reboot:
+            return fail(f"--reboot: firmware {s.info.fw_version_str} has no REBOOT (protocol 1.36); nothing written", 2)
         if a.cmd == "info":
             for line in describe_info(s.sd_info(a.verify)):
                 out(line)
@@ -126,7 +138,14 @@ def run(argv: list[str] | None = None, *, scope_factory: Callable[[str], Scope] 
         res = s.sd_write(data, a.sector, flags, progress=lambda d, n: out(f"written {d}/{n} B"))
         out(f"written and read back identically: write {res.timings.get('write', 0):.2f} s, compare "
             f"{res.timings.get('read_compare', 0):.2f} s, total {time.monotonic() - t0:.2f} s")
+        if a.reboot:
+            r = reboot_and_wait(s, port, timeout_s=a.reboot_timeout, say=out,
+                                connect=scope_factory or (lambda url: Scope.connect(url)))
+            for n in r.notes:
+                out(f"note: {n}")
         return 0
+    except RebootError as e:
+        return fail(f"reboot: {e}")
     except (SdError, DeviceError, TransportError, OSError) as e:
         return fail(str(e))
     finally:
