@@ -2444,6 +2444,8 @@ void pc_hal_eye_result(eye_result *r)
 const eye_state *pc_hal_eye_state(void)
 {
   return eye_view_engine();
+}
+
 //----------------------------------------------------------------------------------------------------------------------------------
 // 1.34 (cap UI_DISPLAY, docs/protocol.md row 77, docs/plans/ui-control-p2.md): GET_DISPLAY / SET_DISPLAY, GET_CARDS /
 // SET_CARDS. Each field takes the path a touch takes; the menus that hold the touch controls are closed when a host
