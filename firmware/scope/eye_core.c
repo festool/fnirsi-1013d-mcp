@@ -1454,27 +1454,33 @@ void eye_render(const eye_state *s, uint16_t *dst, uint32_t stride, const uint16
     static const uint16_t zero[EYE_W];
     const uint16_t *m = &s->map[row * EYE_W], *up = row ? m - EYE_W : zero, *dn = (row + 1 < EYE_H) ? m + EYE_W : zero;
     uint16_t       *d0 = dst + 2 * row * stride, *d1 = d0 + stride;
-    int             mrow = ((int32_t)row >= hit_top) && ((int32_t)row <= hit_bot), sharp = !(disp & EYE_DISP_SPREAD);
+    int             mrow = ((int32_t)row >= hit_top) && ((int32_t)row <= hit_bot), glow = !(disp & EYE_DISP_SHARP);
     int32_t         dy = 0;
+    uint32_t        v[EYE_W + 2];                            //glow: the vertical [1 2 1] sums, a zero column each side
 
     if(mrow)
       dy = c->v_max_mv - (int32_t)(((2 * row + 1) * (uint32_t)span) / (2 * EYE_H)) - g.vc;
 
-    if(sharp)
-      up = dn = zero;
+    if(glow)
+    {
+      v[0] = v[EYE_W + 1] = 0;
+      for(x = 0; x < EYE_W; x++)
+        v[x + 1] = (uint32_t)up[x] + 2u * m[x] + dn[x];
+    }
 
     for(x = 0; x < EYE_W; x++)
     {
-      uint32_t cnt = m[x], u = up[x], d = dn[x];
+      uint32_t cnt = m[x];
       uint16_t col;
       int      in = 0;
 
-      if(!(cnt | u | d) && !mrow)
-        continue;
+      //Glow: the 3 x 3 kernel [1 2 1] x [1 2 1] / 16 of the measured cells, rounded up, so every cell next to a measured
+      //one is lit (at least step 1) and no other: a splat around each sample, nothing between samples
+      if(glow)
+        cnt = (v[x] + 2 * v[x + 1] + v[x + 2] + 15) >> 4;
 
-      //The vertical spread (EYE_DISP_SPREAD), or the cell itself
-      if(!sharp)
-        cnt = (u + 2 * cnt + d + 2) >> 2;
+      if(!cnt && !mrow)
+        continue;
 
       //The centre copy of the mask (the outline drawn): phase of the cell centre in Q16 of the UI
       if(mrow && (x >= EYE_HALF_COLS) && (x < EYE_HALF_COLS + EYE_UI_COLS))
@@ -1487,7 +1493,8 @@ void eye_render(const eye_state *s, uint16_t *dst, uint32_t stride, const uint16
         col = EYE_FILL_565;
       }
       else
-        col = (in && s->mask_hits) ? EYE_HIT_565 : pal[(cnt < 1024) ? lv[cnt] : eye_level_k_apply(cnt, k, disp)];
+        //Hit colour on measured cells only (the glow of a sample outside the mask keeps its palette colour)
+        col = (in && s->mask_hits && m[x]) ? EYE_HIT_565 : pal[(cnt < 1024) ? lv[cnt] : eye_level_k_apply(cnt, k, disp)];
 
       d0[2 * x] = col;
       d0[2 * x + 1] = col;

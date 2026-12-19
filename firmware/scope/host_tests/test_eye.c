@@ -204,7 +204,7 @@ static void test_cfg(void)
   eye_cfg_defaults(&c, 0); c.sp_tol_ppm = 50001;                        T_EQ(eye_cfg_check(&c), 60);
   //canfd-render: the display byte (CFG 62): palette 0..2, linear, spread, classic, no guides, lines
   eye_cfg_defaults(&c, 0); T_EQ(c.display, 0);
-  c.display = EYE_PAL_LUMA | EYE_DISP_LINEAR | EYE_DISP_SPREAD | EYE_DISP_CLASSIC; T_EQ(eye_cfg_check(&c), -1);
+  c.display = EYE_PAL_LUMA | EYE_DISP_LINEAR | EYE_DISP_SHARP | EYE_DISP_CLASSIC; T_EQ(eye_cfg_check(&c), -1);
   c.display = 3;                                                       T_EQ(eye_cfg_check(&c), 62);
   c.display = EYE_DISP_NOGUIDES;                                       T_EQ(eye_cfg_check(&c), -1);
   c.display = EYE_DISP_LINES;                                          T_EQ(eye_cfg_check(&c), -1);
@@ -639,7 +639,7 @@ static void test_result_pack_draw(void)
   map[2] = 3;
   st.map_max = 10;
   st.mask_hits = 0;
-  st.cfg.display = 0;                         //no spread (the default)
+  st.cfg.display = EYE_DISP_SHARP;            //Dots: each measured cell alone
   eye_render(&st, fb, 728, pal);
   T_EQ(fb[0], pal[EYE_LEVELS]);
   T_EQ(fb[1], pal[EYE_LEVELS]);
@@ -650,10 +650,40 @@ static void test_result_pack_draw(void)
   T_EQ(fb[6], 7);
   T_EQ(fb[399 * 728 + 727], 7);
   T_EQ(fb[2 * 728], 7);                       //the row under the fullest cell: nothing measured there
-  //EYE_DISP_SPREAD: half a row each way, (up + 2 cell + down + 2) / 4
-  st.cfg.display = EYE_DISP_SPREAD;
+  //Glow (0, the default): the 3 x 3 [1 2 1] x [1 2 1] / 16 rounded up; row 0 sums 20, 2, 6 -> (2 x 20 + 2 + 15) / 16 = 3
+  for(i = 0; i < 400 * 728; i++)
+    fb[i] = 7;
+  st.cfg.display = 0;
   eye_render(&st, fb, 728, pal);
-  T_TRUE(fb[2 * 728] != 7);
+  T_EQ(fb[0], pal[eye_level(3, eye_norm(&st, 0), 0)]);
+  T_EQ(fb[2 * 3], pal[1]);                    //next to a measured cell: lit, the faintest step
+  T_EQ(fb[2 * 4], 7);                         //two cells away: nothing
+  T_EQ(fb[2 * 728], pal[eye_level(2, eye_norm(&st, 0), 0)]);  //row 1 under (10, 1): (2 x 10 + 1 + 15) / 16 = 2
+  T_EQ(fb[4 * 728], 7);
+  //Lit cells = the 3 x 3 neighbourhoods of the measured ones, nothing else (no cell between samples)
+  {
+    uint32_t r2, x2, n_bad = 0;
+
+    memset(map, 0, sizeof(map));
+    for(i = 0; i < 300; i++)
+      map[(i * 7919u) % (EYE_W * EYE_H)] = (uint16_t)(1 + i % 50);
+    st.map_max = 50;
+    for(i = 0; i < 400 * 728; i++)
+      fb[i] = 7;
+    eye_render(&st, fb, 728, pal);
+    for(r2 = 0; r2 < EYE_H; r2++)
+      for(x2 = 0; x2 < EYE_W; x2++)
+      {
+        int near = 0, dr, dc;
+
+        for(dr = -1; dr <= 1; dr++)
+          for(dc = -1; dc <= 1; dc++)
+            if(((int)r2 + dr >= 0) && ((int)r2 + dr < EYE_H) && ((int)x2 + dc >= 0) && ((int)x2 + dc < EYE_W))
+              near |= map[(r2 + dr) * EYE_W + x2 + dc] != 0;
+        n_bad += near != (fb[2 * r2 * 728 + 2 * x2] != 7);
+      }
+    T_EQ(n_bad, 0);
+  }
   for(i = 0; i < 400 * 728; i++)
     fb[i] = 7;
   st.cfg.display = 0;
@@ -828,7 +858,7 @@ static void test_render_hits(void)
   uint32_t x, row, i;
 
   eye_cfg_defaults(&c, EYE_PROBE_DIFF);
-  c.display = 0;
+  c.display = EYE_DISP_SHARP;
   start(&c);
   eye_palette(pal, 0);
   memset(map, 0, sizeof(map));
@@ -852,6 +882,13 @@ static void test_render_hits(void)
   T_EQ(fb[2 * row * 728 + 2 * x], EYE_HIT_565);
   T_EQ(fb[(2 * row + 1) * 728 + 2 * x + 1], EYE_HIT_565);
   T_EQ(fb[20 * 728 + 10], pal[EYE_LEVELS]);
+
+  //Glow: the hit colour stays on the measured cell; its glow inside the mask keeps the palette
+  st.cfg.display = 0;
+  eye_render(&st, fb, 728, pal);
+  T_EQ(fb[2 * row * 728 + 2 * x], EYE_HIT_565);
+  T_TRUE(fb[2 * row * 728 + 2 * (x + 1)] != EYE_HIT_565);
+  T_TRUE(fb[2 * row * 728 + 2 * (x + 1)] != EYE_FILL_565);
 }
 
 //Line traces: a run of a clean capture lights a continuous trace; counts, results and statistics are those of the dots
@@ -879,7 +916,7 @@ static void test_vectors(void)
   memcpy(cd, cols, sizeof(cd));
 
   //Graded dots (the default): the same map as Classic, cell for cell (measured samples only, no drawn cells)
-  c.display = EYE_PAL_LUMA | EYE_DISP_SPREAD;
+  c.display = EYE_PAL_LUMA | EYE_DISP_SHARP;
   start(&c);
   eye_add_capture(&st, ch1, ch2, 16000, 5000, lut, lut);
   eye_result_get(&st, &rv);

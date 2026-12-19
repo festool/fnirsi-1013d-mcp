@@ -324,7 +324,8 @@ int ui_eye_value(int row, const eye_cfg *c, char *buf)
 
     case UI_EYE_R_TRACE:
       //Classic is dots whatever this says: grey there
-      put(p, (c->display & EYE_DISP_LINES) ? "Lines (drawn)" : "Dots (measured)");
+      put(p, (c->display & EYE_DISP_LINES) ? "Lines (drawn)" : (c->display & EYE_DISP_SHARP) ? "Dots (measured)"
+                                                                                         : "Glow (measured)");
       return (c->display & EYE_DISP_CLASSIC) ? UI_SET_T_OFF : UI_SET_T_ON;
 
     case UI_EYE_R_MARGIN:
@@ -489,7 +490,13 @@ int ui_eye_step(const eye_cfg *cur, int row, int dir, eye_cfg *req, uint32_t *ma
       break;
 
     case UI_EYE_R_TRACE:
-      req->display = (uint8)(cur->display ^ EYE_DISP_LINES);
+      //Dots -> Glow -> Lines -> Dots (Lines sharp: the drawn lines without glow)
+      if(cur->display & EYE_DISP_LINES)
+        req->display = (uint8)(cur->display | EYE_DISP_SHARP) & (uint8)~EYE_DISP_LINES;
+      else if(cur->display & EYE_DISP_SHARP)
+        req->display = (uint8)(cur->display & ~EYE_DISP_SHARP);
+      else
+        req->display = (uint8)(cur->display | EYE_DISP_LINES | EYE_DISP_SHARP);
       *mask = EYE_M_PERSIST;
       break;
 

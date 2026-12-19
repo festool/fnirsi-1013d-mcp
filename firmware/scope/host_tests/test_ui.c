@@ -3218,12 +3218,14 @@ static void test_eye_steps(void)
     T_EQ(eye_do(&c, UI_EYE_R_GUIDES, 1, 0), -1);  T_EQ(c.display, EYE_DISP_CLASSIC);
     T_EQ(ui_eye_value(UI_EYE_R_GUIDES, &c, t), UI_SET_T_OFF); T_STR(t, "On"); }
 
-  //Trace: Dots (measured, the default) / Lines (drawn); grey under Classic (which folds dots)
+  //Trace: Glow (measured, the default) -> Lines (drawn) -> Dots (measured) -> Glow; grey under Classic (dots)
   eye_cfg_defaults(&c, EYE_PROBE_DIFF);
   { char t[24];
-    T_EQ(ui_eye_value(UI_EYE_R_TRACE, &c, t), UI_SET_T_ON);  T_STR(t, "Dots (measured)");
-    T_EQ(eye_do(&c, UI_EYE_R_TRACE, 1, &m), -1); T_EQ(c.display, EYE_DISP_LINES); T_EQ(m, EYE_M_PERSIST);
+    T_EQ(ui_eye_value(UI_EYE_R_TRACE, &c, t), UI_SET_T_ON);  T_STR(t, "Glow (measured)");
+    T_EQ(eye_do(&c, UI_EYE_R_TRACE, 1, &m), -1); T_EQ(c.display, EYE_DISP_LINES | EYE_DISP_SHARP); T_EQ(m, EYE_M_PERSIST);
     T_EQ(ui_eye_value(UI_EYE_R_TRACE, &c, t), UI_SET_T_ON);  T_STR(t, "Lines (drawn)");
+    T_EQ(eye_do(&c, UI_EYE_R_TRACE, 1, 0), -1);  T_EQ(c.display, EYE_DISP_SHARP);
+    T_EQ(ui_eye_value(UI_EYE_R_TRACE, &c, t), UI_SET_T_ON);  T_STR(t, "Dots (measured)");
     T_EQ(eye_do(&c, UI_EYE_R_TRACE, 1, 0), -1);  T_EQ(c.display, 0);
     c.display = EYE_DISP_CLASSIC;
     T_EQ(ui_eye_value(UI_EYE_R_TRACE, &c, t), UI_SET_T_OFF); }

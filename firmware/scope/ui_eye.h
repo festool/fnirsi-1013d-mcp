@@ -70,7 +70,7 @@ uint8       ui_eye_btn_action(int button, uint8 state);
 #define UI_EYE_R_MARGIN       8     //step: 10 %, -50 .. +100 % (grey with the mask off)
 #define UI_EYE_R_DISPLAY      9     //canfd-render, tap: Graded heat, Graded green, Graded teal, Classic (EYE_M_PERSIST)
 #define UI_EYE_R_GUIDES       10    //canfd-render, tap: Graded decision guides On / Off (EYE_DISP_NOGUIDES, EYE_M_PERSIST)
-#define UI_EYE_R_TRACE        11    //canfd-render, tap: Graded Dots (measured samples) / Lines (drawn between them)
+#define UI_EYE_R_TRACE        11    //canfd-render, tap: Graded Dots / Glow (measured samples, glow 3 x 3) / Lines (drawn)
 #define UI_EYE_ROWS           12
 
 #define UI_EYE_DEFAULTS       UI_EYE_ROWS            //targets that are not rows (Back is UI_SET_BACK's rectangle)
