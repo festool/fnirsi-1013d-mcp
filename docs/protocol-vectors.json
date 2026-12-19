@@ -9994,6 +9994,94 @@
    ],
    "device_events": [],
    "source": "host"
+  },
+  {
+   "name": "host_req_get_view",
+   "description": "1.33 GET_VIEW 0x0108: no payload; the view as the touch UI sets it",
+   "hex": "a513010008014c000000000000007479",
+   "frames": [
+    {
+     "cmd": 264,
+     "seq": 76,
+     "status": 0,
+     "flags": 0,
+     "len": 0,
+     "payload": ""
+    }
+   ],
+   "device_events": [
+    {
+     "cmd": 264,
+     "seq": 76,
+     "status": 0,
+     "flags": 0,
+     "len": 0,
+     "payload": "",
+     "event": "frame"
+    }
+   ],
+   "source": "host"
+  },
+  {
+   "name": "host_req_set_view_mode_spectrum",
+   "description": "1.33 SET_VIEW 0x0109: 64 bytes, mask 0x00000001 (MODE), effects 0, display_mode 1 (Spectrum); every other field 0 and ignored",
+   "hex": "a513010009014d000000400000007e3f01000000000000000100000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000745d2de7",
+   "frames": [
+    {
+     "cmd": 265,
+     "seq": 77,
+     "status": 0,
+     "flags": 0,
+     "len": 64,
+     "payload": "01000000000000000100000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+    }
+   ],
+   "device_events": [
+    {
+     "cmd": 265,
+     "seq": 77,
+     "status": 0,
+     "flags": 0,
+     "len": 64,
+     "payload": "01000000000000000100000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+     "event": "frame"
+    }
+   ],
+   "source": "host"
+  },
+  {
+   "name": "host_resp_view_1_33",
+   "description": "1.33 the VIEW body after boot: mask 0x0001FFFF, effects 0, Scope, roll off at time/div index 24, phosphor off (available), persistence 1 s, mono, Spectrum variant, CH1, Hann, 2048 (used 2048), averaging 4, 10 dB/div, 0 dBV, span 23 (the whole axis) centred at 12.5 MHz (0 .. 25 MHz), spec_state available | rate free, both channels on",
+   "hex": "a513010108014c00000040000000a1cfffff0100000000000000180000010002000000010b0b01010000170600dd0ee902000000000000000000000000ba1dd205000000030000000000000000000000398254cc",
+   "frames": [
+    {
+     "cmd": 264,
+     "seq": 76,
+     "status": 0,
+     "flags": 1,
+     "len": 64,
+     "payload": "ffff0100000000000000180000010002000000010b0b01010000170600dd0ee902000000000000000000000000ba1dd205000000030000000000000000000000"
+    }
+   ],
+   "device_events": [],
+   "source": "host"
+  },
+  {
+   "name": "host_resp_set_view_e_state_bode",
+   "description": "1.33 SET_VIEW refused: E_STATE detail 1, the Frequency response view is open and the request has no MODE",
+   "hex": "a513010109014e00080031000000c11601004672657175656e637920726573706f6e7365206f70656e3a2073657420646973706c61795f6d6f6465206669727374f9d1aa10",
+   "frames": [
+    {
+     "cmd": 265,
+     "seq": 78,
+     "status": 8,
+     "flags": 1,
+     "len": 49,
+     "payload": "01004672657175656e637920726573706f6e7365206f70656e3a2073657420646973706c61795f6d6f6465206669727374"
+    }
+   ],
+   "device_events": [],
+   "source": "host"
   }
  ]
 }
