@@ -30,20 +30,27 @@ def eye_cli(tmp_path_factory) -> Path:
     return out
 
 
-def run_cli(cli: Path, cfg: E.EyeConfig, caps: list[tuple[np.ndarray, np.ndarray]], ps: int, l1, l2):
+def run_cli(cli: Path, cfg: E.EyeConfig, caps: list[tuple[np.ndarray, np.ndarray]], ps: int, l1, l2,
+            render: bool = False):
     n = len(caps[0][0])
     blob = bytearray(b"EYE1" + struct.pack("<III", n, ps, len(caps)))
     blob += cfg.pack()
     blob += np.asarray(l1, "<i2").tobytes() + np.asarray(l2, "<i2").tobytes()
     for a, b in caps:
         blob += np.asarray(a, np.uint8).tobytes() + np.asarray(b, np.uint8).tobytes()
-    out = subprocess.run([str(cli)], input=bytes(blob), capture_output=True, check=True).stdout
+    out = subprocess.run([str(cli)] + (["render"] if render else []), input=bytes(blob), capture_output=True,
+                         check=True).stdout
     res = out[:E.RESULT_LEN]
     m = np.frombuffer(out, "<u2", E.MAP_W * E.MAP_H, E.RESULT_LEN).reshape(E.MAP_H, E.MAP_W)
     off = E.RESULT_LEN + 2 * E.MAP_W * E.MAP_H
     cols = np.frombuffer(out, np.dtype([("min_hi", "<i2"), ("max_lo", "<i2"), ("band", "<u4"), ("total", "<u4")]),
                          E.UI_COLS, off)
     nedges = struct.unpack_from("<I", out, off + 12 * E.UI_COLS)[0]
+    if render:
+        off += 12 * E.UI_COLS + 4
+        fb = np.frombuffer(out, "<u2", E.PANEL_W * E.PANEL_H, off).reshape(E.PANEL_H, E.PANEL_W)
+        pal = np.frombuffer(out, "<u2", 256, off + 2 * E.PANEL_W * E.PANEL_H)
+        return res, m, cols, nedges, fb, pal
     return res, m, cols, nedges
 
 
@@ -212,3 +219,138 @@ def test_code_lut_matches_firmware_formula():
     assert lut[74] == 2000 and lut[64] == 0 and lut[54] == -2000
     lut = E.code_mv_lut(20_000 * 256, 64 * 256, 0)   # 0.5x
     assert lut[74] == 100
+
+
+# --- canfd-render: Graded / Classic -------------------------------------------------------------------------------------
+
+RENDER_CASES = ["data_ringing_jitter", "data_5M_any_edge", "glitches_fail", "nominal_clean"]
+
+
+def _case(name: str, display: int):
+    sd, cd, ps, start = CASES[name]
+    sig = E.CanFdSignal.from_dict(sd)
+    cfg = E.EyeConfig.defaults()
+    for k, v in cd.items():
+        setattr(cfg, k, v)
+    cfg.display = display
+    caps, l1, l2 = make_caps(sig, 3, seed=zlib.crc32(name.encode()) & 0xFFFF, ps=ps, start=start)
+    return cfg, caps, ps, l1, l2
+
+
+@pytest.mark.parametrize("display", [0, E.DISP_CLASSIC, E.PAL_TEAL | E.DISP_LINEAR, E.PAL_GREEN | E.DISP_SHARP])
+@pytest.mark.parametrize("name", RENDER_CASES)
+def test_render_modes_match_c(eye_cli, name, display):
+    """Map (lines or dots), counters and, for Graded, every pixel eye_render paints: Python = C."""
+    cfg, caps, ps, l1, l2 = _case(name, display)
+    res_c, map_c, _, _, fb, pal = run_cli(eye_cli, cfg, caps, ps, l1, l2, render=True)
+    eng = run_py(cfg, caps, ps, l1, l2)
+    assert res_c == eng.result().pack()
+    assert np.array_equal(map_c.astype(np.int64), eng.map)
+    assert np.array_equal(pal[:E.LEVELS + 1].astype(np.int64), E.palette565(display)[:E.LEVELS + 1])
+    if not display & E.DISP_CLASSIC:
+        c565, painted = E.graded_565(eng.map, cfg, eng.mask_hits, eng.map_max)
+        want = np.where(painted, c565, 1)
+        want = np.repeat(np.repeat(want, 2, 0), 2, 1)
+        assert np.array_equal(fb.astype(np.int64), want)
+
+
+@pytest.mark.parametrize("name", list(CASES))
+def test_results_identical_graded_classic(name):
+    """The render mode changes the map only: every result field but map_max, the column statistics and the counters
+    are the same with lines (Graded) and dots (Classic); every dot cell is lit by the lines too."""
+    cfg, caps, ps, l1, l2 = _case(name, 0)
+    g = run_py(cfg, caps, ps, l1, l2)
+    c = run_py(dataclasses.replace(cfg, display=E.DISP_CLASSIC), caps, ps, l1, l2)
+    rg, rc = g.result(), c.result()
+    assert dataclasses.replace(rg, map_max=0) == dataclasses.replace(rc, map_max=0)
+    for f in ("min_hi", "max_lo", "band", "total"):
+        assert np.array_equal(getattr(g, f), getattr(c, f))
+    assert np.all(g.map[c.map > 0] > 0)
+    if rg.samples:
+        assert (g.map > 0).sum() > (c.map > 0).sum()
+
+
+def test_line_cells_exact():
+    # horizontal, vertical, diagonal, steep with rounding; the first cell excluded, clipping
+    f = E.line_cells(np.array([10, 10, 10, 10]), np.array([5, 5, 5, 5]), np.array([3, 0, 2, 1]), np.array([0, -2, 2, 3]))
+    cells = [(int(i) // E.MAP_W, int(i) % E.MAP_W) for i in f]
+    assert cells == [(5, 11), (5, 12), (5, 13), (4, 10), (3, 10), (6, 11), (7, 12), (6, 10), (7, 11), (8, 11)]
+    assert len(E.line_cells(np.array([-5]), np.array([0]), np.array([3]), np.array([0]))) == 0
+    assert len(E.line_cells(np.array([0]), np.array([0]), np.array([0]), np.array([0]))) == 0
+
+
+def test_palettes_and_levels():
+    for d in range(3):
+        pal = E.palette565(d)
+        rgb = E.rgb565_to_rgb(pal[1:E.LEVELS + 1]).astype(int)
+        val = rgb.max(1)
+        assert np.all(np.diff(val) >= 0) and val[0] < 45 and E.HIT_565 not in pal[1:E.LEVELS + 1]
+        if d:
+            luma = rgb @ np.array([299, 587, 114])
+            assert np.all(np.diff(luma) >= 0)
+    assert len(E.palette565(0, 128)) == 256 and E.palette565(0, 128)[128] != 0
+    assert int(E.log2_q8(2)) == 256 and int(E.log2_q8(65536)) == 4096 and int(E.log2_q8(3)) == 406
+    top = int(E.log2_q8(1001)) - 256
+    lv = E.level(np.arange(0, 2000), top)
+    assert lv[0] == 0 and lv[1] == 1 and lv[1000] == E.LEVELS and lv[1999] == E.LEVELS
+    assert np.all(np.diff(lv[1:]) >= 0)
+    # the 99.5th percentile: one hot cell does not set the scale
+    m = np.zeros((E.MAP_H, E.MAP_W), np.int64)
+    m[0, :300] = 10
+    m[5, 5] = 60000
+    t = E.norm_top(m, 60000)
+    assert int(E.log2_q8(11)) - 256 <= t < int(E.log2_q8(11)) - 256 + 32
+
+
+def test_display_cfg_wire_and_merge():
+    c = E.EyeConfig.defaults()
+    assert c.display == 0 and c.pack()[62] == 0
+    c.display = E.PAL_TEAL | E.DISP_CLASSIC
+    b = c.pack()
+    assert b[62] == 0x12 and b[63] == 0 and E.EyeConfig.unpack(b).display == 0x12
+    assert dataclasses.replace(c, display=3).check() == 62
+    assert dataclasses.replace(c, display=0x20).check() == 62
+    cur = E.EyeConfig.defaults()
+    req = dataclasses.replace(cur, display=E.PAL_GREEN, mask=E.M_PERSIST)
+    n, eff, bad = E.merge_cfg(cur, req)
+    assert bad is None and n.display == E.PAL_GREEN and eff == 0
+    n, eff, bad = E.merge_cfg(cur, dataclasses.replace(req, display=E.DISP_CLASSIC))
+    assert eff == E.E_MAP_CLEARED
+    # an old host (no byte 62) reads the default
+    assert E.EyeConfig.unpack(E.EyeConfig.defaults().pack()[:62]).display == 0
+    d = n.describe()["display"]
+    assert d["render"] == "classic"
+
+
+def test_no_edges_only_when_it_lasts():
+    sig = E.CanFdSignal(noise_mv=6)
+    cfg = E.EyeConfig.defaults()
+    cfg.phase = E.PHASE_DATA
+    caps, l1, l2 = make_caps(sig, 1, seed=3)
+    eng = E.EyeEngine(cfg)
+    eng.state = E.ST_RUNNING
+    flat = np.full(4000, 128, np.uint8)
+    eng.add_capture(flat, flat, 5000, l1, l2)
+    assert eng.warn & E.W_NO_EDGES
+    eng.add_capture(*caps[0], 5000, l1, l2)
+    assert eng.wfm_tested == 1 and not eng.warn & E.W_NO_EDGES
+    for _ in range(E.NOEDGE_CAPS - 1):
+        eng.add_capture(flat, flat, 5000, l1, l2)
+        assert not eng.warn & E.W_NO_EDGES
+    eng.add_capture(flat, flat, 5000, l1, l2)
+    assert eng.warn & E.W_NO_EDGES
+
+
+def test_panel_and_compare_png(tmp_path):
+    cfg, caps, ps, l1, l2 = _case("glitches_fail", 0)
+    eng = run_py(cfg, caps, ps, l1, l2)
+    img, texts = E.panel_rgb(eng.map, cfg, eng.result())
+    assert img.shape == (E.PANEL_H, E.PANEL_W, 3)
+    assert any(t[3].startswith("Dom 0.90V") for t in texts) and any(t[3] == "SP 75%" for t in texts)
+    assert not any("ISO" in t[3] for t in texts)
+    # the mask has hits: magenta cells inside it
+    assert np.any(np.all(img == E.rgb565_to_rgb(E.HIT_565), -1))
+    png = E.render_panel_png([("graded", eng.map, cfg, eng.result(), 32),
+                              ("classic", eng.map, dataclasses.replace(cfg, display=E.DISP_CLASSIC), eng.result(), 32)])
+    assert png[:8] == b"\x89PNG\r\n\x1a\n"
+    assert E.render_png(eng.map, cfg, eng.result())[:4] == b"\x89PNG"

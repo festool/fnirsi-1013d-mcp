@@ -4,6 +4,8 @@
 //         ch1[n] and ch2[n] codes (all little-endian)
 // stdout: the 96-byte RESULT body, the map (EYE_W x EYE_H u16, row-major), the column statistics (EYE_UI_COLS x
 //         {i16 min_hi, i16 max_lo, u32 band, u32 total}), u32 edges of the last capture
+// canfd-render: with the argument "render" also the 728 x 400 RGB565 picture eye_render paints (the cfg's display byte;
+//         pixels it leaves alone stay 0x0001), and the palette (256 u16)
 
 #include <stdio.h>
 #include <stdint.h>
@@ -16,6 +18,7 @@ static int16_t  work[EYE_MAX_SAMPLES];
 static eye_edge edges[EYE_MAX_EDGES];
 static eye_col  cols[EYE_UI_COLS];
 static uint8_t  ch1[EYE_MAX_SAMPLES], ch2[EYE_MAX_SAMPLES];
+static uint16_t fb[2 * EYE_H * 2 * EYE_W];
 
 static uint32_t rd32(const uint8_t *p) { return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24); }
 
@@ -24,7 +27,7 @@ static int rd(void *p, size_t n) { return fread(p, 1, n, stdin) == n; }
 static void wr16(uint32_t v) { uint8_t b[2] = { (uint8_t)v, (uint8_t)(v >> 8) }; fwrite(b, 1, 2, stdout); }
 static void wr32(uint32_t v) { wr16(v); wr16(v >> 16); }
 
-int main(void)
+int main(int argc, char **argv)
 {
   eye_state  s;
   eye_cfg    c;
@@ -94,5 +97,19 @@ int main(void)
   }
 
   wr32(s.nedges);
+
+  if((argc > 1) && !strcmp(argv[1], "render"))
+  {
+    uint16_t pal[256];
+
+    eye_palette(pal, s.cfg.display);
+    for(i = 0; i < 4 * EYE_W * EYE_H; i++)
+      fb[i] = 1;
+    eye_render(&s, fb, 2 * EYE_W, pal);
+    for(i = 0; i < 4 * EYE_W * EYE_H; i++)
+      wr16(fb[i]);
+    for(i = 0; i < 256; i++)
+      wr16(pal[i]);
+  }
   return 0;
 }

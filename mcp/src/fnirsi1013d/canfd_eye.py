@@ -49,6 +49,7 @@ LOOKAHEAD = 4
 FIT_LIM_DIV = 64
 MIN_T_SAMPLES = 4
 FEW_SPU = 10
+NOEDGE_CAPS = 32   # canfd-render: once a waveform was tested, NO_EDGES needs 32 captures in a row without edges
 
 PHASE_NOMINAL, PHASE_DATA = 0, 1
 PROBE_DIFF, PROBE_CH1, PROBE_CH2 = 0, 1, 2
@@ -58,6 +59,12 @@ MASK_OFF, MASK_RECT, MASK_HEX = 0, 1, 2
 CRIT_HITS, CRIT_WAVEFORMS = 0, 1
 FLAG_STOP_ON_FAIL = 0x01
 LIMIT_HI_OFF, LIMIT_LO_OFF = 32767, -32768
+#: canfd-render: CFG byte 62, the display style (drawing only; under M_PERSIST). Palette in bits 0-1.
+DISP_PAL, DISP_LINEAR, DISP_SHARP, DISP_CLASSIC, DISP_ALL = 0x03, 0x04, 0x08, 0x10, 0x1F
+PAL_HEAT, PAL_GREEN, PAL_TEAL = 0, 1, 2
+PALETTE_NAMES = ("heat", "green", "teal")
+RENDER_NAMES = ("graded", "classic")
+INTENSITY_NAMES = ("log", "linear")
 
 ST_OFF, ST_RUNNING, ST_PAUSED, ST_DONE = 0, 1, 2, 3
 V_NONE, V_PASS, V_FAIL = 0, 1, 2
@@ -125,7 +132,7 @@ def code_mv_lut(uv_q8: int, zero_q8: int, probe_index: int = 1) -> np.ndarray:
 
 # --- configuration -------------------------------------------------------------------------------------------------------
 
-_CFG_STRUCT = struct.Struct("<IIIIBBBBhHhhhhHHBBHHhHhhhBBHIHH")
+_CFG_STRUCT = struct.Struct("<IIIIBBBBhHhhhhHHBBHHhHhhhBBHIHBB")
 assert _CFG_STRUCT.size == CFG_LEN
 
 
@@ -163,6 +170,7 @@ class EyeConfig:
     fail_limit: int = 0
     test_waveforms: int = 0
     sp_tol_ppm: int = 1000
+    display: int = 0   # canfd-render: CFG byte 62 (DISP_*); a firmware before canfd-render ignores it and reads 0
 
     @classmethod
     def defaults(cls, probe: int = PROBE_DIFF) -> EyeConfig:
@@ -231,6 +239,8 @@ class EyeConfig:
             return 53
         if self.sp_tol_ppm > 50_000:
             return 60
+        if self.display & ~DISP_ALL or (self.display & DISP_PAL) >= len(PALETTE_NAMES):
+            return 62
         return None
 
     def pack(self) -> bytes:
@@ -239,7 +249,8 @@ class EyeConfig:
                                 self.band_hi_mv, self.v_min_mv, self.v_max_mv, self.sp_nominal_pm, self.sp_data_pm,
                                 self.mask_shape, self.persist, self.mask_hw_pm, self.mask_corner_pm, self.mask_vc_mv,
                                 self.mask_hh_mv, self.mask_margin_pct, self.limit_hi_mv, self.limit_lo_mv,
-                                self.criterion, self.flags, self.fail_limit, self.test_waveforms, self.sp_tol_ppm, 0)
+                                self.criterion, self.flags, self.fail_limit, self.test_waveforms, self.sp_tol_ppm,
+                                self.display, 0)
 
     @classmethod
     def unpack(cls, data: bytes) -> EyeConfig:
@@ -268,6 +279,7 @@ class EyeConfig:
             "persistence": pick(PERSIST_NAMES, self.persist), "criterion": pick(CRITERION_NAMES, self.criterion),
             "fail_limit": self.fail_limit, "stop_on_fail": bool(self.flags & FLAG_STOP_ON_FAIL),
             "test_waveforms": self.test_waveforms or "continuous", "sp_tolerance_ppm": self.sp_tol_ppm,
+            "display": display_describe(self.display),
         }
 
 
@@ -277,7 +289,7 @@ MASK_FIELDS: dict[int, tuple[str, ...]] = {
     M_LEVELS: ("threshold_mv", "hysteresis_mv", "band_lo_mv", "band_hi_mv"), M_RANGE: ("v_min_mv", "v_max_mv"),
     M_SAMPLE_POINT: ("sp_nominal_pm", "sp_data_pm"),
     M_MASK: ("mask_shape", "mask_hw_pm", "mask_corner_pm", "mask_vc_mv", "mask_hh_mv", "mask_margin_pct"),
-    M_LIMITS: ("limit_hi_mv", "limit_lo_mv"), M_PERSIST: ("persist",),
+    M_LIMITS: ("limit_hi_mv", "limit_lo_mv"), M_PERSIST: ("persist", "display"),
     M_CRITERION: ("criterion", "flags", "fail_limit", "test_waveforms"), M_SP_TOL: ("sp_tol_ppm",),
 }
 
@@ -297,7 +309,16 @@ CFG_ERRORS: dict[int, str] = {
     46: "mask margin must be -50 .. 100 %", 48: "the upper limit must be above the lower limit",
     52: "criterion must be hits or waveforms", 53: "flags: only stop_on_fail (bit 0)",
     60: "the sample-point tolerance must be 0 .. 50,000 ppm",
+    62: "display: palette heat / green / teal, intensity log / linear, render graded / classic",
 }
+
+
+def display_describe(d: int) -> dict[str, Any]:
+    """The display byte (CFG 62) for people: render mode, palette, intensity scale, vertical spread."""
+    p = d & DISP_PAL
+    return {"render": "classic" if d & DISP_CLASSIC else "graded",
+            "palette": PALETTE_NAMES[p] if p < len(PALETTE_NAMES) else p,
+            "intensity": "linear" if d & DISP_LINEAR else "log", "vertical_spread": not d & DISP_SHARP}
 
 
 def cfg_error_text(detail: int) -> str:
@@ -323,6 +344,8 @@ def merge_cfg(cur: EyeConfig, req: EyeConfig) -> tuple[EyeConfig | None, int, in
     if bad is not None:
         return None, 0, bad
     eff = (E_MAP_CLEARED if mask & M_CLEARS_MAP else 0) | (E_COUNTS_CLEARED if mask & M_CLEARS_COUNTS else 0)
+    if (n.display ^ cur.display) & DISP_CLASSIC:
+        eff |= E_MAP_CLEARED   # canfd-render: dots and lines do not mix in one map
     return n, eff, None
 
 
@@ -509,6 +532,7 @@ class EyeEngine:
         self.captures = self.wfm_tested = self.wfm_failed = self.uis_tested = self.uis_failed = 0
         self.mask_hits = self.limit_hits = 0
         self.samples = 0
+        self.noedge_run = 0
         self.edges_used = self.runs = 0
         self.tie_sum = 0
         self.tie_sq = 0
@@ -569,7 +593,11 @@ class EyeEngine:
         if overflow:
             self._warn |= W_OVERFLOW
         if m < 2:
-            self._warn |= W_NO_EDGES
+            self.noedge_run += 1
+            if not self.wfm_tested or self.noedge_run >= NOEDGE_CAPS:
+                self._warn |= W_NO_EDGES
+        else:
+            self.noedge_run = 0
 
         if m and tn:
             idle = IDLE_BITS * tn
@@ -751,18 +779,19 @@ class EyeEngine:
         inr = (v <= vmax) & (v >= vmin)
         if not np.all(inr):
             self._warn |= W_CLIPPED
-        row = np.minimum(((vmax - v[inr]) * MAP_H) // span, MAP_H - 1)
-        cc = col[inr]
-        x1 = cc + HALF_COLS
-        x2 = np.where(cc >= HALF_COLS, cc - HALF_COLS, cc + UI_COLS + HALF_COLS)
-        add = np.zeros(MAP_H * MAP_W, np.int64)
-        np.add.at(add, row * MAP_W + x1, 1)
-        np.add.at(add, row * MAP_W + x2, 1)
-        add = add.reshape(MAP_H, MAP_W)
-        touched = add > 0
-        if np.any(touched):
-            self.map[touched] = np.minimum(self.map[touched] + add[touched], 0xFFFF)
-            self.map_max = max(self.map_max, int(self.map[touched].max()))
+        if c.display & DISP_CLASSIC:
+            row = np.minimum(((vmax - v[inr]) * MAP_H) // span, MAP_H - 1)
+            self._dots(row, col[inr])
+        else:
+            # canfd-render: the first sample a dot, every next one a line from the previous (rows out of the range
+            # one past the edge)
+            rowa = np.where(v > vmax, -1, np.where(v < vmin, MAP_H,
+                                                   np.minimum(((vmax - v) * MAP_H) // span, MAP_H - 1)))
+            if inr[0]:
+                self._dots(rowa[:1], col[:1])
+            if cnt > 1:
+                wrap = (ui[1:] - ui[:-1]) > 0
+                self._lines(col[:-1], rowa[:-1], col[1:] - col[:-1] + np.where(wrap, UI_COLS, 0), rowa[1:] - rowa[:-1])
 
         hit = np.zeros(cnt, bool)
         g = self._g
@@ -786,6 +815,28 @@ class EyeEngine:
         self.uis_failed += len(np.unique(ui[hit])) if nh else 0
         self.uis_tested += uis
         self._cap_uis += uis
+
+    def _add_cells(self, flat: np.ndarray) -> None:
+        if not len(flat):
+            return
+        add = np.bincount(flat, minlength=MAP_H * MAP_W).reshape(MAP_H, MAP_W)
+        touched = add > 0
+        self.map[touched] = np.minimum(self.map[touched] + add[touched], 0xFFFF)
+        self.map_max = max(self.map_max, int(self.map[touched].max()))
+
+    def _dots(self, row: np.ndarray, cc: np.ndarray) -> None:
+        x1 = cc + HALF_COLS
+        x2 = np.where(cc >= HALF_COLS, cc - HALF_COLS, cc + UI_COLS + HALF_COLS)
+        self._add_cells(np.concatenate([row * MAP_W + x1, row * MAP_W + x2]))
+
+    def _lines(self, pc: np.ndarray, pr: np.ndarray, dc: np.ndarray, dr: np.ndarray) -> None:
+        """trace_add / seg_add: each segment without its first cell, in the -1 / 0 / +1 UI placements."""
+        flats = []
+        for msh in (-1, 0, 1):
+            x0 = pc + HALF_COLS + msh * UI_COLS
+            ok = (x0 + dc >= 0) & (x0 < MAP_W)
+            flats.append(line_cells(x0[ok], pr[ok], dc[ok], dr[ok]))
+        self._add_cells(np.concatenate(flats))
 
     # results ------------------------------------------------------------------------------------------------------------
 
@@ -838,6 +889,28 @@ class EyeEngine:
     def column_stats(self) -> np.ndarray:
         """EYE_READ_MAP what 1: (182, 4) int64 min_high, max_low, band, total."""
         return np.stack([self.min_hi, self.max_lo, self.band, self.total], axis=1)
+
+
+def line_cells(x0: np.ndarray, y0: np.ndarray, dx: np.ndarray, dy: np.ndarray) -> np.ndarray:
+    """Flat map indices of the cells of lines (x0, y0) -> (x0 + dx, y0 + dy) without their first cell, inside the map
+    (seg_add: the major axis steps by one, the minor is round_half_up(k |d| / n) with its sign)."""
+    ax, ay = np.abs(dx), np.abs(dy)
+    n = np.maximum(ax, ay)
+    keep = n > 0
+    x0, y0, dx, dy, ax, ay, n = x0[keep], y0[keep], dx[keep], dy[keep], ax[keep], ay[keep], n[keep]
+    if not len(n):
+        return np.zeros(0, np.int64)
+    seg = np.repeat(np.arange(len(n)), n)
+    k = np.arange(int(n.sum())) - np.repeat(np.cumsum(n) - n, n) + 1
+    nn = n[seg]
+    xm = ax[seg] >= ay[seg]
+    a = np.where(xm, ay[seg], ax[seg])
+    q = (2 * k * a + nn) // (2 * nn)
+    sx, sy = np.where(dx[seg] < 0, -1, 1), np.where(dy[seg] < 0, -1, 1)
+    x = x0[seg] + sx * np.where(xm, k, q)
+    y = y0[seg] + sy * np.where(xm, q, k)
+    ins = (x >= 0) & (x < MAP_W) & (y >= 0) & (y < MAP_H)
+    return y[ins] * MAP_W + x[ins]
 
 
 def row_of(cfg: EyeConfig, mv: float) -> float:
@@ -1089,6 +1162,121 @@ def suggest_sample_ps(cfg: EyeConfig) -> int:
 
 
 # --- rendering ----------------------------------------------------------------------------------------------------------
+# Classic: the renderer before canfd-render (one map cell per sample, square-root heat). Graded (canfd-render, the
+# default): line traces in the map, log2 tone mapping normalised to the 99.5th percentile of the lit cells, a step
+# palette, vertical spread, mask fill / hit colour. graded_565 is eye_render cell for cell (mcp/tests compare it with
+# eye_cli's render); panel_rgb draws the scope's trace area (728 x 400) around it as eye_view.c does, without the fonts.
+
+LEVELS = 32                      # eye_core.h EYE_LEVELS (the scope's build); the comparison also renders 128
+NORM_PERMILLE = 995
+HIT_565, FILL_565 = 0xF81F, 0x2100
+
+#: (position per mille, R, G, B): eye_core.c eye_ramp_heat / _mono / _luma
+_RAMPS = (
+    ((0, 14, 16, 34), (150, 0, 34, 112), (320, 0, 110, 205), (480, 0, 215, 215), (620, 40, 225, 40),
+     (760, 245, 235, 0), (880, 255, 130, 0), (950, 255, 40, 20), (1000, 255, 250, 235)),
+    ((0, 0, 26, 8), (300, 0, 80, 22), (600, 0, 160, 40), (850, 40, 235, 60), (950, 170, 255, 170),
+     (1000, 235, 255, 235)),
+    ((0, 4, 14, 16), (250, 0, 60, 64), (500, 0, 150, 160), (700, 0, 210, 120), (880, 130, 240, 60),
+     (970, 200, 255, 150), (1000, 255, 255, 255)),
+)
+_LG_FRAC = np.array([round(256 * math.log2(1 + m / 64)) for m in range(64)], np.int64)
+
+
+def palette565(display: int = 0, levels: int = LEVELS) -> np.ndarray:
+    """eye_palette: 256 RGB565 entries, steps 1 .. levels of the display's palette (entry 0 unused)."""
+    r = _RAMPS[display & DISP_PAL]
+    pal = np.zeros(256, np.int64)
+    for lv in range(1, levels + 1):
+        t = (lv - 1) * 1000 // (levels - 1)
+        k = 0
+        while k + 2 < len(r) and t >= r[k + 1][0]:
+            k += 1
+        rgb = [r[k][c + 1] + div_round((r[k + 1][c + 1] - r[k][c + 1]) * (t - r[k][0]), r[k + 1][0] - r[k][0])
+               for c in range(3)]
+        pal[lv] = ((rgb[0] >> 3) << 11) | ((rgb[1] >> 2) << 5) | (rgb[2] >> 3)
+    return pal
+
+
+def log2_q8(v):
+    """eye_log2_q8, scalar or array (v 1 .. 65536)."""
+    v = np.minimum(np.asarray(v, np.int64), 65536)
+    e = np.zeros(v.shape, np.int64)
+    for b in range(1, 17):
+        e += (v >> b) > 0
+    return (e << 8) + _LG_FRAC[(((v << 15) >> e) >> 9) & 63]
+
+
+def norm_top(m: np.ndarray, map_max: int, display: int = 0) -> int:
+    """eye_norm: the top of the scale (log: log2 Q8 above one hit at the 99.5th percentile of the lit cells)."""
+    if map_max <= 1:
+        return 0
+    if display & DISP_LINEAR:
+        return map_max - 1
+    cap = int(log2_q8(map_max + 1)) - 256
+    lit = m[m > 0]
+    hist = np.bincount((log2_q8(lit + 1) - 256) >> 5, minlength=128)
+    need = (len(lit) * NORM_PERMILLE + 999) // 1000
+    i = int(np.searchsorted(np.cumsum(hist), need)) if len(lit) else 0
+    return min((i + 1) << 5, cap)
+
+
+def level(count, top: int, display: int = 0, levels: int = LEVELS):
+    """eye_level (array): step 1 .. levels of counts >= 1 (0 for 0)."""
+    c = np.minimum(np.asarray(count, np.int64), 65535)
+    k = (((levels - 1) << 16) + top // 2) // top if top else 0
+    u = (c - 1) if display & DISP_LINEAR else (log2_q8(np.maximum(c, 1) + 1) - 256)
+    lv = np.minimum(1 + ((np.maximum(u, 0) * k + 32768) >> 16), levels)
+    return np.where(c > 0, lv, 0)
+
+
+def spread(m: np.ndarray) -> np.ndarray:
+    """The vertical [1 2 1] / 4 spread eye_render paints with (rows outside the map count 0)."""
+    m = np.asarray(m, np.int64)
+    up = np.vstack([np.zeros((1, m.shape[1]), np.int64), m[:-1]])
+    dn = np.vstack([m[1:], np.zeros((1, m.shape[1]), np.int64)])
+    return (up + 2 * m + dn + 2) >> 2
+
+
+def mask_cells(cfg: EyeConfig) -> np.ndarray:
+    """Cells inside the drawn mask outline (the centre copy), tested at their centres as eye_render does."""
+    g = mask_geo(cfg)
+    inside = np.zeros((MAP_H, MAP_W), bool)
+    if not g.on:
+        return inside
+    span = cfg.v_max_mv - cfg.v_min_mv
+    top = (cfg.v_max_mv - (g.vc + g.h)) * MAP_H // span
+    bot = (cfg.v_max_mv - (g.vc - g.h)) * MAP_H // span
+    rows = np.arange(MAP_H)
+    rows = rows[(rows >= top) & (rows <= bot)]
+    xs = np.arange(HALF_COLS, HALF_COLS + UI_COLS)
+    ph = ((2 * xs - 2 * HALF_COLS + 1) * 65536) // (2 * UI_COLS)
+    dy = cfg.v_max_mv - ((2 * rows + 1) * span) // (2 * MAP_H) - g.vc
+    inside[np.ix_(rows, xs)] = mask_inside((ph - g.sp)[None, :], dy[:, None], g.w, g.c, g.h)
+    return inside
+
+
+def graded_565(m: np.ndarray, cfg: EyeConfig, mask_hits: int, map_max: int | None = None,
+               levels: int = LEVELS) -> tuple[np.ndarray, np.ndarray]:
+    """eye_render per cell: (RGB565 per cell, painted per cell); unpainted cells keep the background."""
+    m = np.asarray(m, np.int64)
+    mx = int(m.max()) if map_max is None else int(map_max)
+    d = cfg.display
+    cnt = m if d & DISP_SHARP else spread(m)
+    pal = palette565(d, levels)
+    out = pal[level(cnt, norm_top(m, mx, d), d, levels)]
+    inside = mask_cells(cfg)
+    lit = cnt > 0
+    out = np.where(inside & lit & (mask_hits > 0), HIT_565, out)
+    out = np.where(inside & ~lit, FILL_565, out)
+    return out, lit | inside
+
+
+def rgb565_to_rgb(c) -> np.ndarray:
+    c = np.asarray(c, np.int64)
+    r, g, b = (c >> 11) & 31, (c >> 5) & 63, c & 31
+    return np.stack([(r << 3) | (r >> 2), (g << 2) | (g >> 4), (b << 3) | (b >> 2)], -1).astype(np.uint8)
+
 
 def _heat(x: np.ndarray) -> np.ndarray:
     """0..1 -> RGB uint8 (dark blue, blue, cyan, green, yellow, red, white)."""
@@ -1101,7 +1289,8 @@ def _heat(x: np.ndarray) -> np.ndarray:
 
 
 def map_rgb(m: np.ndarray) -> np.ndarray:
-    """The density map as RGB (square-root brightness of count / max, as the scope paints it; empty = black)."""
+    """Classic: the density map as RGB (square-root brightness of count / max, as the scope painted it before
+    canfd-render; empty = black)."""
     m = np.asarray(m, dtype=float)
     mx = m.max() if m.size else 0
     rgb = np.zeros(m.shape + (3,), np.uint8)
@@ -1109,6 +1298,133 @@ def map_rgb(m: np.ndarray) -> np.ndarray:
         lit = m > 0
         rgb[lit] = _heat(0.15 + 0.85 * np.sqrt(m[lit] / mx))
     return rgb
+
+
+def map_rgba(m: np.ndarray, cfg: EyeConfig, mask_hits: int = 0, levels: int = LEVELS) -> np.ndarray:
+    """The map as the scope paints it in the cfg's render mode, RGBA per cell (Graded: alpha 0 where nothing is painted,
+    so the grid under it shows)."""
+    if cfg.display & DISP_CLASSIC:
+        rgb = map_rgb(m)
+        return np.concatenate([rgb, np.full(rgb.shape[:2] + (1,), 255, np.uint8)], -1)
+    c, painted = graded_565(m, cfg, mask_hits, levels=levels)
+    rgb = rgb565_to_rgb(c)
+    return np.concatenate([rgb, np.where(painted, 255, 0).astype(np.uint8)[..., None]], -1)
+
+
+# --- the scope's trace area (eye_view.c), without the fonts ---------------------------------------------------------
+
+PANEL_W, PANEL_H = 2 * MAP_W, 2 * MAP_H
+
+
+def _c24(c: int) -> np.ndarray:
+    return np.array([(c >> 16) & 255, (c >> 8) & 255, c & 255], np.uint8)
+
+
+def _px_y(cfg: EyeConfig, mv: int) -> int:
+    span = cfg.v_max_mv - cfg.v_min_mv
+    q4 = (cfg.v_max_mv - mv) * MAP_H * 16 // span
+    return int(min(max((q4 * 2) >> 4, 0), PANEL_H - 1))
+
+
+def _px_x(pm: int) -> int:
+    return int(min(max(((pm + 500) * PANEL_W) // 2000, 0), PANEL_W - 1))
+
+
+def _line(img: np.ndarray, x0: float, y0: float, x1: float, y1: float, col: np.ndarray) -> None:
+    n = int(max(abs(x1 - x0), abs(y1 - y0))) + 1
+    xs = np.clip(np.round(np.linspace(x0, x1, n)).astype(int), 0, PANEL_W - 1)
+    ys = np.clip(np.round(np.linspace(y0, y1, n)).astype(int), 0, PANEL_H - 1)
+    img[ys, xs] = col
+
+
+def guide_labels(cfg: EyeConfig) -> list[tuple[str, int, str]]:
+    """ui_eye_guide: (kind, value, label) of the decision guides; configured values, not a standard's."""
+    def volts(mv: int, unit: bool = True) -> str:
+        cv = (abs(mv) + 5) // 10
+        return ("-" if mv < 0 and cv else "") + f"{cv // 100}.{cv % 100:02d}" + ("V" if unit else "")
+    low_dom = cfg.probe == PROBE_CH2
+    dom = cfg.band_lo_mv if low_dom else cfg.band_hi_mv
+    rec = cfg.band_hi_mv if low_dom else cfg.band_lo_mv
+    out = [("dom", dom, "Dom " + volts(dom)), ("th", cfg.threshold_mv, "Th " + volts(cfg.threshold_mv)),
+           ("rec", rec, "Rec " + volts(rec))]
+    if cfg.mask_shape != MASK_OFF:
+        h = (cfg.mask_hh_mv * (100 + cfg.mask_margin_pct) + 50) // 100
+        out.append(("mask", cfg.mask_vc_mv - h, f"Mask {volts(cfg.mask_vc_mv - h, False)}-{volts(cfg.mask_vc_mv + h)}"))
+    sp = cfg.sp_pm()
+    out.append(("sp", sp, f"SP {sp // 10}" + (f".{sp % 10}" if sp % 10 else "") + "%"))
+    return out
+
+
+def panel_rgb(m: np.ndarray, cfg: EyeConfig, res: EyeResult | None = None,
+              levels: int = LEVELS) -> tuple[np.ndarray, list[tuple[int, int, str, str]]]:
+    """The scope's trace area (728 x 400) as eye_view.c paints it in the cfg's render mode, and the texts it would
+    put there (x, y, colour, text) for the caller to draw with any font."""
+    img = np.zeros((PANEL_H, PANEL_W, 3), np.uint8)
+    texts: list[tuple[int, int, str, str]] = []
+    hits = res.mask_hits if res is not None else 0
+    classic = bool(cfg.display & DISP_CLASSIC)
+    numbers_y = 412 - 49
+
+    def grid(bit: int, dim: int) -> None:
+        for q in range(-1, 6):
+            x = _px_x(q * 250)
+            if q in (0, 4):
+                img[:, x] = _c24(bit)
+            else:
+                img[::4, x] = _c24(dim)
+
+    def hdots(y: int, col: int, step: int) -> None:
+        img[y, ::step] = _c24(col)
+
+    cells_rgb = None
+    if classic:
+        cells_rgb = map_rgb(m)
+        img[:] = np.repeat(np.repeat(cells_rgb, 2, 0), 2, 1)
+        grid(0x707070, 0x383838)
+        img[_px_y(cfg, cfg.threshold_mv), :] = _c24(0x508CC8)
+        hdots(_px_y(cfg, cfg.band_lo_mv), 0x508CC8, 3)
+        hdots(_px_y(cfg, cfg.band_hi_mv), 0x508CC8, 3)
+    else:
+        grid(0x484848, 0x282828)
+        for kind, v, lab in guide_labels(cfg):
+            if kind in ("dom", "th", "rec"):
+                y = _px_y(cfg, v)
+                hdots(y, 0x505050 if kind == "th" else 0x285A5A, 2 if kind == "th" else 4)
+                texts.append((PANEL_W - 4, y - 14 if y > 14 else y + 2, "#609c9c", lab + "|r"))
+            elif kind == "sp":
+                x = _px_x(v)
+                img[::2, x] = _c24(0x285A5A)
+                texts.append((x + 4, numbers_y - 22, "#609c9c", lab))
+        if res is not None and res.sp_lo_pm != PM_NONE:
+            x0, x1, yb = _px_x(res.sp_lo_pm), _px_x(res.sp_hi_pm), numbers_y - 6
+            img[yb, x0:x1 + 1] = _c24(0x609C9C)
+            img[yb - 3:yb + 1, x0] = _c24(0x609C9C)
+            img[yb - 3:yb + 1, x1] = _c24(0x609C9C)
+        texts.append((_px_x(0) + 4, numbers_y - 22, "#609c9c", "0 UI"))
+        texts.append((_px_x(1000) + 4, numbers_y - 22, "#609c9c", "1 UI"))
+        c565, painted = graded_565(m, cfg, hits, levels=levels)
+        rgb = np.repeat(np.repeat(rgb565_to_rgb(c565), 2, 0), 2, 1)
+        p2 = np.repeat(np.repeat(painted, 2, 0), 2, 1)
+        img[p2] = rgb[p2]
+        # the legend: the steps as a 128 x 6 bar under the warning line
+        pal = palette565(cfg.display, levels)
+        lx, ly = PANEL_W // 2 + 60, 24
+        bar = rgb565_to_rgb(pal[1 + (np.arange(128) * levels) // 128])
+        img[ly:ly + 6, lx:lx + 128] = bar[None, :, :]
+        top = norm_top(np.asarray(m, np.int64), int(np.asarray(m).max()), cfg.display)
+        hits_top = (top + 1) if cfg.display & DISP_LINEAR else int(round(2 ** ((top + 256) / 256) - 1))
+        texts.append((lx - 10, ly - 4, "#609c9c", "1"))
+        texts.append((lx + 132, ly - 4, "#609c9c", f"{hits_top if top else 1} hits"))
+    poly = mask_polygon(cfg)
+    if poly:
+        col = _c24(0xFF3030 if hits else (0xFFFF00 if classic else 0xFFB000))
+        pts = [((ph + 0.5) * PANEL_W / 2, _px_y(cfg, int(round(mv)))) for ph, mv in poly]
+        for i in range(len(pts)):
+            _line(img, *pts[i], *pts[(i + 1) % len(pts)], col)
+    if res is not None and res.sp_lo_pm != PM_NONE:
+        x, yt = _px_x(res.sp_rec_pm), _px_y(cfg, cfg.threshold_mv)
+        img[max(yt - 8, 0):min(yt + 9, PANEL_H), x] = 255
+    return img, texts
 
 
 def _png(rgb: np.ndarray) -> bytes:
@@ -1121,36 +1437,74 @@ def _png(rgb: np.ndarray) -> bytes:
             chunk(b"IDAT", zlib.compress(raw, 6)) + chunk(b"IEND", b""))
 
 
-def render_png(m: np.ndarray, cfg: EyeConfig, res: EyeResult | None = None, title: str | None = None) -> bytes:
-    """PNG of the eye: axes in UI and mV, mask, threshold, band, sample points and the numbers. Falls back to the bare
-    map (2 x 2 pixels per cell) when matplotlib is not installed."""
+def render_png(m: np.ndarray, cfg: EyeConfig, res: EyeResult | None = None, title: str | None = None,
+               levels: int = LEVELS) -> bytes:
+    """PNG of the eye in the cfg's render mode (display byte: Graded by default, Classic as before canfd-render): axes in
+    UI and mV, the map painted as the scope paints it, mask, threshold, band and the decision guides (Graded), the
+    sample point and its usable window, the numbers. Falls back to the bare map (2 x 2 pixels per cell) when matplotlib
+    is not installed."""
     try:
         import matplotlib
         matplotlib.use("Agg")
         import matplotlib.pyplot as plt
-        from matplotlib.patches import Polygon
     except ImportError:  # pragma: no cover - the plot extra is optional
-        return _png(np.repeat(np.repeat(map_rgb(m), 2, axis=0), 2, axis=1))
+        rgba = map_rgba(m, cfg, res.mask_hits if res is not None else 0, levels)
+        return _png(np.repeat(np.repeat(rgba[..., :3], 2, axis=0), 2, axis=1))
 
     fig, ax = plt.subplots(figsize=(9.6, 6.0), dpi=100)
-    fig.patch.set_facecolor("black")
+    _draw_eye(ax, m, cfg, res, title, levels)
+    buf = io.BytesIO()
+    fig.tight_layout()
+    fig.savefig(buf, format="png", facecolor=fig.get_facecolor())
+    plt.close(fig)
+    return buf.getvalue()
+
+
+def _draw_eye(ax, m: np.ndarray, cfg: EyeConfig, res: EyeResult | None, title: str | None, levels: int) -> None:
+    from matplotlib.patches import Polygon
+    classic = bool(cfg.display & DISP_CLASSIC)
+    ax.figure.patch.set_facecolor("black")
     ax.set_facecolor("black")
-    ax.imshow(map_rgb(m), extent=(-0.5, 1.5, cfg.v_min_mv, cfg.v_max_mv), aspect="auto", interpolation="nearest",
-              origin="upper")
+    hits = res is not None and res.mask_hits > 0
+    ax.imshow(map_rgba(m, cfg, res.mask_hits if res is not None else 0, levels),
+              extent=(-0.5, 1.5, cfg.v_min_mv, cfg.v_max_mv), aspect="auto", interpolation="nearest", origin="upper",
+              zorder=1 if classic else 2)
+    z = 3 if classic else 1
     for x in np.arange(-0.5, 1.51, 0.25):
-        ax.axvline(x, color="#404040" if x not in (0, 1) else "#808080", lw=0.6)
-    ax.axhline(cfg.threshold_mv, color="#00c0ff", lw=0.8, ls="-")
-    for b in (cfg.band_lo_mv, cfg.band_hi_mv):
-        ax.axhline(b, color="#00c0ff", lw=0.6, ls=":")
+        ax.axvline(x, color=("#404040" if x not in (0, 1) else "#808080") if classic else
+                   ("#282828" if x not in (0, 1) else "#484848"), lw=0.6, zorder=z)
+    if classic:
+        ax.axhline(cfg.threshold_mv, color="#00c0ff", lw=0.8, ls="-", zorder=z)
+        for b in (cfg.band_lo_mv, cfg.band_hi_mv):
+            ax.axhline(b, color="#00c0ff", lw=0.6, ls=":", zorder=z)
+    else:
+        for kind, v, lab in guide_labels(cfg):
+            if kind in ("dom", "th", "rec"):
+                ax.axhline(v, color="#505050" if kind == "th" else "#285a5a", lw=0.7,
+                           ls=(0, (2, 2)) if kind == "th" else ":", zorder=1)
+                ax.text(1.49, v, lab, color="#609c9c", fontsize=7, ha="right", va="bottom", zorder=1)
+            elif kind == "sp":
+                ax.axvline(v / 1000, color="#285a5a", lw=0.7, ls=":", zorder=1)
+                ax.text(v / 1000 + 0.01, cfg.v_min_mv + 0.10 * (cfg.v_max_mv - cfg.v_min_mv), lab, color="#609c9c",
+                        fontsize=7, zorder=1)
+            elif kind == "mask":
+                pass
     poly = mask_polygon(cfg)
-    hits = res is not None and (res.mask_hits > 0)
     if poly:
-        ax.add_patch(Polygon(poly, closed=True, fill=False, ec="#ff3030" if hits else "#ffff00", lw=1.5))
+        ax.add_patch(Polygon(poly, closed=True, fill=False, lw=1.2, zorder=4,
+                             ec="#ff3030" if hits else ("#ffff00" if classic else "#ffb000")))
+        if not classic:
+            lab = [lab for kind, _, lab in guide_labels(cfg) if kind == "mask"][0]
+            ax.text(max(p[0] for p in poly) + 0.01, max(p[1] for p in poly), lab, color="#609c9c", fontsize=7,
+                    va="bottom", zorder=4)
     if res is not None and res.sp_lo_pm != PM_NONE:
-        # the usable sample-point window, drawn on the threshold line, and the recommended sample point
-        ax.plot([res.sp_lo_pm / 1000, res.sp_hi_pm / 1000], [cfg.threshold_mv] * 2, color="#30ff30", lw=4, alpha=0.8,
-                solid_capstyle="butt")
-        ax.axvline(res.sp_rec_pm / 1000, color="white", lw=1.0, ls="--")
+        # the usable sample-point window as a thin bracket near the bottom (it used to be a thick green bar on the
+        # threshold line, which read like a trace), and the recommended sample point
+        yb = cfg.v_min_mv + 0.05 * (cfg.v_max_mv - cfg.v_min_mv)
+        ax.plot([res.sp_lo_pm / 1000, res.sp_lo_pm / 1000, res.sp_hi_pm / 1000, res.sp_hi_pm / 1000],
+                [yb + 40, yb, yb, yb + 40], color="#30c030", lw=1.0, zorder=4)
+        ax.text(res.sp_lo_pm / 1000, yb - 20, "SP usable", color="#30c030", fontsize=7, va="top", zorder=4)
+        ax.axvline(res.sp_rec_pm / 1000, color="white", lw=0.8, ls="--", zorder=4)
     ax.set_xlim(-0.5, 1.5)
     ax.set_ylim(cfg.v_min_mv, cfg.v_max_mv)
     ax.set_xlabel("UI", color="white")
@@ -1158,8 +1512,21 @@ def render_png(m: np.ndarray, cfg: EyeConfig, res: EyeResult | None = None, titl
                   color="white")
     ax.tick_params(colors="white")
     rate = cfg.data_bps if (cfg.phase == PHASE_DATA and cfg.data_bps > cfg.nominal_bps) else cfg.nominal_bps
+    d = display_describe(cfg.display)
+    mode = "Classic" if classic else f"Graded {d['palette']} {d['intensity']}"
     head = title or f"CAN FD {PHASE_NAMES[cfg.phase]} phase {rate / 1e6:g} Mb/s, {CLOCK_NAMES[cfg.clock]} clock"
-    ax.set_title(head, color="white")
+    ax.set_title(f"{head}  [{mode}]", color="white", fontsize=10)
+    if not classic:
+        # the density legend: the palette's steps, 1 hit to the scale's top
+        mm = np.asarray(m, np.int64)
+        top = norm_top(mm, int(mm.max()) if mm.size else 0, cfg.display)
+        hits_top = (top + 1) if cfg.display & DISP_LINEAR else int(round(2 ** ((top + 256) / 256) - 1))
+        pal = rgb565_to_rgb(palette565(cfg.display, levels)[1:levels + 1])
+        ins = ax.inset_axes((0.62, 0.90, 0.25, 0.025))
+        ins.imshow(pal[None, :, :], aspect="auto", interpolation="nearest")
+        ins.set_xticks([0, levels - 1], ["1", f"{hits_top if top else 1} hits"], fontsize=7, color="white")
+        ins.set_yticks([])
+        ins.tick_params(colors="white", length=2)
     if res is not None:
         verdict = VERDICT_NAMES[res.verdict].upper() if res.verdict < 3 else str(res.verdict)
         lines = [(f"Wfm {res.wfm_tested} / {res.wfm_failed} fail   Bits {res.uis_tested} / {res.uis_failed} fail   "
@@ -1171,11 +1538,32 @@ def render_png(m: np.ndarray, cfg: EyeConfig, res: EyeResult | None = None, titl
                      f"{res.spu_x10 / 10:g} samples/UI  user mask")
         col = {V_PASS: "#30ff30", V_FAIL: "#ff4040"}.get(res.verdict, "#c0c0c0")
         ax.text(0.01, 0.99, lines[0], transform=ax.transAxes, va="top", ha="left", color=col, fontsize=9,
-                family="monospace")
+                family="monospace", zorder=5)
         ax.text(0.01, 0.01, lines[1], transform=ax.transAxes, va="bottom", ha="left", color="white", fontsize=8,
-                family="monospace")
+                family="monospace", zorder=5)
+
+
+def render_panel_png(panels: list[tuple[str, np.ndarray, EyeConfig, EyeResult | None, int]], cols: int = 2) -> bytes:
+    """Several scope trace areas (panel_rgb, 728 x 400 pixels each, 1:1) in one PNG with a caption each: the
+    side-by-side comparison of render modes / palettes on the same data. Needs matplotlib."""
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    rows = (len(panels) + cols - 1) // cols
+    fig = plt.figure(figsize=(cols * PANEL_W / 100, rows * (PANEL_H + 40) / 100), dpi=100)
+    fig.patch.set_facecolor("#101010")
+    for i, (cap, m, cfg, res, levels) in enumerate(panels):
+        r, c = divmod(i, cols)
+        ax = fig.add_axes((c / cols, 1 - (r + 1) / rows, 1 / cols, PANEL_H / (PANEL_H + 40) / rows))
+        img, texts = panel_rgb(m, cfg, res, levels)
+        ax.imshow(img, interpolation="nearest")
+        for x, y, col, t in texts:
+            right = t.endswith("|r")
+            ax.text(x, y, t[:-2] if right else t, color=col, fontsize=7, ha="right" if right else "left", va="top")
+        ax.set_xticks([])
+        ax.set_yticks([])
+        ax.set_title(cap, color="white", fontsize=9, pad=3)
     buf = io.BytesIO()
-    fig.tight_layout()
     fig.savefig(buf, format="png", facecolor=fig.get_facecolor())
     plt.close(fig)
     return buf.getvalue()

@@ -689,7 +689,8 @@ EYE_WARN_TEXT = {
     "few_samples_per_ui": "fewer than 10 samples per bit: use a faster time base (scope_set_timebase) so the eye has "
                           "detail",
     "clipped": "the signal hits the ADC's top or bottom: increase V/div or move the offset (scope_set_channel)",
-    "no_edges": "no edges in the last capture: check the threshold, the probe mode and that the bus carries traffic",
+    "no_edges": "no edges in the captures (before the first tested waveform, or in the last 32 captures in a row): "
+                "check the threshold, the probe mode and that the bus carries traffic",
     "rate_mismatch_fixed_clock_used": "the recovered clock was more than T/64 from the configured bit rate: the fixed "
                                       "rate was used; check nominal_bps / data_bps",
     "channel_off": "a channel the probe mode needs is off (diff needs CH1 and CH2): scope_set_channel enabled=true",
@@ -725,7 +726,8 @@ def _eye_result_dict(r: Any, cfg: Any) -> dict[str, Any]:
     caveats.append(EYE_LIMITS_NOTE)
     return {"ok": True, "result": d, "config": {"nominal_bps": cfg.nominal_bps, "data_bps": cfg.data_bps,
                                                 "phase": EYE.PHASE_NAMES[cfg.phase] if cfg.phase < 2 else cfg.phase,
-                                                "probe": EYE.PROBE_NAMES[cfg.probe] if cfg.probe < 3 else cfg.probe},
+                                                "probe": EYE.PROBE_NAMES[cfg.probe] if cfg.probe < 3 else cfg.probe,
+                                                "display": EYE.display_describe(cfg.display)},
             "caveats": caveats}
 
 
@@ -3564,6 +3566,16 @@ def build_server(cfg: ServerConfig | None = None) -> tuple[FastMCP, Session]:
         sp_tolerance_ppm: Annotated[int | None, Field(
             description="share of samples in the band a column may have and still count as usable for the "
                         "sample-point window, ppm (0 .. 50,000)", ge=0, le=50_000)] = None,
+        render: Annotated[Literal["graded", "classic"] | None, Field(
+            description="how the scope (and scope_canfd_eye_image) paints the eye: graded = colour-graded persistence "
+                        "(consecutive samples joined by lines, log intensity, decision guides; the default), classic "
+                        "= one dot per sample as before. Switching clears the map only; counters and results are the "
+                        "same in both")] = None,
+        palette: Annotated[Literal["heat", "green", "teal"] | None, Field(
+            description="graded palette: heat (blue..red, white core), green (phosphor), teal (single colour "
+                        "family, brightness rising)")] = None,
+        intensity: Annotated[Literal["log", "linear"] | None, Field(
+            description="graded intensity scale of the hit count (log: rare paths stay visible)")] = None,
     ) -> dict[str, Any]:
         """The CAN / CAN FD eye diagram's settings on the scope (caps bit 30 CANFD_EYE): bit rates, the phase
         folded, probe mode, clock, threshold / hysteresis / band, vertical range, sample point, the keep-out mask and
@@ -3581,7 +3593,8 @@ def build_server(cfg: ServerConfig | None = None) -> tuple[FastMCP, Session]:
             "mask_margin_pct": mask_margin_pct, "limit_upper_mv": limit_upper_mv, "limit_lower_mv": limit_lower_mv,
             "persistence": persistence, "criterion": criterion, "fail_limit": fail_limit,
             "stop_on_fail": stop_on_fail, "test_waveforms": test_waveforms,
-            "sp_tolerance_ppm": sp_tolerance_ppm}.items() if v is not None}
+            "sp_tolerance_ppm": sp_tolerance_ppm, "render": render, "palette": palette,
+            "intensity": intensity}.items() if v is not None}
         if defaults:
             given["defaults"] = True
         if limits_off:
@@ -3654,6 +3667,16 @@ def build_server(cfg: ServerConfig | None = None) -> tuple[FastMCP, Session]:
                 if persistence is not None:
                     req.persist = EYE.PERSIST_NAMES.index(persistence)
                     m |= EYE.M_PERSIST
+                if render is not None or palette is not None or intensity is not None:
+                    d = req.display
+                    if render is not None:
+                        d = (d & ~EYE.DISP_CLASSIC) | (EYE.DISP_CLASSIC if render == "classic" else 0)
+                    if palette is not None:
+                        d = (d & ~EYE.DISP_PAL) | EYE.PALETTE_NAMES.index(palette)
+                    if intensity is not None:
+                        d = (d & ~EYE.DISP_LINEAR) | (EYE.DISP_LINEAR if intensity == "linear" else 0)
+                    req.display = d
+                    m |= EYE.M_PERSIST
                 if criterion is not None or fail_limit is not None or stop_on_fail is not None or \
                         test_waveforms is not None:
                     req.criterion = EYE.CRITERION_NAMES.index(criterion) if criterion is not None else req.criterion
@@ -3683,6 +3706,10 @@ def build_server(cfg: ServerConfig | None = None) -> tuple[FastMCP, Session]:
             if eff:
                 caveats.append("the eye's " + ("map and counters were" if "MAP_CLEARED" in eff else "counters were")
                                + " cleared by this change")
+            if given and (render is not None or palette is not None or intensity is not None) and \
+                    out.display != req.display:
+                caveats.append("the scope did not keep the display style: its firmware predates canfd-render (CFG "
+                               "byte 62 is ignored there)")
             caveats.append(EYE_DEFAULTS_NOTE)
             return {"ok": True, "config": out.describe(), "effects": eff,
                     "suggested_sample_rate": _eye_rate_hint(out), "applied": given or None, "caveats": caveats}
@@ -3752,7 +3779,8 @@ def build_server(cfg: ServerConfig | None = None) -> tuple[FastMCP, Session]:
 
     @register(0, title="CAN FD eye: image", read_only=True)
     async def scope_canfd_eye_image() -> CallToolResult:
-        """The eye's density map as a PNG (caps bit 30 CANFD_EYE): time in UI (two bits, the sample point
+        """The eye's density map as a PNG (caps bit 30 CANFD_EYE), painted in the configured render mode (graded by
+        default, or classic; scope_canfd_eye_config render / palette / intensity): time in UI (two bits, the sample point
         marked), voltage in mV, the mask outline, threshold and band, the usable sample-point window, plus the numbers
         of scope_canfd_eye_result as text. About 146 KB over USB in 3 requests. Read-only."""
         tool = "scope_canfd_eye_image"
