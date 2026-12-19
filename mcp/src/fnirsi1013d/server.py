@@ -604,6 +604,47 @@ def _spectrum_cross_check(s: Scope, ch: str, sp: Spectrum) -> dict[str, Any]:
     return out
 
 
+#: protocol 1.33 SET_VIEW effects the agent must hear about (scope_view, scope_spectrum_settings)
+VIEW_EFFECT_CAVEATS = {
+    "ROLL_FORCED_OFF": "roll was switched off (the spectrum needs it off): the time base is now 200 us/div, as the "
+                       "scope's main menu does",
+    "BODE_CLOSED": "the Frequency response view was closed; the settings from before it came back (run state, "
+                   "generator, time base, trigger, channels): re-read them (scope_get_config) before relying on them",
+    "SPECTRUM_ENDED": "roll ended the Spectrum view (roll and the spectrum exclude each other); scope_spectrum has "
+                      "nothing to read until a Spectrum mode is set again",
+    "TIMEBASE_CHANGED": "the scope's time/div or sample rate changed (settings_seq steps): captures from now on use it; "
+                        "re-read the timebase (scope_get_config) before interpreting data",
+    "PHOSPHOR_CLEARED": "the phosphor picture was cleared",
+    "SPAN_LIMITED": "the span stopped at an end of the zoom ladder before the one asked (at least 16 FFT bins, a "
+                    "capture of at most 2.048 s, or the current rate's axis while stopped): see span_hz",
+    "CENTRE_CLAMPED": "the centre was moved to keep the span inside the current rate's axis: see centre_hz",
+    "AUTO_ENDED": "a running spectrum Auto (AUTO SET in the Spectrum view) was ended",
+    "FFT_LIMITED": "the record is shorter than the FFT length asked: the view uses fft_length_used",
+    "PHOSPHOR_SUSPENDED": "the phosphor switch is on but nothing is drawn while the spectrum shows or roll is on; it "
+                          "comes back in the Scope view with roll off",
+}
+VIEW_ROLL_NOTE = ("roll mode (long time base): the screen rolls from a slow stream; a host capture (scope_capture, ARM) "
+                  "or scope_log stops the rolling display, scope_auto_set and scope_spectrum are not available, and "
+                  "the reported sample rate is the scope's table rate, not the roll stream's")
+
+
+def _view_caveats(v: P.View) -> list[str]:
+    return [VIEW_EFFECT_CAVEATS[n] for n in P.view_effect_names(v.effects) if n in VIEW_EFFECT_CAVEATS]
+
+
+def _view_device_error(tool: str, e: DeviceError) -> ToolError | None:
+    """A GET_VIEW / SET_VIEW error as what to do about it (None: the generic text)."""
+    why = P.view_error_text(e.status, e.detail)
+    return ToolError(f"{tool}: {why} ({e})") if why else None
+
+
+def _view_need(tool: str, s: Scope, what: str) -> None:
+    if not s.has_view:
+        raise ToolError(f"{tool}: needs protocol 1.{P.VIEW_MINOR} (caps UI_CONTROL, the ui-control firmware); this "
+                        f"firmware speaks 1.{s.info.proto_minor}. {what}")
+
+
+
 def _err_text(tool: str, e: Exception) -> str:
     if isinstance(e, DeviceError):
         return f"{tool}: {e}"
@@ -1482,7 +1523,8 @@ def build_server(cfg: ServerConfig | None = None) -> tuple[FastMCP, Session]:
         (host / ui_run / ui_single), from 1.30 host_capture_kept (the host's last single, readable with
         scope_fetch_waveform until the next host ARM: its id, whether a host fetched it yet), settings_seq (changes
         whenever anyone changes a setting) and capture_settings_seq, control, ui_busy, the EXT pin state with caps EXT_TRIGGER, and exit_reason on legacy
-        firmware. detail=true adds from protocol 1.17 the bitstream's features (ext_trigger, decim, fir, segments,
+        firmware. detail=true adds from protocol 1.33 `view` (roll, the UI time/div index, X-Y, the phosphor switch,
+        the spectrum variant kept; scope_view for the rest), from protocol 1.17 the bitstream's features (ext_trigger, decim, fir, segments,
         hw_average; enc_check 1.19; bode 1.20; capture_stages 1.24; trig_types, peak, counter 1.26) and the
         acquisition menu's Average (ui_averaging off / mcu / hardware, ui_averaging_records, hardware_averaging),
         from 1.26 trigger_status (the qualifier: type, hold-off running, counting, pulse began, edges left), trigger
@@ -1524,6 +1566,11 @@ def build_server(cfg: ServerConfig | None = None) -> tuple[FastMCP, Session]:
                         extra["ui_averaging_records"] = 1 << st.ui_average_log2n
                 if detail and s.info.proto_minor >= 26:  # 1.26: the trigger qualifier's status words (0x37, 0x34)
                     extra["trigger_status"] = st.trigger_status()
+                if detail and s.has_view:  # 1.33: roll, X-Y, the phosphor switch (scope_view for more)
+                    vd = s.get_view().describe()
+                    extra["view"] = {"roll": vd["roll"], "ui_timeperdiv_index": vd["ui_timeperdiv_index"],
+                                     "xy": vd["xy"], "phosphor_switch": vd["phosphor"]["switch"],
+                                     "spectrum_variant": vd["spectrum"]["variant"]}
             else:
                 extra = {"mode": "exclusive (legacy firmware)"}
             out = {"ok": True, **extra, **extra_ext, "control": _control_name(st),
@@ -2052,21 +2099,45 @@ def build_server(cfg: ServerConfig | None = None) -> tuple[FastMCP, Session]:
         window: Annotated[float | str | None, Field(description="capture duration in seconds: chooses the highest "
                                                                 "rate that fits it into total_samples, e.g. '2ms'")] = None,
         divider: Annotated[int | None, Field(ge=0, description="raw divider N, fs = 200 MHz / (N + 1)")] = None,
+        roll_time_per_div: Annotated[Literal["50s", "20s", "10s", "5s", "2s", "1s", "500ms", "200ms", "100ms"] | None,
+                                     Field(description="protocol 1.33 (caps UI_CONTROL): roll mode at this time base "
+                                                       "per division (the scope's screen rolls; ends a spectrum view). "
+                                                       "Leave roll with sample_rate / window / divider or "
+                                                       "scope_view(roll=false)")] = None,
     ) -> dict[str, Any]:
-        """Set the sample rate (one of sample_rate, window, divider). Returns the actual rate, dt and the capture
-        window = total_samples x dt.
+        """Set the sample rate (one of sample_rate, window, divider, roll_time_per_div). Returns the actual rate, dt
+        and the capture window = total_samples x dt.
 
         The trigger is checked only every 2 samples (core A), so trigger jitter is up to 2 / fs. For averaging
         of PI decays, prefer >= 10 MS/s so the 2-sample jitter (200 ns) stays small against the decay. Roll /
-        long timebases (>= 20 ms/div in the UI) are not available remotely in protocol v1."""
-        args = {k: v for k, v in dict(sample_rate=sample_rate, window=window, divider=divider).items()
-                if v is not None}
+        long timebases (50 s .. 100 ms per division in the UI) are a display mode for the person at the scope: from
+        protocol 1.33 roll_time_per_div switches it on (refused while a host capture is armed); host captures stop the
+        rolling display. 50 and 20 ms/div exist only in the scope's waveform viewer."""
+        args = {k: v for k, v in dict(sample_rate=sample_rate, window=window, divider=divider,
+                                      roll_time_per_div=roll_time_per_div).items() if v is not None}
 
         def go() -> dict[str, Any]:
             if len(args) != 1:
-                raise ValueError("give exactly one of sample_rate, window or divider")
+                raise ValueError("give exactly one of sample_rate, window, divider or roll_time_per_div")
             notes = sess.ensure_control()
             s = sess.get_scope()
+            if roll_time_per_div is not None:
+                _view_need("scope_set_timebase", s, "Roll mode is set at the scope (ACQ menu, Roll)")
+                before = s.status().display_mode
+                try:
+                    s.set_timebase(ui_index=P.ROLL_TIME_PER_DIV_NAMES.index(roll_time_per_div))
+                except DeviceError as e:
+                    if e.status == P.Status.E_STATE and e.detail == 0:
+                        raise ToolError("scope_set_timebase: a host single capture is armed: "
+                                        "scope_acquisition_control(action='stop') first, or wait for it") from e
+                    raise
+                summ = _timebase_summary(s)
+                summ["roll_time_per_div"] = roll_time_per_div
+                cav = list(notes) + [VIEW_ROLL_NOTE]
+                if before in (1, 2, 3):
+                    cav.append(VIEW_EFFECT_CAVEATS["SPECTRUM_ENDED"])
+                cav.append("the scope's screen now rolls: tell the person")
+                return {"ok": True, "applied": summ, "caveats": cav}
             if divider is not None:
                 n = divider
             elif sample_rate is not None:
@@ -2630,6 +2701,266 @@ def build_server(cfg: ServerConfig | None = None) -> tuple[FastMCP, Session]:
                     "row_places": P.MEAS_ROW_PLACES, "applied": {k: v for k, v in args.items() if v is not None},
                     "caveats": caveats}
         return await run("scope_measures", 1 if any(v is not None for v in args.values()) else 0, args, go)
+
+    @register(1, title="Display mode, roll, X-Y and phosphor")
+    async def scope_view(
+        mode: Annotated[Literal["scope", "spectrum", "waterfall", "density"] | None, Field(
+            description="what the screen shows: the Scope view, or the spectrum analyser as Spectrum, Waterfall or "
+                        "Density (the main menu's mode rows). From roll the spectrum switches roll off (200 us/div); "
+                        "it also closes an open Frequency response view")] = None,
+        roll: Annotated[bool | None, Field(
+            description="roll mode on / off (the ACQ menu's Roll box). On ends a spectrum view; off returns to "
+                        "200 us/div")] = None,
+        roll_time_per_div: Annotated[Literal["50s", "20s", "10s", "5s", "2s", "1s", "500ms", "200ms", "100ms"] | None,
+                                     Field(description="the roll time base per division; implies roll on. With "
+                                                       "roll=true and no value: 100ms, or the current one while "
+                                                       "already rolling")] = None,
+        xy: Annotated[bool | None, Field(description="X-Y display (CH1 against CH2) instead of normal Y-t")] = None,
+        phosphor: Annotated[bool | None, Field(
+            description="the Display fold-out's Phosphor switch: the Scope view draws the traces graded by how often "
+                        "each pixel is hit (not while roll is on or the spectrum shows; the switch is kept)")] = None,
+        persistence: Annotated[Literal["0.2s", "1s", "5s", "infinite"] | None, Field(
+            description="phosphor persistence (a change clears the picture)")] = None,
+        palette: Annotated[Literal["mono", "heat"] | None, Field(description="phosphor palette")] = None,
+        clear_phosphor: Annotated[bool, Field(description="clear the phosphor picture (the fold-out's Clear)")] = False,
+    ) -> dict[str, Any]:
+        """What the scope's screen shows, as the person would set it by touch (protocol 1.33, caps UI_CONTROL):
+        the display mode (Scope / Spectrum / Waterfall / Density), roll mode and its time base, X-Y, and the digital
+        phosphor (switch, persistence, palette, clear). Without arguments it only reads. Returns `view` (display_mode
+        as GET_STATUS shows it: 'phosphor' is the Scope view with the phosphor drawn, 'bode' the Frequency response
+        view; roll, the UI time/div, xy, phosphor switch / drawn / available, the spectrum variant and whether it is
+        available), `applied` (the values read back after the change), `effects` (what the change caused besides:
+        ROLL_FORCED_OFF, BODE_CLOSED, SPECTRUM_ENDED, TIMEBASE_CHANGED, PHOSPHOR_CLEARED, PHOSPHOR_SUSPENDED, ...) and
+        caveats. Rules the scope applies: roll and the spectrum exclude each other (the spectrum switches roll off, roll
+        ends the spectrum), the phosphor is drawn only in the Scope view with roll off. Roll, and a Spectrum mode from
+        roll, are refused while a host capture is armed. With the Frequency response view open, give `mode` too (it
+        closes the view first and its settings come back). The person at the scope can change all of this at any time
+        (last writer wins): call it without arguments to read the current state. Tell the person what you changed on
+        their screen and why. The spectrum's own settings (channel, window, FFT length, span, centre) are
+        scope_spectrum_settings'."""
+        args = {k: v for k, v in dict(mode=mode, roll=roll, roll_time_per_div=roll_time_per_div, xy=xy,
+                                      phosphor=phosphor, persistence=persistence, palette=palette).items()
+                if v is not None}
+        if clear_phosphor:
+            args["clear_phosphor"] = True
+        change = bool(args)
+
+        def go() -> dict[str, Any]:
+            notes = sess.ensure_control()
+            s = sess.get_scope()
+            _view_need("scope_view", s, "Change the view at the scope (main menu, ACQ menu Roll, CTRL page Display)")
+            if roll is False and roll_time_per_div is not None:
+                raise ValueError("roll_time_per_div switches roll on: do not give roll=false with it")
+            roll_on = True if roll_time_per_div is not None else roll
+            if roll_on and mode not in (None, "scope"):
+                raise ValueError(f"mode {mode!r} needs roll off (the spectrum and roll exclude each other)")
+            try:
+                if not change:
+                    v = s.get_view()
+                else:
+                    fields: dict[str, Any] = {}
+                    if mode is not None:
+                        fields["display_mode"] = P.VIEW_MODE_NAMES.index(mode)
+                    if roll_on is not None:
+                        fields["roll"] = int(roll_on)
+                        if roll_on:
+                            if roll_time_per_div is not None:
+                                tpd = P.ROLL_TIME_PER_DIV_NAMES.index(roll_time_per_div)
+                            else:
+                                cur = s.get_view()
+                                tpd = cur.timeperdiv if cur.roll else P.VIEW_ROLL_TB_MAX
+                            fields["timeperdiv"] = tpd
+                    if xy is not None:
+                        fields["xy"] = int(xy)
+                    if phosphor is not None:
+                        fields["phosphor"] = int(phosphor)
+                    if persistence is not None:
+                        fields["persistence"] = P.PERSISTENCE_NAMES.index(persistence)
+                    if palette is not None:
+                        fields["palette"] = P.PALETTE_NAMES.index(palette)
+                    v = s.set_view(clear_phosphor=clear_phosphor, **fields)
+            except DeviceError as e:
+                err = _view_device_error("scope_view", e)
+                if err is not None:
+                    raise err from e
+                raise
+            d = v.describe()
+            view = {k: d[k] for k in ("display_mode", "roll", "ui_timeperdiv_index", "ui_time_per_div", "xy",
+                                      "phosphor", "channels_on")}
+            view["spectrum"] = {"variant": d["spectrum"]["variant"], "available": d["spectrum"]["available"]}
+            if v.roll and v.timeperdiv <= P.VIEW_ROLL_TB_MAX:
+                view["roll_time_per_div"] = P.ROLL_TIME_PER_DIV_NAMES[v.timeperdiv]
+            applied: dict[str, Any] = {}
+            if mode is not None:
+                applied["mode"] = d["display_mode"]
+            if roll_on is not None:
+                applied["roll"] = d["roll"]
+                if v.roll and v.timeperdiv <= P.VIEW_ROLL_TB_MAX:
+                    applied["roll_time_per_div"] = P.ROLL_TIME_PER_DIV_NAMES[v.timeperdiv]
+            for k in ("xy",):
+                if k in args:
+                    applied[k] = d[k]
+            for k in ("persistence", "palette"):
+                if k in args:
+                    applied[k] = d["phosphor"][k]
+            if phosphor is not None:
+                applied["phosphor"] = d["phosphor"]["switch"]
+            caveats = list(notes) + _view_caveats(v)
+            if mode is not None and mode != "scope" and v.display_mode != P.VIEW_MODE_NAMES.index(mode):
+                caveats.append(f"asked for {mode!r}, the scope shows {d['display_mode']!r}")
+            if v.roll:
+                caveats.append(VIEW_ROLL_NOTE)
+            if not change and v.phosphor and not v.phosphor_state & P.VIEW_PHOS_DRAWN:
+                caveats.append(VIEW_EFFECT_CAVEATS["PHOSPHOR_SUSPENDED"])
+            if v.xy:
+                caveats.append("X-Y display: the screen plots CH1 against CH2; captures and measurements are unchanged")
+            if change:
+                caveats.append("the scope's screen was changed: tell the person what and why")
+            return {"ok": True, "view": view, "applied": applied, "effects": P.view_effect_names(v.effects),
+                    "caveats": caveats}
+        return await run("scope_view", 1 if change else 0, args, go)
+
+    @register(1, title="The spectrum view's settings")
+    async def scope_spectrum_settings(
+        mode: Annotated[Literal["spectrum", "waterfall", "density"] | None, Field(
+            description="show this spectrum variant in the same call (needed for span / centre when no spectrum "
+                        "shows; switches roll off)")] = None,
+        analyse: Annotated[Literal["ch1", "ch2", "both"] | None, Field(
+            description="the channel(s) analysed (Analyse > Channel); the channel must be on")] = None,
+        history_channel: Annotated[Literal["ch1", "ch2"] | None, Field(
+            description="the channel the Waterfall / Density history shows (must be on)")] = None,
+        window: Annotated[Literal["rect", "hann", "flattop"] | None, Field(description="FFT window")] = None,
+        fft_length: Annotated[Literal[1024, 2048, 4096] | None, Field(
+            description="FFT length; the record (memory depth) may limit what is used (fft_length_used)")] = None,
+        average: Annotated[str | int | None, Field(
+            description="averaging: 'off', 4, 16, 64 or 'max_hold' (restarts the average)")] = None,
+        scale_db_per_div: Annotated[Literal[5, 10, 20] | None, Field(description="vertical scale, dB/div")] = None,
+        ref_level_db: Annotated[int | None, Field(ge=P.SPEC_REF_MIN, le=P.SPEC_REF_MAX, description=(
+            "level at the top of the plot, dBV (dBA for a channel in current mode), -100..60"))] = None,
+        span: Annotated[float | str | None, Field(
+            description="frequency span in Hz (e.g. 10e3 or '10kHz'; snapped to the nearest 1-2-5 step of 1 Hz .. "
+                        "20 MHz) or 'full' (0 .. 25 MHz or fs/2). Zooms about the centre as the plot's taps do; while "
+                        "the scope runs this may change its sample rate")] = None,
+        centre: Annotated[float | str | None, Field(
+            description="centre frequency in Hz (e.g. '1MHz'); kept inside the current rate's axis, never changes "
+                        "the rate")] = None,
+        reset: Annotated[bool, Field(description="Analyse > Reset first: 2048 points, Hann, 10 dB/div, 0 dBV, "
+                                                 "averaging 4, the Spectrum variant, the current rate's whole axis")]
+        = False,
+    ) -> dict[str, Any]:
+        """The scope's own spectrum analyser view settings (protocol 1.33, caps UI_CONTROL), as the person sets them in
+        its Analyse / Display fold-outs and with the plot's zoom taps and drag. Without arguments it only reads. Use it
+        to put a useful spectrum in front of the person (say what and why) and before scope_spectrum, which reads what
+        this view computes. Channel, history channel, window, FFT length, averaging, scale and reference level can be
+        set in any display mode (kept and used when the spectrum shows); span and centre need the spectrum shown (give
+        `mode`, or call scope_view(mode='spectrum') first); the scope zooms about the centre it has, so with both
+        span and centre the tool alternates zoom and pan until both hold. Returns `spectrum` (the settings read back: variant,
+        analyse, history_channel, window, fft_length / fft_length_used, average, scale, ref level, span_index /
+        span_hz, centre / start / stop in Hz, auto_running, available, rate_free), display_mode, `applied`, `effects`
+        (SPAN_LIMITED, CENTRE_CLAMPED, FFT_LIMITED, TIMEBASE_CHANGED when a span step changed the sample rate,
+        AUTO_ENDED, ...) and caveats. A setting ends a running spectrum Auto."""
+        args = {k: v for k, v in dict(mode=mode, analyse=analyse, history_channel=history_channel, window=window,
+                                      fft_length=fft_length, average=average, scale_db_per_div=scale_db_per_div,
+                                      ref_level_db=ref_level_db, span=span, centre=centre).items() if v is not None}
+        if reset:
+            args["reset"] = True
+        change = bool(args)
+
+        def go() -> dict[str, Any]:
+            notes = sess.ensure_control()
+            s = sess.get_scope()
+            _view_need("scope_spectrum_settings", s, "Set the spectrum at the scope (CTRL page Analyse / Display)")
+            fields: dict[str, Any] = {}
+            caveats = list(notes)
+            if mode is not None:
+                fields["display_mode"] = P.VIEW_MODE_NAMES.index(mode)
+            if analyse is not None:
+                fields["spec_channel"] = P.SPEC_CHANNEL_NAMES.index(analyse)
+            if history_channel is not None:
+                fields["spec_history"] = P.SPEC_HISTORY_NAMES.index(history_channel)
+            if window is not None:
+                fields["spec_window"] = {n: i for i, n in P.SPECTRUM_WINDOWS.items()}[window]
+            if fft_length is not None:
+                fields["spec_log2n"] = int(fft_length).bit_length() - 1
+            if average is not None:
+                key = str(average).strip().lower().replace(" ", "_").replace("-", "_")
+                names = [str(x) for x in P.SPEC_AVERAGE_VALUES]
+                if key not in names:
+                    raise ValueError(f"average {average!r}: one of 'off', 4, 16, 64, 'max_hold'")
+                fields["spec_average"] = names.index(key)
+            if scale_db_per_div is not None:
+                fields["spec_scale"] = P.SPEC_SCALE_DB.index(int(scale_db_per_div))
+            if ref_level_db is not None:
+                fields["spec_ref_db"] = int(ref_level_db)
+            want_span = None
+            if span is not None:
+                if isinstance(span, str) and span.strip().lower() in ("full", "whole", "max"):
+                    fields["spec_span"] = P.SPEC_SPAN_FULL
+                else:
+                    hz = parse_quantity(span, "Hz")
+                    fields["spec_span"] = P.spec_span_index(hz)
+                    if fields["spec_span"] < P.SPEC_SPAN_FULL and P.spec_span_hz(fields["spec_span"]) != hz:
+                        caveats.append(f"span {fmt_si(hz, 'Hz')} snapped to the ladder: "
+                                       f"{fmt_si(P.spec_span_hz(fields['spec_span']), 'Hz')}")
+                want_span = fields["spec_span"]
+            if centre is not None:
+                hz = parse_quantity(centre, "Hz")
+                if hz < 0:
+                    raise ValueError("centre must be >= 0 Hz")
+                fields["spec_centre_mhz"] = int(round(hz * 1000))
+            passes = 0
+            try:
+                v = s.set_view(spec_reset=reset, **fields) if change else s.get_view()
+                passes = 1 if change else 0
+                # span and centre together: the scope zooms about the centre it has, then pans (bit order), and a
+                # narrow span about a high centre may hit the zoom-in end first; alternate as a person would (zoom,
+                # drag, zoom) until both hold or nothing moves
+                if span is not None and centre is not None:
+                    state_bits = (P.ViewEffects.SPAN_LIMITED | P.ViewEffects.CENTRE_CLAMPED |
+                                  P.ViewEffects.FFT_LIMITED | P.ViewEffects.PHOSPHOR_SUSPENDED)
+                    seen = int(v.effects) & ~int(state_bits)
+                    while v.effects & P.ViewEffects.SPAN_LIMITED and passes < 24:
+                        last = (v.spec_span, v.spec_centre_mhz)
+                        v = s.set_view(spec_span=fields["spec_span"], spec_centre_mhz=fields["spec_centre_mhz"])
+                        passes += 1
+                        seen |= int(v.effects) & ~int(state_bits)
+                        if (v.spec_span, v.spec_centre_mhz) == last:
+                            break
+                    v.effects = seen | (int(v.effects) & int(state_bits))
+            except DeviceError as e:
+                err = _view_device_error("scope_spectrum_settings", e)
+                if err is not None:
+                    raise err from e
+                raise
+            d = v.describe()
+            sp = d["spectrum"]
+            applied: dict[str, Any] = {}
+            for arg, key in (("mode", None), ("analyse", "analyse"), ("history_channel", "history_channel"),
+                             ("window", "window"), ("fft_length", "fft_length"), ("average", "average"),
+                             ("scale_db_per_div", "scale_db_per_div"), ("ref_level_db", "ref_level_db"),
+                             ("span", "span_hz"), ("centre", "centre_hz")):
+                if arg in args:
+                    applied[arg] = d["display_mode"] if key is None else sp[key]
+            if reset:
+                applied["reset"] = True
+            caveats += _view_caveats(v)
+            if want_span is not None and v.spec_span != want_span and "SPAN_LIMITED" not in P.view_effect_names(
+                    v.effects):
+                caveats.append(f"span read back as index {v.spec_span}, not {want_span}")
+            if not 1 <= v.display_mode <= 3:
+                caveats.append("the spectrum is not shown now (display_mode "
+                               f"{d['display_mode']!r}): the settings apply when it shows (scope_view(mode="
+                               "'spectrum'))")
+            if v.effects & P.ViewEffects.TIMEBASE_CHANGED:
+                caveats.append(f"sample rate now {fmt_si(s.get_timebase(cached=False).sample_rate_hz, 'Sa/s')}")
+            if change:
+                caveats.append("the spectrum view on the scope's screen was changed: tell the person what and why")
+            out = {"ok": True, "display_mode": d["display_mode"], "spectrum": sp, "channels_on": d["channels_on"],
+                   "applied": applied, "effects": P.view_effect_names(v.effects), "caveats": caveats}
+            if passes > 1:
+                out["set_view_requests"] = passes
+            return out
+        return await run("scope_spectrum_settings", 1 if change else 0, args, go)
 
     @register(1, title="Wait for an event")
     async def scope_wait_for_event(

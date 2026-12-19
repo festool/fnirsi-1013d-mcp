@@ -627,6 +627,70 @@ class Scope:
             m.flags, m.mask = flags, m.mask | P.MEAS_M_FLAGS
         return P.Measures.unpack(self._req(P.Cmd.SET_MEASURES, m.pack()))
 
+    #: SET_VIEW keyword -> the mask bit that applies it (``set_view``)
+    _VIEW_FIELDS: dict[str, P.ViewMask] = {
+        "display_mode": P.ViewMask.MODE, "roll": P.ViewMask.ROLL, "xy": P.ViewMask.XY,
+        "phosphor": P.ViewMask.PHOSPHOR, "persistence": P.ViewMask.PERSIST, "palette": P.ViewMask.PALETTE,
+        "spec_channel": P.ViewMask.SPEC_CHANNEL, "spec_history": P.ViewMask.SPEC_HISTORY,
+        "spec_window": P.ViewMask.SPEC_WINDOW, "spec_log2n": P.ViewMask.SPEC_FFT,
+        "spec_average": P.ViewMask.SPEC_AVERAGE, "spec_scale": P.ViewMask.SPEC_SCALE,
+        "spec_ref_db": P.ViewMask.SPEC_REF, "spec_span": P.ViewMask.SPEC_SPAN,
+        "spec_centre_mhz": P.ViewMask.SPEC_CENTRE,
+    }
+
+    @property
+    def has_view(self) -> bool:
+        """Protocol 1.33 (caps UI_CONTROL): GET_VIEW / SET_VIEW and SET_TIMEBASE's roll time bases 0..8."""
+        return self.shared and self.info.proto_minor >= P.VIEW_MINOR and bool(self.info.caps & P.Caps.UI_CONTROL)
+
+    def _need_view(self, what: str) -> None:
+        if not self.has_view:
+            raise ScopeError(f"{what} needs protocol 1.{P.VIEW_MINOR} with caps UI_CONTROL (this firmware speaks "
+                             f"1.{self.info.proto_minor})")
+
+    def get_view(self) -> P.View:
+        """GET_VIEW (protocol 1.33): display mode, roll, X-Y, the phosphor switch and its settings, the spectrum's
+        Analyse / Display settings, span and centre (``P.View``; ``describe()`` names them)."""
+        self._need_view("GET_VIEW")
+        return P.View.unpack(self._req(P.Cmd.GET_VIEW))
+
+    def set_view(self, *, timeperdiv: int | None = None, clear_phosphor: bool = False, spec_reset: bool = False,
+                 **fields: int) -> P.View:
+        """SET_VIEW (protocol 1.33): apply the given ``P.View`` fields (``display_mode`` 0..3, ``roll`` with
+        ``timeperdiv`` 0..8 for roll on, ``xy``, ``phosphor``, ``persistence``, ``palette``, ``spec_channel``,
+        ``spec_history``, ``spec_window``, ``spec_log2n``, ``spec_average``, ``spec_scale``, ``spec_ref_db``,
+        ``spec_span``, ``spec_centre_mhz``) and the actions ``clear_phosphor`` / ``spec_reset``, each under its mask bit
+        (the firmware applies them in bit order, as the touch paths do). No field given = a read (mask 0). Returns the
+        view afterwards with ``effects`` (``P.ViewEffects``). DeviceError E_BAD_ARG (detail = the field's offset) /
+        E_STATE (``P.VIEW_ST_*``): ``P.view_error_text`` says what to do; nothing was changed then."""
+        self._need_view("SET_VIEW")
+        v = P.View(persistence=0, spec_window=0, spec_log2n=0, spec_log2n_used=0, spec_average=0, spec_scale=0,
+                   spec_span=0, spec_centre_mhz=0)
+        mask = 0
+        for k, val in fields.items():
+            if k not in self._VIEW_FIELDS:
+                raise ValueError(f"set_view: unknown field {k!r}")
+            if val is None:
+                continue
+            setattr(v, k, int(val))
+            mask |= self._VIEW_FIELDS[k]
+        if timeperdiv is not None:
+            if not mask & P.ViewMask.ROLL:
+                raise ValueError("set_view: timeperdiv goes with roll")
+            v.timeperdiv = int(timeperdiv)
+        if clear_phosphor:
+            mask |= P.ViewMask.PHOS_CLEAR
+        if spec_reset:
+            mask |= P.ViewMask.SPEC_RESET
+        v.mask = mask
+        try:
+            out = P.View.unpack(self._req(P.Cmd.SET_VIEW, v.pack()))
+        finally:
+            self._tb = None  # roll, a span step or the Bode view's settings may have moved the time base
+        if out.effects & P.ViewEffects.BODE_CLOSED:
+            self.invalidate()  # the Frequency response view gave its settings back
+        return out
+
     def capture_info(self, kept: bool = False) -> P.CaptureInfo:
         """GET_CAPTURE_INFO: the settings the latest finished capture (any origin) was taken with. ``kept`` (protocol
         1.30): the host's kept single capture instead (DeviceError E_STATE detail ``P.STATE_NO_KEPT`` when none)."""
@@ -760,8 +824,12 @@ class Scope:
         return P.Timebase(0xFF, 0xFF, ds.divider, P.BASE_CLOCK_HZ * 5000 // ps, min(ps, 0xFFFFFFFF))
 
     def set_timebase(self, *, divider: int | None = None, ui_index: int | None = None) -> P.Timebase:
+        """SET_TIMEBASE: a raw ``divider`` (mode 1) or the UI's time/div ``ui_index`` (mode 0: 11..34; from protocol
+        1.33, caps UI_CONTROL, also the roll time bases 0..8, which switch roll on and end a spectrum view)."""
         if (divider is None) == (ui_index is None):
             raise ValueError("give exactly one of divider or ui_index")
+        if ui_index is not None and ui_index <= P.VIEW_ROLL_TB_MAX:
+            self._need_view(f"SET_TIMEBASE roll time base {ui_index}")
         req = P.SetTimebaseReq(1, divider) if divider is not None else P.SetTimebaseReq(0, ui_index or 0)
         self._tb = P.Timebase.unpack(self._req(P.Cmd.SET_TIMEBASE, req.pack()))
         return self._tb

@@ -11,6 +11,7 @@ from __future__ import annotations
 import binascii
 import dataclasses
 import enum
+import math
 import struct
 import zlib
 from dataclasses import dataclass, field
@@ -66,7 +67,10 @@ PROTO_MAJOR = 1
 #: status body; E_STATE detail 0 with a host capture pending, ``AUTOSET_E_*`` where the button is not the Scope's)
 #: 1.32 (fw 0.4.1, row 75): GET_MEASURES 0x0106 / SET_MEASURES 0x0107, the Scope view's measurement cards (the
 #: MEASURES menu's choice and order per channel, Hide, the expanded rows): ``Measures``
-PROTO_MINOR = 32
+#: 1.33 (ui-control-p1, row 76): GET_VIEW 0x0108 / SET_VIEW 0x0109, the view as the touch UI sets it (display mode, roll,
+#: X-Y, the phosphor switch / persistence / palette, the spectrum's Analyse / Display settings, span and centre): ``View``,
+#: caps bit 28 ``UI_CONTROL``; SET_TIMEBASE mode 0 takes the roll time bases 0..8 (9 / 10 stay E_UNSUPPORTED detail 4)
+PROTO_MINOR = 33
 #: 1.30: the first protocol minor with the kept host capture
 KEPT_MINOR = 30
 #: 1.32: the first protocol minor with GET_MEASURES / SET_MEASURES
@@ -86,6 +90,8 @@ MEAS_M_FLAGS = 0x04
 MEAS_ROW_PLACES = 6
 #: 1.31: the first protocol minor with AUTO_SET
 AUTOSET_MINOR = 31
+#: 1.33: the first protocol minor with GET_VIEW / SET_VIEW and the roll time bases of SET_TIMEBASE (caps UI_CONTROL)
+VIEW_MINOR = 33
 #: AUTO_SET E_STATE details (pc_hal.h PC_AUTOSET_*): the roll time bases, a Spectrum view, the waveform viewer
 AUTOSET_E_ROLL = 1
 AUTOSET_E_VIEW = 2
@@ -162,6 +168,9 @@ class Cmd(enum.IntEnum):
     #: protocol 1.32 (fw 0.4.1): the Scope view's measurement cards
     GET_MEASURES = 0x0106
     SET_MEASURES = 0x0107
+    #: protocol 1.33 (cap UI_CONTROL): the view as the touch UI sets it (64-byte ``View`` body)
+    GET_VIEW = 0x0108
+    SET_VIEW = 0x0109
     #: protocol 1.31 (fw 0.3.5): AUTO SET as the Scope view's button
     AUTO_SET = 0x021B
     GET_GEN = 0x0300
@@ -307,6 +316,8 @@ class Caps(enum.IntFlag):
     #: 4 / 5, RANGE)
     TRIG_RUNT_WINDOW = 1 << 26
     #: bit 27 reserved (PATTERN_TRIGGER of the 1.27 drafts, cut)
+    #: protocol 1.33 (row 76): GET_VIEW / SET_VIEW and SET_TIMEBASE's roll time bases 0..8; set on every 1.33 build
+    UI_CONTROL = 1 << 28
 
 
 class Features(enum.IntFlag):
@@ -377,6 +388,8 @@ CMD_CAP: dict[Cmd, Caps] = {
     Cmd.LOG_START: Caps.LOGGER,
     Cmd.LOG_READ: Caps.LOGGER,
     Cmd.LOG_STOP: Caps.LOGGER,
+    Cmd.GET_VIEW: Caps.UI_CONTROL,
+    Cmd.SET_VIEW: Caps.UI_CONTROL,
 }
 
 
@@ -2106,6 +2119,218 @@ class Measures(Payload):
         return out
 
 
+class ViewMask(enum.IntFlag):
+    """SET_VIEW request bytes 0..3 (protocol 1.33, row 76): which fields to apply, in ascending bit order. PHOS_CLEAR and
+    SPEC_RESET are actions without a field."""
+
+    MODE = 1 << 0
+    ROLL = 1 << 1
+    XY = 1 << 2
+    PHOSPHOR = 1 << 3
+    PERSIST = 1 << 4
+    PALETTE = 1 << 5
+    PHOS_CLEAR = 1 << 6
+    SPEC_RESET = 1 << 7
+    SPEC_CHANNEL = 1 << 8
+    SPEC_HISTORY = 1 << 9
+    SPEC_WINDOW = 1 << 10
+    SPEC_FFT = 1 << 11
+    SPEC_AVERAGE = 1 << 12
+    SPEC_SCALE = 1 << 13
+    SPEC_REF = 1 << 14
+    SPEC_SPAN = 1 << 15
+    SPEC_CENTRE = 1 << 16
+
+
+#: the mask bits a 1.33 firmware accepts (VIEW body bytes 0..3 of every response)
+VIEW_M_ALL = 0x0001FFFF
+
+
+class ViewEffects(enum.IntFlag):
+    """SET_VIEW response bytes 4..7 (protocol 1.33): what the request caused (0 in GET_VIEW). FFT_LIMITED and
+    PHOSPHOR_SUSPENDED describe the state after the request."""
+
+    ROLL_FORCED_OFF = 1 << 0  #: MODE 1..3 switched roll off (time base index 20, 200 us/div) as the main menu does
+    BODE_CLOSED = 1 << 1  #: the Frequency response view closed, its settings from before came back
+    SPECTRUM_ENDED = 1 << 2  #: roll on ended the spectrum view
+    TIMEBASE_CHANGED = 1 << 3  #: the UI time/div index or sample rate changed (settings_seq steps at the next poll)
+    PHOSPHOR_CLEARED = 1 << 4  #: the phosphor map was cleared
+    SPAN_LIMITED = 1 << 5  #: the span stopped at a ladder end before spec_span
+    CENTRE_CLAMPED = 1 << 6  #: the centre was moved to keep the span inside the axis
+    AUTO_ENDED = 1 << 7  #: a running spectrum Auto was ended
+    FFT_LIMITED = 1 << 8  #: spec_log2n_used < spec_log2n (the record is shorter than the length asked)
+    PHOSPHOR_SUSPENDED = 1 << 9  #: the phosphor switch is on but nothing is drawn (spectrum shows, or roll)
+
+
+def view_effect_names(effects: int) -> list[str]:
+    return [f.name for f in ViewEffects if effects & f and f.name]
+
+
+#: SET_VIEW E_STATE details (pc_cmds.h PC_VIEW_ST_*)
+VIEW_ST_HOST, VIEW_ST_BODE, VIEW_ST_SPEC, VIEW_ST_CH_OFF = 0, 1, 2, 3
+#: GET_VIEW display_mode values a SET_VIEW may write (0..3); 4 is phosphor (the switch with 0), 5 is BODE_CTRL's
+VIEW_MODE_NAMES = ("scope", "spectrum", "waterfall", "density")
+#: roll time bases (SET_VIEW timeperdiv with roll = 1, SET_TIMEBASE mode 0 index 0..8): TIME_PER_DIV[0..8]
+VIEW_ROLL_TB_MAX = 8
+ROLL_TIME_PER_DIV_NAMES = ("50s", "20s", "10s", "5s", "2s", "1s", "500ms", "200ms", "100ms")
+#: roll off (and MODE 1..3 from roll): the Roll box's short time base, 200 us/div
+VIEW_ROLL_OFF_TB = 20
+#: SET_TIMEBASE mode 0 indices 9 / 10 (20 / 50 ms/div) exist only in the waveform viewer: E_UNSUPPORTED detail 4
+TIMEBASE_UNSUP_DETAIL = 4
+PERSISTENCE_NAMES = ("0.2s", "1s", "5s", "infinite")
+PALETTE_NAMES = ("mono", "heat")
+SPEC_CHANNEL_NAMES = ("ch1", "ch2", "both")
+SPEC_HISTORY_NAMES = ("ch1", "ch2")
+#: SET_VIEW spec_average: 0 off, 1..3 over 4 / 16 / 64 records, 4 max hold
+SPEC_AVERAGE_VALUES: tuple[str | int, ...] = ("off", 4, 16, 64, "max_hold")
+#: SET_VIEW spec_scale: dB per division
+SPEC_SCALE_DB = (5, 10, 20)
+SPEC_REF_MIN, SPEC_REF_MAX = -100, 60
+SPEC_LOG2N_MIN, SPEC_LOG2N_MAX = 10, 12
+#: span ladder (firmware spec_ladder.h): index 0..22 = {1, 2, 5} x 10^(i / 3) Hz (1 Hz .. 20 MHz), 23 the whole axis
+#: 0 .. 25 MHz (or 0 .. fs / 2 when lower)
+SPEC_SPAN_FULL = 23
+SPEC_FMAX_HZ = 25_000_000
+#: phosphor_state bits
+VIEW_PHOS_DRAWN, VIEW_PHOS_AVAILABLE = 0x01, 0x02
+#: spec_state bits: the spectrum's Auto runs, the spectrum is available (not roll, not a viewer), the rate is free
+#: (running or Single: a span step may change the sample rate)
+VIEW_SPEC_AUTO, VIEW_SPEC_AVAILABLE, VIEW_SPEC_RATE_FREE = 0x01, 0x02, 0x04
+
+
+def spec_span_hz(i: int) -> int:
+    """Span of ladder index ``i`` in Hz (``SPEC_SPAN_FULL``: the full axis 25 MHz, as the firmware's spl_span_mhz)."""
+    if i >= SPEC_SPAN_FULL:
+        return SPEC_FMAX_HZ
+    i = max(i, 0)
+    return (1, 2, 5)[i % 3] * 10 ** (i // 3)
+
+
+def spec_span_index(hz: float) -> int:
+    """The ladder index whose span is nearest ``hz`` (log scale; ties to the wider span); above 20 MHz the full
+    axis."""
+    if hz <= 0:
+        raise ValueError("span must be > 0 Hz")
+    if hz > spec_span_hz(SPEC_SPAN_FULL - 1):
+        return SPEC_SPAN_FULL
+    return min(range(SPEC_SPAN_FULL), key=lambda i: (abs(math.log(spec_span_hz(i) / hz)), -i))
+
+
+#: SET_VIEW errors (row 76 section 3.2) as what to do about them, by (status, detail)
+VIEW_ERRORS: dict[tuple[int, int], str] = {
+    (Status.E_BAD_LEN, 0): "SET_VIEW request is not 64 bytes (host bug)",
+    (Status.E_BAD_ARG, 0): "the mask has a bit this firmware does not accept",
+    (Status.E_BAD_ARG, 4): "effects (bytes 4..7) must be 0 in a request (host bug)",
+    (Status.E_BAD_ARG, 8): "display_mode must be scope, spectrum, waterfall or density (phosphor is the phosphor "
+                           "switch with mode scope; the Frequency response view is scope_bode_sweep's)",
+    (Status.E_BAD_ARG, 9): "roll is on/off only, and roll on cannot go with a Spectrum mode (the spectrum needs roll off)",
+    (Status.E_BAD_ARG, 10): "the roll time base must be one of 50 s .. 100 ms per division (index 0..8)",
+    (Status.E_BAD_ARG, 11): "xy must be 0 (normal Y-t) or 1 (X-Y)",
+    (Status.E_BAD_ARG, 12): "phosphor must be off or on",
+    (Status.E_BAD_ARG, 13): "persistence must be 0.2 s, 1 s, 5 s or infinite",
+    (Status.E_BAD_ARG, 14): "palette must be mono or heat",
+    (Status.E_BAD_ARG, 17): "the Analyse channel must be CH1, CH2 or both",
+    (Status.E_BAD_ARG, 18): "the history channel must be CH1 or CH2",
+    (Status.E_BAD_ARG, 19): "the window must be rect, hann or flattop",
+    (Status.E_BAD_ARG, 20): "the FFT length must be 1024, 2048 or 4096",
+    (Status.E_BAD_ARG, 22): "averaging must be off, 4, 16, 64 or max hold",
+    (Status.E_BAD_ARG, 23): "the scale must be 5, 10 or 20 dB/div",
+    (Status.E_BAD_ARG, 24): "the reference level must be -100 .. 60 dB",
+    (Status.E_BAD_ARG, 26): "the span index must be 0..23",
+    (Status.E_STATE, VIEW_ST_HOST): "a host single capture is armed or triggered and this would move the time base "
+                                    "(roll, a span step, or a Spectrum mode from roll): stop it first "
+                                    "(scope_acquisition_control action='stop') or wait for it",
+    (Status.E_STATE, VIEW_ST_BODE): "the Frequency response view is open: set the display mode in the same call (e.g. "
+                                    "mode='scope') to close it first",
+    (Status.E_STATE, VIEW_ST_SPEC): "span and centre need the Spectrum view shown: pass mode='spectrum' (or "
+                                    "'waterfall' / 'density') in the same call, or call scope_view(mode='spectrum')",
+    (Status.E_STATE, VIEW_ST_CH_OFF): "the channel named is off at the scope: both needs CH1 and CH2 on, the history "
+                                      "channel must be on (scope_set_channel enabled=true first)",
+    (Status.E_STATE, 9): "the streaming logger runs: scope_log_stop first",
+    (Status.E_UNSUPPORTED, 0): "this firmware does not report caps UI_CONTROL (protocol 1.33 needed)",
+    (Status.E_UNSUPPORTED, 1): "the scope does not run the FPGA bitstream this firmware is built for",
+}
+
+
+def view_error_text(status: int, detail: int, text: str = "") -> str | None:
+    """The actionable meaning of a GET_VIEW / SET_VIEW error, or None for a generic one (E_BUSY etc.)."""
+    return VIEW_ERRORS.get((int(status), int(detail)))
+
+
+@dataclass
+class View(Payload):
+    """GET_VIEW response, SET_VIEW request and response (protocol 1.33, row 76, 64 bytes). ``mask``: request the fields
+    to apply (``ViewMask``), response the mask bits accepted (``VIEW_M_ALL``); ``effects``: request 0, SET_VIEW response
+    ``ViewEffects``. Field values as docs/protocol.md row 76 section 2; RO fields are ignored in requests."""
+
+    FIELDS = [("mask", "I"), ("effects", "I"), ("display_mode", "B"), ("roll", "B"), ("timeperdiv", "B"), ("xy", "B"),
+              ("phosphor", "B"), ("persistence", "B"), ("palette", "B"), ("phosphor_state", "B"),
+              ("spectrum_view", "B"), ("spec_channel", "B"), ("spec_history", "B"), ("spec_window", "B"),
+              ("spec_log2n", "B"), ("spec_log2n_used", "B"), ("spec_average", "B"), ("spec_scale", "B"),
+              ("spec_ref_db", "h"), ("spec_span", "B"), ("spec_state", "B"), ("spec_centre_mhz", "Q"),
+              ("spec_start_mhz", "Q"), ("spec_stop_mhz", "Q"), ("ch_enabled", "B"), ("_r", "11x")]
+    mask: int = 0
+    effects: int = 0
+    display_mode: int = 0
+    roll: int = 0
+    timeperdiv: int = 0
+    xy: int = 0
+    phosphor: int = 0
+    persistence: int = 1
+    palette: int = 0
+    phosphor_state: int = 0
+    spectrum_view: int = 0
+    spec_channel: int = 0
+    spec_history: int = 0
+    spec_window: int = 1
+    spec_log2n: int = 11
+    spec_log2n_used: int = 11
+    spec_average: int = 1
+    spec_scale: int = 1
+    spec_ref_db: int = 0
+    spec_span: int = SPEC_SPAN_FULL
+    spec_state: int = 0
+    spec_centre_mhz: int = 12_500_000_000
+    spec_start_mhz: int = 0
+    spec_stop_mhz: int = 0
+    ch_enabled: int = 0
+
+    def describe(self) -> dict[str, Any]:
+        """The view in names and physical units (what the MCP tools return)."""
+        try:
+            mode: Any = DisplayMode(self.display_mode).name.lower()
+        except ValueError:
+            mode = self.display_mode
+        tpd = TIME_PER_DIV[self.timeperdiv] if self.timeperdiv < len(TIME_PER_DIV) else None
+
+        def pick(names: tuple, i: int) -> Any:
+            return names[i] if i < len(names) else i
+
+        return {
+            "display_mode": mode, "roll": bool(self.roll), "ui_timeperdiv_index": self.timeperdiv,
+            "ui_time_per_div": tpd, "xy": bool(self.xy),
+            "phosphor": {"switch": bool(self.phosphor), "drawn": bool(self.phosphor_state & VIEW_PHOS_DRAWN),
+                         "available": bool(self.phosphor_state & VIEW_PHOS_AVAILABLE),
+                         "persistence": pick(PERSISTENCE_NAMES, self.persistence),
+                         "palette": pick(PALETTE_NAMES, self.palette)},
+            "spectrum": {"variant": pick(VIEW_MODE_NAMES[1:], self.spectrum_view),
+                         "analyse": pick(SPEC_CHANNEL_NAMES, self.spec_channel),
+                         "history_channel": pick(SPEC_HISTORY_NAMES, self.spec_history),
+                         "window": SPECTRUM_WINDOWS.get(self.spec_window, self.spec_window),
+                         "fft_length": 1 << self.spec_log2n, "fft_length_used": 1 << self.spec_log2n_used,
+                         "average": pick(SPEC_AVERAGE_VALUES, self.spec_average),
+                         "scale_db_per_div": pick(SPEC_SCALE_DB, self.spec_scale), "ref_level_db": self.spec_ref_db,
+                         "span_index": self.spec_span,
+                         "span_hz": "full" if self.spec_span >= SPEC_SPAN_FULL else spec_span_hz(self.spec_span),
+                         "centre_hz": self.spec_centre_mhz / 1000, "start_hz": self.spec_start_mhz / 1000,
+                         "stop_hz": self.spec_stop_mhz / 1000,
+                         "auto_running": bool(self.spec_state & VIEW_SPEC_AUTO),
+                         "available": bool(self.spec_state & VIEW_SPEC_AVAILABLE),
+                         "rate_free": bool(self.spec_state & VIEW_SPEC_RATE_FREE)},
+            "channels_on": [n for b, n in ((1, "CH1"), (2, "CH2")) if self.ch_enabled & b],
+        }
+
+
 @dataclass
 class U32Req(Payload):
     """ARM (reserved), WAIT (timeout_ms), ENTER_FEL (magic)."""
@@ -3363,7 +3588,8 @@ LOG_ALLOWED = frozenset({
     Cmd.PING, Cmd.GET_INFO, Cmd.GET_STATUS, Cmd.SET_REMOTE, Cmd.GET_BATTERY, Cmd.GET_LINK_STATS, Cmd.GET_BAD_FRAME,
     Cmd.GET_EVENT_LOG, Cmd.GET_HEALTH, Cmd.GET_CAPTURE_INFO, Cmd.SD_STAGE, Cmd.READ_SCREEN, Cmd.GET_CHANNEL,
     Cmd.GET_TIMEBASE, Cmd.GET_TRIGGER, Cmd.GET_DECIM, Cmd.GET_SEQ, Cmd.GET_GEN, Cmd.GET_CAL, Cmd.READ_BODE,
-    Cmd.GET_COUNTER, Cmd.LOG_READ, Cmd.LOG_STOP})
+    Cmd.GET_COUNTER, Cmd.LOG_READ, Cmd.LOG_STOP,
+    Cmd.GET_VIEW})  # 1.33: F_MODAL (memory reads only), allowed while logging
 #: LOG_START E_STATE details (row 67): 0 a host capture is armed, 10 not in the Scope view (fw-roll: a rolling UI no
 #: longer refuses with detail 2, it stops as for a host capture)
 LOG_S_ARMED, LOG_S_VIEW = 0, 10
@@ -4725,6 +4951,7 @@ REQUEST_SIZES: dict[Cmd, int] = {
     Cmd.CAL_PROBE: CalProbeReq.size(), Cmd.GET_COUNTER: CounterReq.size(), Cmd.SET_TRIGGER2: Trigger2.size(),
     Cmd.LOG_START: LogStartReq.size(), Cmd.LOG_READ: LogReadReq.size(), Cmd.LOG_STOP: 0, Cmd.AUTO_SET: 0,
     Cmd.GET_MEASURES: 0, Cmd.SET_MEASURES: Measures.size(),
+    Cmd.GET_VIEW: 0, Cmd.SET_VIEW: View.size(),
 }
 
 

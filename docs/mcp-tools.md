@@ -37,7 +37,7 @@ Package layout in `mcp/`: `fnirsi/protocol.py` (frame codec, CRCs, structs), `fn
 | Tier | Name | What it changes | Examples | Default |
 |---|---|---|---|---|
 | 0 | READ_ONLY | nothing | `scope_info`, `scope_profile`, `scope_status`, `get_config`, `fetch_waveform` (LOCAL), `read_calibration`, `screenshot`, `report`, `export_csv`, `decode` and `measure` on existing data, `log_status` | allowed |
-| 1 | ACQUIRE | FPGA acquisition registers only (sample rate, trigger, memory geometry, arming); no effect outside the scope; takes the UI away from the person at the scope | `remote_session`, `set_timebase`, `set_trigger`, `capture`, `acquisition_control`, `averaged_capture`, `capture_segments`, `capture_and_fft`, `decay_fit`, `measure` / `decode` with `capture=true`, `wait_for_event`, `mask_test`, `dvm`, `log`, `log_stop` | allowed |
+| 1 | ACQUIRE | FPGA acquisition registers only (sample rate, trigger, memory geometry, arming); no effect outside the scope; takes the UI away from the person at the scope | `remote_session`, `set_timebase`, `set_trigger`, `capture`, `acquisition_control`, `averaged_capture`, `capture_segments`, `capture_and_fft`, `decay_fit`, `measure` / `decode` with `capture=true`, `wait_for_event`, `mask_test`, `dvm`, `log`, `log_stop`, `measures`, `view`, `spectrum_settings` (screen settings, protocol 1.33; reads audited as tier 0) | allowed |
 | 2 | FRONT_END | relays (range, AC/DC) and the offset PWM; audible clicks, relay wear, a small transient at the input when AC coupling switches | `set_channel` | allowed, rate-limited to 5 relay changes per second by the server |
 | 3 | OUTPUT | drives the calibration pin (3.3 V logic square wave). If that pin is wired into the detector (e.g. as a TX gate drive), this switches real coil current | `generator`, `sweep`, `bode_sweep`, `self_test_loopback` | needs a confirmation token; off at server start |
 | 4 | RAW | arbitrary FPGA bus writes, rebooting into FEL | `raw_fpga`, `enter_fel` | disabled unless `FNIRSI_MCP_ENABLE_RAW=1`; needs a confirmation token |
@@ -181,6 +181,7 @@ DC injection; after changing it, wait for one capture before trusting DC levels.
 | `sample_rate` | float Hz | snapped to 200 MHz / (N + 1), nearest at or above the request |
 | `window` | float s | alternative: choose the highest rate that fits this duration into the current `total_samples` |
 | `divider` | int | raw N |
+| `roll_time_per_div` | "50s" .. "100ms" | protocol 1.33 (caps UI_CONTROL): roll mode at that time base (SET_TIMEBASE mode 0 index 0..8); ends a Spectrum view, refused while a host capture is armed; the answer carries the roll caveat (host captures stop the rolling display, no AUTO SET / `spectrum` while rolling, the reported rate is the table's 500 Sa/s, not the roll stream's) |
 
 Returns actual rate, dt, window = total_samples x dt. Caveats: "The trigger is checked only every 2 samples
 (core A), so trigger jitter is up to 2 / fs. For averaging of PI decays, prefer >= 10 MS/s so the 2-sample
@@ -289,6 +290,32 @@ and `trigger` as `get_config` does, with a caveat that the earlier settings were
 signal, then refine with `set_channel` / `set_timebase` / `set_trigger`. The time/div ends on one the scope's zoom
 offers with at least ten samples a division (50 ns/div at 200 MSa/s is the fastest; never the interpolated 20 and 10 ns/div). Refused in roll mode, with a Spectrum view or the waveform viewer on
 the screen, while a host capture is armed, and on firmware before protocol 1.31 (press the button at the scope).
+
+**`view`** (tier 1 to change, 0 to read; protocol 1.33, caps UI_CONTROL). What the screen shows, as the person sets it
+by touch (GET_VIEW / SET_VIEW): `mode` "scope" / "spectrum" / "waterfall" / "density" (the main menu's rows), `roll`
+(bool) with `roll_time_per_div` "50s" .. "100ms" (implies roll on; with `roll=true` alone 100ms, or the current one
+while already rolling), `xy` (bool), `phosphor` (the Display fold-out's switch), `persistence` "0.2s" / "1s" / "5s" /
+"infinite", `palette` "mono" / "heat", `clear_phosphor`. Without arguments it reads. Returns `view` (display_mode as
+GET_STATUS shows it, roll and the UI time/div, xy, phosphor switch / drawn / available, the spectrum variant kept),
+`applied` (read back), `effects` (ROLL_FORCED_OFF, BODE_CLOSED, SPECTRUM_ENDED, TIMEBASE_CHANGED, PHOSPHOR_CLEARED,
+PHOSPHOR_SUSPENDED, ...; each with a caveat) and caveats. The scope's rules: a Spectrum mode switches roll off (200
+us/div), roll ends the spectrum, the phosphor is drawn only in the Scope view with roll off (the switch is kept). Roll,
+and a Spectrum mode from roll, are refused while a host capture is armed; with the Frequency response view open the
+call must carry `mode` (it closes the view, whose settings come back). Last writer wins: the person can change any of
+it; read it back before relying on it. On older firmware the tool says it needs protocol 1.33.
+
+**`spectrum_settings`** (tier 1 to change, 0 to read; protocol 1.33, caps UI_CONTROL). The scope's own spectrum view
+(the one `spectrum` reads): `analyse` "ch1" / "ch2" / "both", `history_channel` "ch1" / "ch2" (Waterfall / Density),
+`window` "rect" / "hann" / "flattop", `fft_length` 1024 / 2048 / 4096 (the record may limit what is used),
+`average` "off" / 4 / 16 / 64 / "max_hold", `scale_db_per_div` 5 / 10 / 20, `ref_level_db` -100..60, `span` Hz
+(snapped to the 1-2-5 ladder 1 Hz .. 20 MHz) or "full", `centre` Hz, `reset` (Analyse > Reset first), `mode` to show a
+spectrum variant in the same call. Channel .. ref level may be set in any display mode (used when the spectrum shows);
+span and centre need it shown. The scope zooms about the centre it has (the plot's taps) and pans within the current
+rate's axis; with both given the tool alternates zoom and pan until both hold (`set_view_requests`). While the scope
+runs a span step may change its sample rate (TIMEBASE_CHANGED, the new rate in a caveat). Returns `spectrum` (the
+settings read back with span / centre / start / stop in Hz, auto_running, available, rate_free), `display_mode`,
+`applied`, `effects` (SPAN_LIMITED, CENTRE_CLAMPED, FFT_LIMITED, AUTO_ENDED, ...) and caveats. A channel that is off
+is refused (both needs CH1 and CH2 on).
 
 **`acquisition_control`** (tier 1). Low-level control for agents that want to arm, do something else (e.g.
 fire the detector, or let the person cause the event), then wait. From protocol 1.30 the armed single, once done,

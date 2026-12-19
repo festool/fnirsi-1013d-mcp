@@ -147,6 +147,7 @@ def build_host_vectors() -> list[dict[str, Any]]:
     v += build_host_vectors_1_30()
     v += build_host_vectors_1_31()
     v += build_host_vectors_1_32()
+    v += build_host_vectors_1_33()
     return v
 
 
@@ -161,6 +162,30 @@ def build_host_vectors_1_30() -> list[dict[str, Any]]:
                                                        bytes([P.CAPINFO_REQ_KEPT, 0, 0, 0])).encode(),
                   "1.30 GET_CAPTURE_INFO of the host's kept single: request byte 0 = 1 (KEPT), 1..3 zero"))
     return v
+
+
+def build_host_vectors_1_33() -> list[dict[str, Any]]:
+    """Protocol 1.33 (row 76): GET_VIEW / SET_VIEW (caps UI_CONTROL), the 64-byte VIEW body."""
+    R = P.FLAG_RESPONSE
+    want = P.View(mask=int(P.ViewMask.MODE), display_mode=1, persistence=0, spec_window=0, spec_log2n=0,
+                  spec_log2n_used=0, spec_average=0, spec_scale=0, spec_span=0, spec_centre_mhz=0)
+    boot = P.View(mask=P.VIEW_M_ALL, timeperdiv=24, phosphor_state=P.VIEW_PHOS_AVAILABLE,
+                  spec_state=P.VIEW_SPEC_AVAILABLE | P.VIEW_SPEC_RATE_FREE, spec_stop_mhz=25_000_000_000, ch_enabled=3)
+    err = P.error_payload(P.VIEW_ST_BODE, "Frequency response open: set display_mode first")
+    return [_vec("host_req_get_view", _f(P.Cmd.GET_VIEW, 76).encode(),
+                 "1.33 GET_VIEW 0x0108: no payload; the view as the touch UI sets it"),
+            _vec("host_req_set_view_mode_spectrum", _f(P.Cmd.SET_VIEW, 77, want.pack()).encode(),
+                 "1.33 SET_VIEW 0x0109: 64 bytes, mask 0x00000001 (MODE), effects 0, display_mode 1 (Spectrum); every "
+                 "other field 0 and ignored"),
+            _vec("host_resp_view_1_33", _f(P.Cmd.GET_VIEW, 76, boot.pack(), flags=R).encode(),
+                 "1.33 the VIEW body after boot: mask 0x0001FFFF, effects 0, Scope, roll off at time/div index 24, "
+                 "phosphor off (available), persistence 1 s, mono, Spectrum variant, CH1, Hann, 2048 (used 2048), "
+                 "averaging 4, 10 dB/div, 0 dBV, span 23 (the whole axis) centred at 12.5 MHz (0 .. 25 MHz), "
+                 "spec_state available | rate free, both channels on"),
+            _vec("host_resp_set_view_e_state_bode", _f(P.Cmd.SET_VIEW, 78, err, status=P.Status.E_STATE,
+                                                       flags=R).encode(),
+                 "1.33 SET_VIEW refused: E_STATE detail 1, the Frequency response view is open and the request has "
+                 "no MODE")]
 
 
 def build_host_vectors_1_32() -> list[dict[str, Any]]:

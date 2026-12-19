@@ -499,10 +499,12 @@ class Settings:
     decim: int = 0
     #: 1.26: the ACQ menu's Sample row = Peak (SET_DECIM filter 4; the Filter word above is kept for the way back)
     peak: int = 0
+    #: 1.33: roll mode (scopesettings.long_mode): tpd_index is then a roll time base 0..8, sr_index 20..28
+    long_mode: int = 0
 
     def copy(self) -> "Settings":
         return Settings([replace(c) for c in self.channels], self.divider, self.tpd_index, self.sr_index,
-                        replace(self.trigger), replace(self.gen), self.decim, self.peak)
+                        replace(self.trigger), replace(self.gen), self.decim, self.peak, self.long_mode)
 
 
 @dataclass
@@ -1017,9 +1019,31 @@ class Device:
         #: fw 0.2.24 bus-level ring (P.BUS_EVENT_TYPES only, 16 entries)
         self.bus_events: list[P.DeviceEvent] = []
         self.bus_total = 0
-        #: fw 0.2.28 spectrum view (ui_set_spectrum): display mode, window (0 rect, 1 Hann, 2 flat-top), the view's
-        #: FFT length (log2, capped by the record) and channel selection (0 CH1, 1 CH2, 2 both)
-        self.display_mode = P.DisplayMode.SCOPE
+        #: the view (protocol 1.33 GET_VIEW / SET_VIEW; ui_set_display / ui_set_spectrum / ui_set_roll /
+        #: ui_set_phosphor): ``display_mode`` (GET_STATUS 43) is derived from the Bode view, the spectrum (active, its
+        #: variant), the phosphor switch and roll (Settings.long_mode). Defaults as the firmware's statics (row 76
+        #: section 2: phosphor.c, spectrum.c)
+        self.spec_active = False
+        self.spec_view = 0
+        self.phos_switch = 0
+        self.phos_persist = 1
+        self.phos_palette = 0
+        self.phos_clears = 0
+        self.xy = 0
+        #: the spectrum's Analyse settings: window (0 rect, 1 Hann, 2 flat-top), FFT length (log2 10..12, used capped by
+        #: the record), channel (0 CH1, 1 CH2, 2 both), the history channel picked with both, averaging, scale, ref
+        self.spec_hist_pick = 0
+        self.spec_avg = 1
+        self.spec_scale = 1
+        self.spec_ref = 0
+        #: the span ladder's cell (span index, centre mHz); set once chosen at a rate (spec_cell_rate)
+        self.spec_cell = [P.SPEC_SPAN_FULL, 12_500_000_000]
+        self.spec_cell_set = False
+        self.spec_cell_rate = 0
+        #: the spectrum's Auto runs (test hook ui_spectrum_auto)
+        self.spec_auto = False
+        #: the request payload's length before the zero extension (Device.handle)
+        self._req_len = 0
         #: protocol 1.32: the Scope's measurement cards (GET_MEASURES / SET_MEASURES); the defaults Freq, Vpp, Vavg
         self.measures = P.Measures(ch1=P.Measures.ranks(["Freq", "Vpp", "Vavg"]),
                                    ch2=P.Measures.ranks(["Freq", "Vpp", "Vavg"]))
@@ -1027,8 +1051,8 @@ class Device:
         self.bode = SimBode(self)
         self._internal = False
         self.spec_window = 1
-        self.spec_log2n = 14
-        self.spec_channel = 2
+        self.spec_log2n = 11
+        self.spec_channel = 0
         self.spec_frames = 0
         self._spec_key: tuple | None = None
         self._spec: dict[int, tuple[P.SpectrumHeader, np.ndarray]] = {}
@@ -1127,6 +1151,8 @@ class Device:
             c |= P.Caps.TRIG_TYPES | P.Caps.HOLDOFF | P.Caps.PEAK_DETECT | P.Caps.COUNTER
         if self.d27_on:  # 1.27 (FPGA 0x153D): the logger
             c |= P.Caps.LOGGER
+        if self.view_on:  # 1.33: GET_VIEW / SET_VIEW, the roll time bases (no FPGA dependency)
+            c |= P.Caps.UI_CONTROL
         return int(c) & ~self.cfg.caps_clear
 
     @property
@@ -1134,6 +1160,11 @@ class Device:
         """Protocol 1.26 (FPGA 0x153C): the firmware drives the trigger qualifier, the hold-off, peak detect and the
         counter (caps bits 2, 20-22, features bits 8-10). From the config, as ``cap_on``."""
         return not self.cfg.legacy and (self.cfg.proto_minor is None or self.cfg.proto_minor >= 26)
+
+    @property
+    def view_on(self) -> bool:
+        """Protocol 1.33 (row 76): the firmware knows GET_VIEW / SET_VIEW and SET_TIMEBASE's roll indices."""
+        return not self.cfg.legacy and (self.cfg.proto_minor is None or self.cfg.proto_minor >= P.VIEW_MINOR)
 
     @property
     def d27_on(self) -> bool:
@@ -2161,7 +2192,8 @@ class Device:
         ch = tuple((c.enable, c.range, c.coupling, c.dcoffset, c.invert, c.probe_index) for c in s.channels)
         tr = s.trigger
         return ch, s.divider, (tr.source, tr.edge, tr.level, tr.mode, tr.pretrigger_samples, tr.total_samples,
-                               tr.holdoff, tr.auto_timeout, tr.ttype, tr.longer, tr.n, tr.h), s.decim, s.peak
+                               tr.holdoff, tr.auto_timeout, tr.ttype, tr.longer, tr.n, tr.h), s.decim, s.peak, \
+            s.long_mode, s.tpd_index if s.long_mode else None  # 1.33: roll and its time base are in the fingerprint
 
     def _bump_if_changed(self, before: tuple) -> None:
         if self.settings_key() != before:
@@ -2626,6 +2658,9 @@ class Device:
                 cmd = P.Cmd(req.cmd)
             except ValueError:
                 return self._done(req, self._err(req, P.Status.E_UNKNOWN_CMD, 0, f"cmd 0x{req.cmd:04X}"))
+            if cmd in (P.Cmd.GET_VIEW, P.Cmd.SET_VIEW) and not self.view_on:
+                # firmware before protocol 1.33 does not know them
+                return self._done(req, self._err(req, P.Status.E_UNKNOWN_CMD, 0, f"cmd 0x{req.cmd:04X}"))
             if not self.shared and cmd in (P.Cmd.SET_ACQ_STATE, P.Cmd.GET_CAPTURE_INFO, P.Cmd.READ_SPECTRUM,
                                            P.Cmd.FFT_BENCH, P.Cmd.GET_DECIM, P.Cmd.SET_DECIM, P.Cmd.GET_COUNTER,
                                            P.Cmd.SET_TRIGGER2):
@@ -2653,6 +2688,7 @@ class Device:
                 return self._done(req, self._err(req, P.Status.E_STATE, P.LOG_E_STATE_LOGGING,
                                                  "logging: LOG_STOP first"))
             size = P.REQUEST_SIZES.get(cmd)
+            self._req_len = len(req.payload)  # before the zero extension (SET_VIEW wants exactly 64 bytes)
             if size is not None and len(req.payload) < size:
                 # protocol 5 / 14.3: missing trailing fields read as zero (no E_BAD_LEN)
                 req = P.Frame(req.cmd, req.seq, req.payload + b"\0" * (size - len(req.payload)), req.status,
@@ -2778,33 +2814,472 @@ class Device:
             del self.bus_events[:-16]
             self.bus_total += 1
 
-    # --- spectrum view (fw 0.2.28) --------------------------------------------------------------------------
+    # --- the view (spectrum fw 0.2.28; protocol 1.33 GET_VIEW / SET_VIEW) ------------------------------------
+
+    @property
+    def display_mode(self) -> P.DisplayMode:
+        """GET_STATUS byte 43, from the view's state: the Bode view, else the spectrum (1 + its variant), else the Scope
+        view with the phosphor drawn (switch on, not roll) or not."""
+        bode = self.__dict__.get("bode")
+        if bode is not None and bode.shown:
+            return P.DisplayMode.BODE
+        if self.spec_active:
+            return P.DisplayMode(1 + self.spec_view)
+        if self.phos_switch and not self.settings.long_mode:
+            return P.DisplayMode.PHOSPHOR
+        return P.DisplayMode.SCOPE
+
+    @display_mode.setter
+    def display_mode(self, mode: int) -> None:
+        """What the Bode view gives back when it closes (SimBode): the mode shown before it opened. 5 is the Bode view's
+        own (``bode.shown``); 0 keeps a phosphor switch that roll suppressed."""
+        mode = int(mode)
+        if mode == P.DisplayMode.BODE:
+            return
+        self.spec_active = mode in (1, 2, 3)
+        if self.spec_active:
+            self.spec_view = mode - 1
+        elif mode == P.DisplayMode.PHOSPHOR:
+            self.phos_switch = 1
+        elif not self.settings.long_mode:
+            self.phos_switch = 0
 
     def ui_set_display(self, mode: int) -> None:
-        """Test hook: the person switches the display mode (P.DisplayMode: 2 / 3 spectrum sub-views, 4 phosphor)."""
+        """Test hook: the person switches the display mode (P.DisplayMode) as the main menu / the CTRL page's Display
+        rows do: 1..3 the spectrum's variants (roll off first), 4 the Scope with the phosphor switch on, 0 the Scope with
+        it off, 5 the Frequency response view."""
         with self.lock:
-            self.display_mode = P.DisplayMode(mode)
+            before = self.settings_key()
+            mode = int(P.DisplayMode(mode))
+            if mode == P.DisplayMode.BODE:
+                self.bode.open()
+                return
+            if self.bode.shown:
+                self.bode.close()
+            if mode in (1, 2, 3):
+                if self.settings.long_mode:
+                    self._roll_off()
+                self._spec_set_active(True)
+                self.spec_view = mode - 1
+            else:
+                self._spec_set_active(False)
+                self.phos_switch = 1 if mode == P.DisplayMode.PHOSPHOR else 0
+            self._bump_if_changed(before)
 
     def ui_set_spectrum(self, on: bool = True, *, window: int | None = None, log2n: int | None = None,
                         channel: int | None = None) -> None:
-        """Test hook: the person opens / closes the spectrum view or changes its window, FFT length or channel."""
+        """Test hook: the person opens (the Spectrum variant) / closes the spectrum view or changes its window, FFT
+        length or channel."""
         with self.lock:
-            self.display_mode = P.DisplayMode.SPECTRUM if on else P.DisplayMode.SCOPE
+            self.ui_set_display(P.DisplayMode.SPECTRUM if on else P.DisplayMode.SCOPE)
             if window is not None:
                 self.spec_window = window
             if log2n is not None:
                 self.spec_log2n = log2n
             if channel is not None:
                 self.spec_channel = channel
+            if window is not None or log2n is not None or channel is not None:
+                self.spec_auto = False
+
+    def ui_set_roll(self, on: bool = True, tpd: int = 8) -> None:
+        """Test hook (1.33): the person ticks the ACQ menu's Roll box (and taps to roll time base ``tpd`` 0..8), or
+        unticks it (200 us/div). Roll ends the spectrum view; the phosphor is not drawn while rolling."""
+        with self.lock:
+            before = self.settings_key()
+            if on:
+                self._roll_on(tpd)
+            elif self.settings.long_mode:
+                self._roll_off()
+            self._bump_if_changed(before)
+
+    def ui_set_phosphor(self, on: bool = True, *, persistence: int | None = None, palette: int | None = None) -> None:
+        """Test hook (1.33): the CTRL page's Display fold-out: the Phosphor switch, persistence, palette."""
+        with self.lock:
+            self.phos_switch = int(bool(on))
+            if persistence is not None:
+                self.phos_persist = persistence
+            if palette is not None:
+                self.phos_palette = palette
+
+    def ui_spectrum_auto(self, on: bool = True) -> None:
+        """Test hook (1.33): the spectrum's AUTO SET starts (or is cancelled); only while the spectrum shows."""
+        with self.lock:
+            self.spec_auto = bool(on) and self.spec_active
+
+    # roll (1.33: SET_VIEW ROLL, SET_TIMEBASE mode 0 index 0..8; the ACQ menu's Roll box)
+
+    def _roll_on(self, tpd: int) -> None:
+        """Roll on at time base ``tpd`` (0..8): long_mode, the time/div, the table's rate (500 Sa/s in the FPGA, the
+        firmware's sample_rate_settings[20..28]); the spectrum view ends at once (spectrum_service)."""
+        s = self.settings
+        sr = P.TIME_PER_DIV_SAMPLE_RATE[tpd]
+        s.long_mode, s.tpd_index, s.sr_index, s.divider = 1, tpd, sr, P.SAMPLE_RATE_DIVIDERS[-1]
+        self.ui_tb, self.tb_reported_divider = (tpd, sr), None
+        if self.spec_active:
+            self._spec_set_active(False)
+
+    def _roll_off(self) -> None:
+        """Roll off as the Roll box: time base index 20 (200 us/div) and its rate (pc_hal_timebase_write)."""
+        self._set_ui_timebase(P.VIEW_ROLL_OFF_TB)
+
+    def _set_ui_timebase(self, tpd: int) -> None:
+        """The UI's short time base ``tpd`` (11..34) with the table's rate; it leaves roll (long_mode 0)."""
+        s = self.settings
+        sr = P.TIME_PER_DIV_SAMPLE_RATE[tpd]
+        s.divider, s.tpd_index, s.sr_index, s.long_mode = P.SAMPLE_RATE_DIVIDERS[sr], tpd, sr, 0
+        self.ui_tb, self.tb_reported_divider = (tpd, sr), None
+
+    # the spectrum's span ladder (firmware spec_ladder.c, fw 0.2.77 .. 0.2.84)
+
+    SPL_RATES = tuple(P.BASE_CLOCK_HZ // (d + 1) for d in P.SAMPLE_RATE_DIVIDERS)
+    SPL_FMAX_MHZ = P.SPEC_FMAX_HZ * 1000
+    SPL_MIN_BINS = 16
+    SPL_TMAX_MS = 2048
+
+    @staticmethod
+    def _spl_span(i: int) -> int:
+        return P.spec_span_hz(i) * 1000
+
+    def _spl_start(self, c: list[int]) -> int:
+        h = self._spl_span(c[0]) // 2
+        return c[1] - h if c[1] > h else 0
+
+    def _spl_stop(self, c: list[int]) -> int:
+        return self._spl_start(c) + self._spl_span(c[0])
+
+    def _spl_axis(self, rates: tuple[int, ...]) -> int:
+        return min(rates[0] * 500, self.SPL_FMAX_MHZ) if rates else 0
+
+    def _spl_rate(self, stop: int, cap: int, rates: tuple[int, ...]) -> int:
+        if len(rates) == 1:
+            return 0 if rates[0] * 500 >= stop else -1
+        for i in range(len(rates) - 1, -1, -1):
+            if rates[i] * 500 >= stop and cap * 1000 <= rates[i] * self.SPL_TMAX_MS:
+                return i
+        return -1
+
+    def _spl_ok(self, c: list[int], log2n: int, cap: int, rates: tuple[int, ...]) -> bool:
+        stop = self._spl_stop(c)
+        if not rates or stop > self._spl_axis(rates):
+            return False
+        i = len(rates) - 1
+        while i > 0 and not rates[i] * 500 >= stop:
+            i -= 1
+        if not rates[i] * 500 >= stop or (len(rates) > 1 and not cap * 1000 <= rates[i] * self.SPL_TMAX_MS):
+            return False
+        return self._spl_span(c[0]) * (1 << log2n) >= self.SPL_MIN_BINS * rates[i] * 1000
+
+    def _spl_fit(self, c: list[int], axis: int) -> None:
+        sp = self._spl_span(c[0])
+        if sp >= axis:
+            c[1] = axis // 2
+        elif c[1] < sp // 2:
+            c[1] = sp // 2
+        elif c[1] > axis - sp // 2:
+            c[1] = axis - sp // 2
+
+    def _spl_zoom(self, c: list[int], d: int, log2n: int, cap: int, rates: tuple[int, ...]) -> bool:
+        axis = self._spl_axis(rates)
+        t = list(c)
+        if d > 0:
+            if not t[0]:
+                return False
+            t[0] -= 1
+            self._spl_fit(t, axis)
+            if not self._spl_ok(t, log2n, cap, rates):
+                return False
+        else:
+            if t[0] >= P.SPEC_SPAN_FULL:
+                return False
+            t[0] += 1
+            if (t[0] == P.SPEC_SPAN_FULL and axis < self.SPL_FMAX_MHZ) or \
+                    (t[0] < P.SPEC_SPAN_FULL and self._spl_span(t[0]) > axis):
+                return False
+            self._spl_fit(t, axis)
+        c[:] = t
+        return True
+
+    def _spl_from_axis(self, c: list[int], axis: int) -> None:
+        if axis >= self.SPL_FMAX_MHZ:
+            i = P.SPEC_SPAN_FULL
+        else:
+            i = P.SPEC_SPAN_FULL - 1
+            while i > 0 and self._spl_span(i) > axis:
+                i -= 1
+        c[0], c[1] = i, self._spl_span(i) // 2
+        self._spl_fit(c, axis)
+
+    def _spec_rate_index(self) -> int:
+        """The current sample rate's index in the ladder's table (0 for a raw divider or roll, as the firmware)."""
+        sr = self.settings.sr_index
+        return sr if sr < len(self.SPL_RATES) else 0
+
+    def _spec_rate_free(self) -> bool:
+        """acq_view_rate_free: running or Single (the model: the run state is not STOP)."""
+        return self.run_state != P.RunState.STOP
+
+    def _spec_rates(self) -> tuple[int, ...]:
+        return self.SPL_RATES if self._spec_rate_free() else (self.SPL_RATES[self._spec_rate_index()],)
+
+    def _spec_cap(self) -> int:
+        return self.settings.trigger.total_samples
+
+    def _spec_log2n_used(self) -> int:
+        """The FFT length the view uses: spec_log2n limited by the record (1024 .. 4096)."""
+        n = self.capture_samples[1]
+        lmax = P.SPEC_LOG2N_MIN
+        while lmax < P.SPEC_LOG2N_MAX and (2 << lmax) <= n:
+            lmax += 1
+        return min(self.spec_log2n, lmax)
+
+    def _spec_cell_done(self) -> None:
+        self.spec_cell_set, self.spec_cell_rate = True, self.settings.sr_index
+
+    def _spec_cell_from_rate(self) -> None:
+        self._spl_from_axis(self.spec_cell, self._spl_axis((self.SPL_RATES[self._spec_rate_index()],)))
+        self._spec_cell_done()
+
+    def _spec_set_active(self, on: bool) -> None:
+        """spectrum_set_active: entering keeps the cell while the rate is still the one it was chosen at (or the one the
+        ladder gives it), else the current rate's whole axis; entering or leaving ends a running Auto."""
+        self.spec_auto = False
+        self.spec_active = bool(on) and not self.settings.long_mode
+        if self.spec_active and (not self.spec_cell_set or (
+                self.settings.sr_index != self.spec_cell_rate and
+                self._spl_rate(self._spl_stop(self.spec_cell), self._spec_cap(), self.SPL_RATES)
+                != self.settings.sr_index)):
+            self._spec_cell_from_rate()
+
+    def _spec_rate_set(self, r: int) -> None:
+        """spec_rate_set: rate index r with the Scope ladder's time/div for it (the nearest), as SET_TIMEBASE."""
+        s = self.settings
+        if r < 0 or r >= len(self.SPL_RATES) or (r == s.sr_index and not s.long_mode):
+            return
+        cur = self.ui_tb[0]
+        tpd = min((i for i in range(P.MIN_REMOTE_TIMEPERDIV_INDEX, 35) if P.TIME_PER_DIV_SAMPLE_RATE[i] == r),
+                  key=lambda i: (abs(i - cur), i))
+        s.divider, s.tpd_index, s.sr_index, s.long_mode = P.SAMPLE_RATE_DIVIDERS[r], tpd, r, 0
+        self.ui_tb, self.tb_reported_divider = (tpd, r), None
+
+    def _spec_span_to(self, span: int) -> bool:
+        """spectrum_span_to: zoom steps towards ``span``, then the ladder's rate for the final cell once (rate free)."""
+        rates, log2n, moved = self._spec_rates(), self._spec_log2n_used(), False
+        self.spec_auto = False
+        while self.spec_cell[0] != span:
+            if not self._spl_zoom(self.spec_cell, 1 if span < self.spec_cell[0] else -1, log2n, self._spec_cap(), rates):
+                break
+            moved = True
+        if moved:
+            if self._spec_rate_free():
+                self._spec_rate_set(self._spl_rate(self._spl_stop(self.spec_cell), self._spec_cap(), self.SPL_RATES))
+            self._spec_cell_done()
+        return self.spec_cell[0] == span
+
+    def _spec_centre_to(self, centre: int) -> bool:
+        """spectrum_centre_to: the centre moved, clamped to the current rate's axis; the rate kept."""
+        self.spec_auto = False
+        c = list(self.spec_cell)
+        c[1] = min(centre, self.SPL_FMAX_MHZ)
+        self._spl_fit(c, self._spl_axis((self.SPL_RATES[self._spec_rate_index()],)))
+        if c[1] != self.spec_cell[1]:
+            self.spec_cell = c
+            self._spec_cell_done()
+        return self.spec_cell[1] == centre
+
+    def _spec_fix_channel(self) -> None:
+        """spec_fix_channel: the Analyse channel follows what is enabled."""
+        on = [self.settings.channels[0].enable, self.settings.channels[1].enable]
+        if self.spec_channel == 2 and not (on[0] and on[1]):
+            self.spec_channel = 0 if on[0] else 1
+        if self.spec_channel < 2 and not on[self.spec_channel] and on[self.spec_channel ^ 1]:
+            self.spec_channel ^= 1
+
+    def _spec_hist_ch(self) -> int:
+        on = [self.settings.channels[0].enable, self.settings.channels[1].enable]
+        if self.spec_channel == 2 and on[0] and on[1]:
+            return 1 if self.spec_hist_pick else 0
+        return 1 if self.spec_channel == 1 or not on[0] else 0
+
+    def _spec_reset(self) -> None:
+        """Analyse > Reset (spec_defaults): 2048, Hann, 10 dB/div, 0 dBV, averaging 4, the Spectrum variant, the
+        current rate's whole axis; the rate is kept."""
+        self.spec_log2n, self.spec_window, self.spec_scale, self.spec_ref = 11, 1, 1, 0
+        self.spec_view, self.spec_avg, self.spec_auto = 0, 1, False
+        self._spec_cell_from_rate()
+
+    def view(self, effects: int = 0) -> P.View:
+        """The VIEW body (protocol 1.33, row 76) as it stands."""
+        s = self.settings
+        self._spec_fix_channel()
+        on = (1 if s.channels[0].enable else 0) | (2 if s.channels[1].enable else 0)
+        avail = not s.long_mode
+        c = self.spec_cell
+        return P.View(mask=P.VIEW_M_ALL, effects=effects, display_mode=int(self.display_mode), roll=int(s.long_mode),
+                      timeperdiv=self.ui_tb[0] if s.long_mode or s.tpd_index == 0xFF else s.tpd_index, xy=self.xy,
+                      phosphor=self.phos_switch, persistence=self.phos_persist, palette=self.phos_palette,
+                      phosphor_state=(P.VIEW_PHOS_DRAWN if self.display_mode == P.DisplayMode.PHOSPHOR else 0) |
+                      (P.VIEW_PHOS_AVAILABLE if avail else 0),
+                      spectrum_view=self.spec_view, spec_channel=self.spec_channel,
+                      spec_history=self._spec_hist_ch(), spec_window=self.spec_window, spec_log2n=self.spec_log2n,
+                      spec_log2n_used=self._spec_log2n_used(), spec_average=self.spec_avg, spec_scale=self.spec_scale,
+                      spec_ref_db=self.spec_ref, spec_span=c[0],
+                      spec_state=(P.VIEW_SPEC_AUTO if self.spec_active and self.spec_auto else 0) |
+                      (P.VIEW_SPEC_AVAILABLE if avail else 0) |
+                      (P.VIEW_SPEC_RATE_FREE if self._spec_rate_free() else 0),
+                      spec_centre_mhz=c[1], spec_start_mhz=self._spl_start(c), spec_stop_mhz=self._spl_stop(c),
+                      ch_enabled=on)
+
+    def _cmd_get_view(self, req: P.Frame) -> P.Frame:
+        """GET_VIEW (protocol 1.33, row 76): the VIEW body, effects 0 (memory only)."""
+        return self._ok(req, self.view().pack())
+
+    def _cmd_set_view(self, req: P.Frame) -> P.Frame:
+        """SET_VIEW (protocol 1.33, row 76; pc_cmds.c h_set_view, pc_hal_scope.c pc_hal_view_set): every masked field
+        and the state rules are checked before anything changes (argument errors in field-offset order, then E_STATE
+        0..3), then the fields are applied in ascending mask bit order as the touch paths do; answers the body with the
+        effects."""
+        M = P.ViewMask
+        if self._req_len != P.View.size():
+            raise _DevErr(P.Status.E_BAD_LEN, 0, "64 bytes")
+        w = P.View.unpack(req.payload)
+        mask = w.mask
+        if mask & ~P.VIEW_M_ALL:
+            raise _DevErr(P.Status.E_BAD_ARG, 0, "mask bits 0..16")
+        if w.effects:
+            raise _DevErr(P.Status.E_BAD_ARG, 4, "effects must be 0")
+        if mask & M.MODE and w.display_mode > 3:
+            raise _DevErr(P.Status.E_BAD_ARG, 8, "display_mode 0..3")
+        if mask & M.ROLL:
+            if w.roll > 1 or (w.roll and mask & M.MODE and w.display_mode):
+                raise _DevErr(P.Status.E_BAD_ARG, 9, "roll 0..1, not with a Spectrum mode")
+            if w.roll and w.timeperdiv > P.VIEW_ROLL_TB_MAX:
+                raise _DevErr(P.Status.E_BAD_ARG, 10, "roll timeperdiv 0..8")
+        for bit, val, lim, det, text in (
+                (M.XY, w.xy, 1, 11, "xy 0..1"), (M.PHOSPHOR, w.phosphor, 1, 12, "phosphor 0..1"),
+                (M.PERSIST, w.persistence, 3, 13, "persistence 0..3"), (M.PALETTE, w.palette, 1, 14, "palette 0..1"),
+                (M.SPEC_CHANNEL, w.spec_channel, 2, 17, "channel 0..2"),
+                (M.SPEC_HISTORY, w.spec_history, 1, 18, "history 0..1"),
+                (M.SPEC_WINDOW, w.spec_window, 2, 19, "window 0..2")):
+            if mask & bit and val > lim:
+                raise _DevErr(P.Status.E_BAD_ARG, det, text)
+        if mask & M.SPEC_FFT and not P.SPEC_LOG2N_MIN <= w.spec_log2n <= P.SPEC_LOG2N_MAX:
+            raise _DevErr(P.Status.E_BAD_ARG, 20, "log2n 10..12")
+        if mask & M.SPEC_AVERAGE and w.spec_average > 4:
+            raise _DevErr(P.Status.E_BAD_ARG, 22, "average 0..4")
+        if mask & M.SPEC_SCALE and w.spec_scale > 2:
+            raise _DevErr(P.Status.E_BAD_ARG, 23, "scale 0..2")
+        if mask & M.SPEC_REF and not P.SPEC_REF_MIN <= w.spec_ref_db <= P.SPEC_REF_MAX:
+            raise _DevErr(P.Status.E_BAD_ARG, 24, "ref -100..60 dB")
+        if mask & M.SPEC_SPAN and w.spec_span > P.SPEC_SPAN_FULL:
+            raise _DevErr(P.Status.E_BAD_ARG, 26, "span 0..23")
+        cur = self.view()
+        pending = self.acq_state in (P.AcqState.ARMED, P.AcqState.TRIGGERED)
+        if pending and (mask & (M.ROLL | M.SPEC_SPAN) or (mask & M.MODE and w.display_mode and cur.roll)):
+            raise _DevErr(P.Status.E_STATE, P.VIEW_ST_HOST, "host capture pending")
+        if cur.display_mode == P.DisplayMode.BODE and not mask & M.MODE and mask & (
+                M.ROLL | M.XY | M.PHOSPHOR | M.PERSIST | M.PALETTE | M.PHOS_CLEAR | M.SPEC_SPAN | M.SPEC_CENTRE):
+            raise _DevErr(P.Status.E_STATE, P.VIEW_ST_BODE, "Frequency response open: set display_mode first")
+        spec_after = bool(w.display_mode) if mask & M.MODE else 1 <= cur.display_mode <= 3
+        if mask & (M.SPEC_SPAN | M.SPEC_CENTRE) and not spec_after:
+            raise _DevErr(P.Status.E_STATE, P.VIEW_ST_SPEC, "Spectrum view not shown")
+        ch_ok = (cur.ch_enabled == 3) if w.spec_channel == 2 else \
+            bool(cur.ch_enabled & (1 << w.spec_channel)) or not cur.ch_enabled
+        if (mask & M.SPEC_CHANNEL and not ch_ok) or \
+                (mask & M.SPEC_HISTORY and not cur.ch_enabled & (1 << w.spec_history)):
+            raise _DevErr(P.Status.E_STATE, P.VIEW_ST_CH_OFF, "channel off")
+        return self._ok(req, self.view(self._view_apply(w, mask, cur)).pack())
+
+    def _view_apply(self, w: P.View, mask: int, a: P.View) -> int:
+        """pc_hal_view_set: apply the masked fields in bit order; returns the effects."""
+        M, E = P.ViewMask, P.ViewEffects
+        s = self.settings
+        tb0 = (s.tpd_index, s.sr_index)
+        e = 0
+        if mask & M.MODE:
+            bode, roll = self.bode.shown, s.long_mode
+            if bode:
+                self.bode.close()  # the main menu's other mode rows end it (its settings come back)
+                e |= E.BODE_CLOSED
+            sp = self.spec_active
+            if w.display_mode:
+                if self.settings.long_mode:
+                    self._roll_off()  # the main menu switches roll off with time base 20 and notes it
+                if not sp:
+                    self._spec_set_active(True)
+                self.spec_view = w.display_mode - 1
+            elif sp:
+                self._spec_set_active(False)
+            if roll and not self.settings.long_mode:
+                e |= E.ROLL_FORCED_OFF
+        s = self.settings  # the Bode view may have given other settings back
+        if mask & M.ROLL:
+            sp = self.spec_active
+            if w.roll:
+                if not s.long_mode or s.tpd_index != w.timeperdiv:
+                    self._roll_on(w.timeperdiv)
+            elif s.long_mode:
+                self._roll_off()
+            if s.long_mode and self.spec_active:  # spectrum_service: the spectrum ends while rolling
+                self._spec_set_active(False)
+            if sp and not self.spec_active:
+                e |= E.SPECTRUM_ENDED
+        if mask & M.XY:
+            self.xy = w.xy
+        if mask & M.PHOSPHOR:
+            self.phos_switch = w.phosphor
+        if mask & M.PERSIST and self.phos_persist != w.persistence:
+            self.phos_persist = w.persistence  # each step clears the map
+            self.phos_clears += 1
+            e |= E.PHOSPHOR_CLEARED
+        if mask & M.PALETTE:
+            self.phos_palette = w.palette
+        if mask & M.PHOS_CLEAR:
+            self.phos_clears += 1
+            e |= E.PHOSPHOR_CLEARED
+        if mask & M.SPEC_RESET:
+            self._spec_reset()
+        if mask & (M.SPEC_CHANNEL | M.SPEC_HISTORY | M.SPEC_WINDOW | M.SPEC_FFT | M.SPEC_AVERAGE | M.SPEC_SCALE |
+                   M.SPEC_REF):
+            self.spec_auto = False  # a touch on the Analyse / Display rows ends a running Auto
+        if mask & M.SPEC_CHANNEL:
+            self.spec_channel = w.spec_channel
+        if mask & M.SPEC_HISTORY:
+            self.spec_hist_pick = w.spec_history
+            if self.spec_channel != 2:
+                self.spec_channel = w.spec_history
+        if mask & M.SPEC_WINDOW:
+            self.spec_window = w.spec_window
+        if mask & M.SPEC_FFT:
+            self.spec_log2n = w.spec_log2n
+        if mask & M.SPEC_AVERAGE:
+            self.spec_avg = w.spec_average
+        if mask & M.SPEC_SCALE:
+            self.spec_scale = w.spec_scale
+        if mask & M.SPEC_REF:
+            self.spec_ref = w.spec_ref_db
+        if mask & M.SPEC_SPAN and not self._spec_span_to(w.spec_span):
+            e |= E.SPAN_LIMITED
+        if mask & M.SPEC_CENTRE and not self._spec_centre_to(w.spec_centre_mhz):
+            e |= E.CENTRE_CLAMPED
+        b = self.view()
+        if (self.settings.tpd_index, self.settings.sr_index) != tb0:
+            e |= E.TIMEBASE_CHANGED
+        if (a.phosphor_state ^ b.phosphor_state) & P.VIEW_PHOS_DRAWN:
+            self.phos_clears += 1
+            e |= E.PHOSPHOR_CLEARED
+        if a.spec_state & P.VIEW_SPEC_AUTO and not b.spec_state & P.VIEW_SPEC_AUTO:
+            e |= E.AUTO_ENDED
+        if b.spec_log2n_used < b.spec_log2n:
+            e |= E.FFT_LIMITED
+        if b.phosphor and not b.phosphor_state & P.VIEW_PHOS_DRAWN:
+            e |= E.PHOSPHOR_SUSPENDED
+        return int(e)
 
     def _spectra(self) -> dict[int, tuple[P.SpectrumHeader, np.ndarray]]:
         """The spectra of the latest capture as the view computes them (recomputed on a new capture or setting)."""
         s = self.capture_settings
-        n = self.capture_samples[1]
-        lmax = 10
-        while lmax < 14 and (2 << lmax) <= n:
-            lmax += 1
-        log2n = min(self.spec_log2n, lmax)
+        self._spec_fix_channel()
+        log2n = self._spec_log2n_used()  # 1024 .. 4096 (LOG2N_VIEW_MAX), limited by the record
         key = (self.capture_id, self.capture_settings_seq, self.spec_window, log2n, self.spec_channel)
         if key == self._spec_key:
             return self._spec
@@ -3121,12 +3596,20 @@ class Device:
         r = P.SetTimebaseReq.unpack(req.payload)
         s = self.settings
         if r.mode == 0:
+            if r.value <= P.VIEW_ROLL_TB_MAX and self.view_on:
+                # 1.33 (row 76): roll at that time base, as SET_VIEW ROLL (the spectrum view ends)
+                if self.acq_state in (P.AcqState.ARMED, P.AcqState.TRIGGERED):
+                    raise _DevErr(P.Status.E_STATE, 0, "host capture pending")
+                self._roll_on(r.value)
+                self.tb_reported_divider = None
+                return self._ok(req, self.timebase().pack())
+            if r.value < P.MIN_REMOTE_TIMEPERDIV_INDEX:  # pc_cmds.c h_set_timebase: detail 4 (the index's offset)
+                raise _DevErr(P.Status.E_UNSUPPORTED, P.TIMEBASE_UNSUP_DETAIL,
+                              "viewer-only timebase" if self.view_on else "roll timebase")
             if r.value > 34:
                 raise _DevErr(P.Status.E_BAD_ARG, 4, f"timeperdiv index {r.value} > 34")
-            if r.value < P.MIN_REMOTE_TIMEPERDIV_INDEX:
-                raise _DevErr(P.Status.E_UNSUPPORTED, 1, "roll/long timebases not available remotely")
             sr = P.TIME_PER_DIV_SAMPLE_RATE[r.value]
-            s.divider, s.tpd_index, s.sr_index = P.SAMPLE_RATE_DIVIDERS[sr], r.value, sr
+            s.divider, s.tpd_index, s.sr_index, s.long_mode = P.SAMPLE_RATE_DIVIDERS[sr], r.value, sr, 0
             self.ui_tb = (r.value, sr)
         elif r.mode == 1 and r.value in P.SAMPLE_RATE_DIVIDERS:
             # protocol row 73 (after fw 0.3.3): a divider that is one of the UI's rates becomes the UI's rate and the
@@ -3135,7 +3618,7 @@ class Device:
             cur = self.ui_tb[0]
             tpd = min((i for i in range(P.MIN_REMOTE_TIMEPERDIV_INDEX, 35) if P.TIME_PER_DIV_SAMPLE_RATE[i] == sr),
                       key=lambda i: (abs(i - cur), i))
-            s.divider, s.tpd_index, s.sr_index = r.value, tpd, sr
+            s.divider, s.tpd_index, s.sr_index, s.long_mode = r.value, tpd, sr, 0  # adopted: leaves roll
             self.ui_tb = (tpd, sr)
         elif r.mode == 1:
             s.divider, s.tpd_index, s.sr_index = r.value, 0xFF, 0xFF
@@ -3488,6 +3971,8 @@ class Device:
             return self._err(req, P.Status.E_UNKNOWN_CMD, 0, f"cmd 0x{req.cmd:04X}")
         if self.acq_state in (P.AcqState.ARMED, P.AcqState.TRIGGERED):
             raise _DevErr(P.Status.E_STATE, 0, "host capture pending")
+        if self.settings.long_mode:  # 1.33: roll is reachable from the host (row 76 section 7)
+            raise _DevErr(P.Status.E_STATE, P.AUTOSET_E_ROLL, "roll mode: no AUTO SET")
         if self.display_mode in (P.DisplayMode.SPECTRUM, 2, 3):
             raise _DevErr(P.Status.E_STATE, P.AUTOSET_E_VIEW, "AUTO_SET needs the Scope view")
         s = self.settings
