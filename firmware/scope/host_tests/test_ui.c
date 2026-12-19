@@ -3132,6 +3132,31 @@ static void test_eye_page(void)
     c.mask_margin_pct = 50; ui_eye_guide(UI_EYE_G_MASK, &c, &v, &v2, t); T_STR(t, "Mask 0.25-1.15V");
     c.threshold_mv = -250; ui_eye_guide(UI_EYE_G_TH, &c, &v, &v2, t); T_STR(t, "Th -0.25V");
     c.mask_shape = EYE_MASK_OFF; T_EQ(ui_eye_guide(UI_EYE_G_MASK, &c, &v, &v2, t), 0);
+    {
+      //The right margin's label stack: in screen order, 14 px apart, the mask label under it (or above it at the
+      //bottom); none overlaps another or reaches the SP / UI labels' line
+      static const uint32 lines[5][3] = { { 200, 216, 232 }, { 200, 205, 210 }, { 370, 380, 385 }, { 232, 216, 200 },
+                                          { 50, 52, 54 } };
+      static const uint32 want[5][4] = { { 186, 202, 218, 232 }, { 186, 200, 214, 228 }, { 356, 370, 384, 342 },
+                                         { 218, 202, 186, 232 }, { 52, 66, 80, 94 } };
+      uint32 o[4], a, b;
+      int    n;
+
+      for(n = 0; n < 5; n++)
+      {
+        ui_eye_label_ys(lines[n], 1, 49, 390, o);
+        for(a = 0; a < 4; a++)
+          T_EQ(o[a], want[n][a]);
+        for(a = 0; a < 4; a++)
+          for(b = a + 1; b < 4; b++)
+            T_TRUE((o[a] + UI_EYE_LABEL_H <= o[b]) || (o[b] + UI_EYE_LABEL_H <= o[a]));
+        if(n != 2)
+          T_TRUE(o[3] + UI_EYE_LABEL_H <= 390);
+      }
+      ui_eye_label_ys(lines[0], 0, 49, 390, o); T_EQ(o[3], 0);
+      //Defaults on the screen: the labels fit right of the "1 UI" tick and above the SP / UI labels
+      T_TRUE(ui_text_width(&font_2, "Mask 0.40-1.00V") + 4 < 728 - 552);
+    }
     eye_cfg_defaults(&c, EYE_PROBE_CH2);                   //CANL: dominant is the low side
     ui_eye_guide(UI_EYE_G_DOM, &c, &v, &v2, t);           T_EQ(v, c.band_lo_mv);
     ui_eye_guide(UI_EYE_G_REC, &c, &v, &v2, t);           T_EQ(v, c.band_hi_mv);

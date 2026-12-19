@@ -304,47 +304,26 @@ static void ev_draw_guides(const eye_result *r)
   int32 v, v2;
   int   g;
 
-  uint32 ly[3], i, j;
+  uint32 ly[3], lab[4];
 
   for(g = UI_EYE_G_DOM; g <= UI_EYE_G_REC; g++)
   {
-    uint32 y;
-
     ui_eye_guide(g, &ev.cfg, &v, &v2, t);
-    y = ev_y(v);
+    ly[g] = ev_y(v);
     //all dotted and dim; the threshold a little denser
     display_set_fg_color((g == UI_EYE_G_TH) ? EV_THRESHOLD : EV_GUIDE);
-    display_draw_horz_dots(y, EV_X0, EV_X0 + EV_PW - 1, (g == UI_EYE_G_TH) ? 2 : 4);
-    ly[g] = (y > EV_Y0 + 14) ? y - 14 : y + 2;
+    display_draw_horz_dots(ly[g], EV_X0, EV_X0 + EV_PW - 1, (g == UI_EYE_G_TH) ? 2 : 4);
   }
 
-  //Labels closer than a text line (levels under about 140 mV apart) are pushed down, in screen order
-  for(i = 0, j = 0; i < 3; i++)
-  {
-    uint32 k = 3, n, y;
-
-    for(n = 0; n < 3; n++)
-      if((ly[n] != 0xFFFFFFFF) && ((k == 3) || (ly[n] < ly[k])))
-        k = n;
-    y = (i && (ly[k] < j + 14)) ? j + 14 : ly[k];
-    j = y;
-    ui_eye_guide((int)k, &ev.cfg, &v, &v2, t);
-    ev_text(EV_X0 + EV_PW - 4 - ui_text_width(&font_2, t), y, EV_GUIDE_TEXT, t);
-    ly[k] = 0xFFFFFFFF;
-  }
-
-  if(ui_eye_guide(UI_EYE_G_MASK, &ev.cfg, &v, &v2, t))
-  {
-    int32_t xq[6], yq[6];
-
-    //Right of the outline's right vertex, at the mask's top
-    if(eye_mask_outline(&ev, xq, yq))
+  //Right margin, right-aligned: the levels, then the mask's extent (it sat right of the outline and met the next
+  //bit's crossing there); the margin is the middle of the following bit, clear of the traces
+  ui_eye_label_ys(ly, ui_eye_guide(UI_EYE_G_MASK, &ev.cfg, &v, &v2, t), EV_Y0, UI_EYE_NUMBERS_Y - 22, lab);
+  for(g = UI_EYE_G_DOM; g <= UI_EYE_G_MASK; g++)
+    if((g < UI_EYE_G_MASK) || lab[3])
     {
-      int32 x = ev_clip(EV_X0 + ((xq[(ev.cfg.mask_shape == EYE_MASK_HEX) ? 3 : 1] * 2) >> 4) + 4, EV_X0, EV_X0 + EV_PW - 120);
-
-      ev_text((uint32)x, ev_y(v2), EV_GUIDE_TEXT, t);
+      ui_eye_guide(g, &ev.cfg, &v, &v2, t);
+      ev_text(EV_X0 + EV_PW - 4 - ui_text_width(&font_2, t), lab[g], EV_GUIDE_TEXT, t);
     }
-  }
 
   {
     uint32 mt = 0, mb = 0, x, yb = UI_EYE_NUMBERS_Y - 6;

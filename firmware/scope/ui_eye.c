@@ -591,3 +591,31 @@ int ui_eye_guide(int which, const eye_cfg *c, int32 *v, int32 *v2, char *buf)
       return 0;
   }
 }
+
+void ui_eye_label_ys(const uint32 line_y[3], int mask, uint32 y_top, uint32 y_bot, uint32 out[4])
+{
+  uint32 ly[3], i, n, first = 0, last = 0;
+  int    done[3] = { 0, 0, 0 };
+
+  for(i = 0; i < 3; i++)
+    ly[i] = (line_y[i] > y_top + UI_EYE_LABEL_H) ? line_y[i] - UI_EYE_LABEL_H : line_y[i] + 2;
+
+  for(i = 0; i < 3; i++)
+  {
+    int k = -1;
+
+    for(n = 0; n < 3; n++)
+      if(!done[n] && ((k < 0) || (ly[n] < ly[k])))
+        k = (int)n;
+    out[k] = (i && (ly[k] < last + UI_EYE_LABEL_H)) ? last + UI_EYE_LABEL_H : ly[k];
+    if(!i)
+      first = out[k];
+    last = out[k];
+    done[k] = 1;
+  }
+
+  out[3] = 0;
+  if(mask)
+    out[3] = ((last + 2 * UI_EYE_LABEL_H <= y_bot) || (first < y_top + UI_EYE_LABEL_H)) ? last + UI_EYE_LABEL_H
+                                                                                        : first - UI_EYE_LABEL_H;
+}

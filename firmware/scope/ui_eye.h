@@ -156,4 +156,10 @@ uint32 ui_eye_ctrl_key(const eye_cfg *c);
 #define UI_EYE_GUIDES         5
 int ui_eye_guide(int which, const eye_cfg *c, int32 *v, int32 *v2, char *buf);
 
+//The right margin's label stack (text tops, 14 px lines): Dom / Th / Rec each just above its line (below it at the
+//top), closer ones pushed down in screen order; the mask label (mask on) one line under the lowest, or one line
+//above the highest when that would reach y_bot (the SP / UI labels' top). Inputs the lines' y; out[3] the mask's.
+#define UI_EYE_LABEL_H        14
+void ui_eye_label_ys(const uint32 line_y[3], int mask, uint32 y_top, uint32 y_bot, uint32 out[4]);
+
 #endif
