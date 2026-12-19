@@ -135,11 +135,15 @@ STATES: list[State] = [
           "CH1; close the fold-out", None),
     State("phosphor-xy", "manual: Scope, CTRL > Display > X-Y and Phosphor on (Mono), a two-stage RC ladder on the post "
           "(CH1 first node, CH2 second), the generator swept 1..15 kHz from the host while the picture is taken", None),
+    State("canfd-eye", "manual: Scope, CTRL > Display > CAN FD eye with a CAN bus on CH1 / CH2 (CANH / CANL), RUN for a "
+          "few seconds; close the fold-out (the eye screen with its button row)", None),
     State("diagnostics", "manual: Menu > Diagnostics, Status page", None),
     State("diagnostics-calibration", "manual: Menu > Diagnostics, Calibration tab", None),
     # menus: captured as they are since fw 0.2.94 (READ_SCREEN is served inside the modal loops)
     State("settings", "manual: Menu > Settings > Other settings", None),
     State("generator", "manual: the generator menu open (top bar generator button)", None),
+    State("canfd-eye-display", "manual: Scope, CTRL > Display fold-out open (Normal, X-Y, CAN FD eye)", None),
+    State("canfd-eye-setup", "manual: the CAN FD eye's Setup button (the setup page)", None),
     State("calibration-zero", "manual: Diagnostics > Calibrate, screen 1 (Zero level)", None),
 ]
 BY_NAME = {s.name: s for s in STATES}
