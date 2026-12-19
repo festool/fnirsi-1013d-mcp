@@ -41,8 +41,9 @@ share one version from the first tag on. A release tag `vX.Y.Z` requires both to
   the host would refuse is refused on the screen too. Host tests only; touch coordinates, fonts and readability not
   benched.
 - CAN FD eye colour-graded view (branch canfd-render, no protocol minor: CFG byte 62, was reserved): the new default
-  "Graded" view shows the measured samples only (the same map as Classic; joining them with drawn lines and a
-  half-row vertical spread are options, off by default: setup row Trace, CFG 62 bits 6 and 3), maps hit counts on a log
+  "Graded" view shows the measured samples only (the same map as Classic), each painted with a soft 3 x 3 glow
+  (display only, nothing between samples; setup row Trace: Glow, Dots without glow, or Lines drawn between samples;
+  CFG 62 bits 3 and 6), maps hit counts on a log
   scale normalised to the 99.5th percentile through a 32-step palette (heat, green or teal), draws the grid and dotted decision guides (Dom / Th / Rec levels and
   the mask's extent from the configured values, the sample point and its usable window) under the traffic, a density
   legend (level and mask labels stacked in the right margin, clear of the traces), the mask in amber with a dim fill and hits in magenta (guides on / off: setup row Guides, CFG 62 bit 5). "Classic" (the old picture, pixel for pixel) stays a
@@ -67,7 +68,7 @@ share one version from the first tag on. A release tag `vX.Y.Z` requires both to
   sample-point marks). `canfd_eye.py` is a bit-exact Python mirror of the firmware engine; the simulator folds
   synthetic CAN FD traffic through it.
 - CAN FD eye render modes (branch canfd-render): `scope_canfd_eye_config` `render` (graded / classic), `palette` (heat /
-  green / teal), `intensity` (log / linear), `interp` (dots / lines), `spread`, `guides` (on / off); `scope_canfd_eye_image` paints in the configured mode, pixel for pixel as
+  green / teal), `intensity` (log / linear), `interp` (glow / dots / lines), `guides` (on / off); `scope_canfd_eye_image` paints in the configured mode, pixel for pixel as
   the scope's `eye_render` (C = Python test); the usable sample-point window is a thin bracket instead of a thick green
   bar on the threshold. `canfd_eye.panel_rgb` / `render_panel_png` draw the scope's trace area for comparisons.
   Simulator: `CanFdSignal.ack_delay_ns` (the ACK edge off the data-phase grid behind the loop delay).

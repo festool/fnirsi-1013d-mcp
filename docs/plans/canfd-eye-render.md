@@ -15,9 +15,23 @@ carries the display style, so firmware from before this branch ignores it and an
 
 ## 2. Graded (new default)
 
-- **Measured samples only by default** (owner decision): Graded folds one map cell per sample, the same map as
-  Classic, cell for cell (tested); what changes is the painting (tone, palette, guides). Nothing drawn between
-  samples, no vertical spread.
+- **Measured samples only** (owner decision): Graded folds one map cell per sample, the same map as Classic, cell for
+  cell (tested); what changes is the painting (tone, palette, glow, guides). Nothing is drawn between samples unless
+  Lines is chosen.
+- **Trace** (setup row Trace, MCP `interp`): **Glow** (default), **Dots**, **Lines**.
+  - Glow (display only): each cell is painted with the 3 x 3 kernel [1 2 1] x [1 2 1] / 16 of the map, rounded up.
+    Exactly the cells within one cell of a measured cell are lit (tested in C and Python: lit set = 3 x 3 dilation of
+    the measured cells, no other cell), a single hit is a faint 3 x 3 spot at step 1, overlaps grade up on the log
+    scale. It fills the 20 mV rows the 40 mV codes skip and the 1-4 columns between samples at 40 samples per UI. The
+    mask hit colour stays on measured cells (a sample's glow inside the mask keeps its palette colour). It replaces the
+    vertical [1 2 1] / 4 spread of the previous step (bit 3 now means "no glow").
+  - Dots: each measured cell alone (striped rails at 1 V/div: the 40 mV code step).
+  - Lines: see below; drawn, not measured.
+  - Why Glow as default: `classic_dots_glow_lines.png` (2 / 5 / 8 Mb/s and the late-ACK case, same seeded captures,
+    one fixed top) and `glow_vs_dots_zoom.png`: Glow gives continuous rails and edges without a cell between samples;
+    the late-ACK stubs stay faint isolated spots (Lines turned them into strokes). Muse's 2 x 2 bilinear / 3 x 3
+    Gaussian and 0.7-1 cell vertical sigma: the binomial 3 x 3 has sigma 0.71 cell each way; a sub-cell bilinear
+    splat would need the sample's fractional position, which the u16 map does not keep. Log tone mapping kept.
 - **Lines** (optional, Trace row / `interp="lines"`, bit 6): consecutive samples of a run are joined with an integer
   DDA line (minor-axis cell q_k = floor((2ka + n) / (2n))); every crossed cell gets +1, the start cell excluded so a
   sample is counted once; the first sample of a run is a dot; rows beyond the map clamp to just outside it (the
@@ -30,11 +44,8 @@ carries the display style, so firmware from before this branch ignores it and an
 - **Palette**: 32 steps from a 256-entry RGB565 table; heat (Keysight-like: dark blue, cyan, green, yellow, red, white
   core), green phosphor, teal (black, teal, cyan, green, lime, white top). Luma and value are monotonic (tested). Red
   shades are not used for anything but the heat core; mask hits are magenta `0xF81F`.
-- **Vertical spread** (optional, bit 3, off by default; render only): [1 2 1] / 4 over rows. At 1 V/div with a 10x
-  probe the ADC code is about 40 mV, so CH1 - CH2 lands on every other 20 mV row and each rail shows as two thin lines;
-  the spread paints the empty neighbours. `spread_on_off.png` (2 / 5 / 8 Mb/s, one fixed top): off shows the
-  measured cells (the stripes are the 40 mV code step, real information); on makes the rails three rows thick and at
-  8 Mb/s turns the dot columns into blocks without making the edges more readable. Default off, kept as a choice.
+- **Vertical spread**: replaced by Glow (the vertical-only spread left the column gaps and made the rails three rows
+  thick; compared in the previous step; now superseded by `classic_dots_glow_lines.png`).
 - **Order**: dim grid, dotted guides, traces (empty cells left untouched, so the guides stay visible under the
   traffic), mask outline, legend, numbers.
 - **Guides** (labels on the right edge, all from the configured values): `Dom` (band hi; CH2 low side), `Th`
@@ -51,17 +62,17 @@ carries the display style, so firmware from before this branch ignores it and an
 |---|---|
 | 0-1 | palette 0 heat, 1 green, 2 teal (3 rejected, E_BAD_ARG detail 62) |
 | 2 | linear intensity |
-| 3 | vertical spread (Graded; off by default) |
+| 3 | no glow (Graded: Dots; Lines sets it too) |
 | 4 | Classic render |
 | 5 | no decision guides (Graded) |
 | 6 | lines between samples (Graded; off by default = dots). The map is cleared (effect MAP_CLEARED, counters kept) only when the fold changes: Graded lines on / off, or Classic with bit 6 set; Classic <-> Graded dots keep the map |
 | 7 | reserved 0 (E_BAD_ARG detail 62) |
 
-0 = Graded heat, log, dots, no spread, guides on; RAM only, so every boot starts there. Render, palette, intensity,
-trace, spread and guides are separate bits. Touch: setup rows "Display" (Graded heat / green / teal, Classic),
-"Guides" (On / Off) and "Trace" (Dots (measured) / Lines (drawn)), all through `pc_eye_cfg_apply`; the info under the
-right column is one line now to make room. The spread has no row (no free slot): MCP only. MCP:
-`scope_canfd_eye_config(render, palette, intensity, interp, spread, guides)`, echoed in the config;
+0 = Graded heat, log, Glow, guides on; RAM only, so every boot starts there. Trace is three values in two bits: Glow
+0, Dots bit 3, Lines bits 6 + 3 (bit 6 alone, lines with glow, is accepted and described as lines). Touch: setup rows
+"Display" (Graded heat / green / teal, Classic), "Guides" (On / Off) and "Trace" (Dots -> Glow -> Lines), all through
+`pc_eye_cfg_apply`; the info under the right column is one line now to make room. MCP:
+`scope_canfd_eye_config(render, palette, intensity, interp=glow|dots|lines, guides)`, echoed in the config;
 `scope_canfd_eye_image` paints in the configured mode, pixel for pixel as the C renderer (test).
 
 ## 4. Persistence
@@ -74,11 +85,11 @@ with a percentile top keeps a decaying map's contrast stable. Lines put more cou
 
 | | Classic | Graded |
 |---|---|---|
-| fold per capture, 2M / 5M | 80 / 104 us | 153 / 190 us |
-| render per frame | 46-48 us | 118 us + 33 us percentile |
+| fold per capture, 2M / 5M | 80 / 104 us | dots / glow as Classic; lines 153 / 190 us |
+| render per frame | 43 us | dots 83 us, glow 136 us, + 31 us percentile |
 
-Estimate on the F1C100s: Classic 2-3 ms, Graded 6-8 ms per frame; fold about 1 -> 3 ms per capture, against a UI pass
-of 30-60 ms. `eye_core.o` text 19,696 B (GCC10 -O3).
+Estimate on the F1C100s (about 50-70x the host): Classic 2-3 ms, Graded Glow about 7-10 ms per frame plus 1.5-2 ms
+for the percentile; fold as Classic (lines about 3 ms per capture), against a UI pass of 30-60 ms. `eye_core.o` text 19,696 B (GCC10 -O3).
 
 ## 6. Real-device observations explained
 
@@ -160,7 +171,7 @@ the Display row, the CTRL label following a host rate change, "Accumulating..." 
 
 Tests: `host_tests/test_eye.c` (Classic golden hash = old code, step / log / saturation / line cells, results
 identical in both modes), `host_tests/test_ui.c`, `mcp/tests/test_canfd_eye.py` (C = Python pixels). Comparison PNGs:
-`work/p4_eye_png_new/` (per scenario `*_compare.png`: Classic, Graded dots, dots + spread, lines, lines + spread, teal,
-128 steps, linear; `spread_on_off.png`; `hatch_ack_repro.png`; `ab_classic_graded_2M_5M_8M.png` the same seeded captures
+`work/p4_eye_png_new/` (per scenario `*_compare.png`: Classic, Graded Dots, Glow, Lines, Glow teal, Glow green,
+128 steps, linear (Dots / Glow / Lines in this order); `classic_dots_glow_lines.png`; `glow_vs_dots_zoom.png`; `hatch_ack_repro.png`; `ab_classic_graded_2M_5M_8M.png` the same seeded captures
 folded as Classic, Graded dots and Graded lines with waveforms, captures, p99.5 top and map max in the captions; `lut_32_64_128.png` the same map
 and top at 32 / 64 / 128 steps; `gamma_0.6_1.0_1.3.png`).
