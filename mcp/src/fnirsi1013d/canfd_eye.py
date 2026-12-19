@@ -1356,6 +1356,26 @@ def guide_labels(cfg: EyeConfig) -> list[tuple[str, int, str]]:
     return out
 
 
+LABEL_H = 14
+
+
+def label_ys(line_y: list[int], mask: bool, y_top: int, y_bot: int) -> list[int]:
+    """ui_eye_label_ys: the right margin's label tops for Dom / Th / Rec (just above each line, below it at the top,
+    closer ones pushed down in screen order) and, with the mask on, the mask label one line under the lowest (one
+    line above the highest when that would reach y_bot)."""
+    ly = [y - LABEL_H if y > y_top + LABEL_H else y + 2 for y in line_y]
+    out = [0] * 3
+    first = last = 0
+    for i, k in enumerate(sorted(range(3), key=lambda n: (ly[n], n))):
+        out[k] = last + LABEL_H if i and ly[k] < last + LABEL_H else ly[k]
+        if not i:
+            first = out[k]
+        last = out[k]
+    if mask:
+        out.append(last + LABEL_H if last + 2 * LABEL_H <= y_bot or first < y_top + LABEL_H else first - LABEL_H)
+    return out
+
+
 def panel_rgb(m: np.ndarray, cfg: EyeConfig, res: EyeResult | None = None,
               levels: int = LEVELS) -> tuple[np.ndarray, list[tuple[int, int, str, str]]]:
     """The scope's trace area (728 x 400) as eye_view.c paints it in the cfg's render mode, and the texts it would
@@ -1389,13 +1409,14 @@ def panel_rgb(m: np.ndarray, cfg: EyeConfig, res: EyeResult | None = None,
         grid(0x484848, 0x282828)
         guides = [] if cfg.display & DISP_NOGUIDES else guide_labels(cfg)
         level_labels = []
+        mask_label = None
         mask_span = next(((_px_y(cfg, v2), _px_y(cfg, v)) for kind, v, _ in guides if kind == "mask"
                           for v2 in [v + 2 * ((cfg.mask_hh_mv * (100 + cfg.mask_margin_pct) + 50) // 100)]), None)
         for kind, v, lab in guides:
             if kind in ("dom", "th", "rec"):
                 y = _px_y(cfg, v)
                 hdots(y, 0x505050 if kind == "th" else 0x285A5A, 2 if kind == "th" else 4)
-                level_labels.append((y - 14 if y > 14 else y + 2, lab))
+                level_labels.append((y, lab))
             elif kind == "sp":
                 # full height, dotted, broken at the mask so its hits stay readable
                 x = _px_x(v)
@@ -1406,16 +1427,11 @@ def panel_rgb(m: np.ndarray, cfg: EyeConfig, res: EyeResult | None = None,
                 img[col, x] = _c24(0x285A5A)
                 texts.append((x + 4, numbers_y - 22, "#609c9c", lab))
             elif kind == "mask":
-                # right of the outline's right vertex, at the mask's top (eye_view.c ev_draw_guides)
-                poly = mask_polygon(cfg)
-                xr = int(max(ph for ph, _ in poly) * PANEL_W / 2 + PANEL_W / 4) + 4
-                h = (cfg.mask_hh_mv * (100 + cfg.mask_margin_pct) + 50) // 100
-                texts.append((min(xr, PANEL_W - 120), _px_y(cfg, cfg.mask_vc_mv + h), "#609c9c", lab))
-        last = None
-        for ly, lab in sorted(level_labels, key=lambda e: e[0]):   # labels closer than a text line pushed down
-            ly = ly if last is None or ly >= last + 14 else last + 14
-            last = ly
-            texts.append((PANEL_W - 4, ly, "#609c9c", lab + "|r"))
+                mask_label = lab
+        if level_labels:
+            ys = label_ys([y for y, _ in level_labels], mask_label is not None, 0, numbers_y - 22)
+            for y, (_, lab) in zip(ys, level_labels + ([(0, mask_label)] if mask_label else [])):
+                texts.append((PANEL_W - 4, y, "#609c9c", lab + "|r"))
         if guides and res is not None and res.sp_lo_pm != PM_NONE:
             x0, x1, yb = _px_x(res.sp_lo_pm), _px_x(res.sp_hi_pm), numbers_y - 6
             img[yb, x0:x1 + 1] = _c24(0x609C9C)

@@ -389,3 +389,45 @@ def test_guide_labels_pushed_apart_and_sp_broken_at_mask():
     sp = E._c24(0x285A5A)
     assert not (img[ymid - 3:ymid + 3, x] == sp).all(-1).any()   # no SP dots inside the mask
     assert (img[2:10, x] == sp).all(-1).any()
+
+
+def test_label_stack_as_ui_eye_label_ys():
+    # the same cases as host_tests/test_ui.c (screen y, top 49, bottom 390)
+    cases = [((200, 216, 232), (186, 202, 218, 232)), ((200, 205, 210), (186, 200, 214, 228)),
+             ((370, 380, 385), (356, 370, 384, 342)), ((232, 216, 200), (218, 202, 186, 232)),
+             ((50, 52, 54), (52, 66, 80, 94))]
+    for lines, want in cases:
+        assert tuple(E.label_ys(list(lines), True, 49, 390)) == want
+    assert len(E.label_ys([200, 216, 232], False, 49, 390)) == 3
+
+
+@pytest.mark.parametrize("bps", [2_000_000, 5_000_000, 8_000_000])
+def test_right_margin_labels_clear_of_traces(bps):
+    """The level and mask labels sit in the right margin (the next bit's middle): no lit cell under them, no overlap
+    with each other or the SP / UI labels (7 px per character: font_2 measures "Mask 0.40-1.00V" 93 px, "Dom 0.90V" 60)."""
+    sig = E.CanFdSignal.from_dict({"data_bps": bps, "noise_mv": 10, "jitter_ns": 1})
+    cfg = E.EyeConfig.defaults()
+    cfg.phase, cfg.data_bps = E.PHASE_DATA, bps
+    ps = E.suggest_sample_ps(cfg)
+    rng = np.random.default_rng(1)
+    eng = E.EyeEngine(cfg)
+    eng.state = E.ST_RUNNING
+    for _ in range(20):
+        a, b, l1, l2 = E.synth_capture(sig, rng, sample_ps=ps)
+        eng.add_capture(a, b, ps, l1, l2)
+    _, texts = E.panel_rgb(eng.map, cfg, eng.result())
+    lit = np.repeat(np.repeat(E.spread(eng.map) > 0, 2, 0), 2, 1)
+    boxes = []
+    for x, y, _, t in texts:
+        if t == "1" or t.endswith(" hits"):
+            continue
+        w = 7 * len(t.removesuffix("|r"))
+        x0 = x - w if t.endswith("|r") else x
+        boxes.append((x0, y, x0 + w, y + 14, t))
+    right = [b for b in boxes if b[4].endswith("|r")]
+    assert any(b[4].startswith("Mask ") for b in right)
+    for x0, y0, x1, y1, t in right:
+        assert not lit[y0:y1, x0:x1].any(), t
+    for i, a in enumerate(boxes):
+        for b in boxes[i + 1:]:
+            assert a[2] <= b[0] or b[2] <= a[0] or a[3] <= b[1] or b[3] <= a[1], (a[4], b[4])
