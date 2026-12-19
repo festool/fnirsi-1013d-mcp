@@ -60,7 +60,15 @@ CRIT_HITS, CRIT_WAVEFORMS = 0, 1
 FLAG_STOP_ON_FAIL = 0x01
 LIMIT_HI_OFF, LIMIT_LO_OFF = 32767, -32768
 #: canfd-render: CFG byte 62, the display style (drawing only; under M_PERSIST). Palette in bits 0-1.
-DISP_PAL, DISP_LINEAR, DISP_SHARP, DISP_CLASSIC, DISP_NOGUIDES, DISP_ALL = 0x03, 0x04, 0x08, 0x10, 0x20, 0x3F
+#: 0 = Graded heat, log, measured samples only (dots, no spread), guides on.
+DISP_PAL, DISP_LINEAR, DISP_SPREAD, DISP_CLASSIC, DISP_NOGUIDES, DISP_LINES = 0x03, 0x04, 0x08, 0x10, 0x20, 0x40
+DISP_ALL = 0x7F
+INTERP_NAMES = ("dots", "lines")
+
+
+def fold_lines(d: int) -> bool:
+    """EYE_FOLD_LINES: Graded with lines (the only display setting the map depends on)."""
+    return (d & (DISP_LINES | DISP_CLASSIC)) == DISP_LINES
 PAL_HEAT, PAL_GREEN, PAL_TEAL = 0, 1, 2
 PALETTE_NAMES = ("heat", "green", "teal")
 RENDER_NAMES = ("graded", "classic")
@@ -314,12 +322,12 @@ CFG_ERRORS: dict[int, str] = {
 
 
 def display_describe(d: int) -> dict[str, Any]:
-    """The display byte (CFG 62) for people: render mode, palette, intensity scale, vertical spread."""
+    """The display byte (CFG 62) for people: render mode, palette, intensity scale, dots / lines, spread, guides."""
     p = d & DISP_PAL
     return {"render": "classic" if d & DISP_CLASSIC else "graded",
             "palette": PALETTE_NAMES[p] if p < len(PALETTE_NAMES) else p,
-            "intensity": "linear" if d & DISP_LINEAR else "log", "vertical_spread": not d & DISP_SHARP,
-            "guides": not d & DISP_NOGUIDES}
+            "intensity": "linear" if d & DISP_LINEAR else "log", "interp": "lines" if d & DISP_LINES else "dots",
+            "vertical_spread": bool(d & DISP_SPREAD), "guides": not d & DISP_NOGUIDES}
 
 
 def cfg_error_text(detail: int) -> str:
@@ -345,7 +353,7 @@ def merge_cfg(cur: EyeConfig, req: EyeConfig) -> tuple[EyeConfig | None, int, in
     if bad is not None:
         return None, 0, bad
     eff = (E_MAP_CLEARED if mask & M_CLEARS_MAP else 0) | (E_COUNTS_CLEARED if mask & M_CLEARS_COUNTS else 0)
-    if (n.display ^ cur.display) & DISP_CLASSIC:
+    if fold_lines(n.display) != fold_lines(cur.display):
         eff |= E_MAP_CLEARED   # canfd-render: dots and lines do not mix in one map
     return n, eff, None
 
@@ -780,7 +788,7 @@ class EyeEngine:
         inr = (v <= vmax) & (v >= vmin)
         if not np.all(inr):
             self._warn |= W_CLIPPED
-        if c.display & DISP_CLASSIC:
+        if not fold_lines(c.display):
             row = np.minimum(((vmax - v[inr]) * MAP_H) // span, MAP_H - 1)
             self._dots(row, col[inr])
         else:
@@ -991,6 +999,9 @@ class CanFdSignal:
     glitch_prob: float = 0.0           #: per frame: a short pulse in the data phase
     glitch_mv: float = 900.0
     glitch_ns: float = 25.0
+    #: extra delay of the ACK edge after the CRC delimiter, uniform in this range: the ACK is driven by the receivers
+    #: on their own nominal bit timing behind the loop delay, so it is off the data-phase grid by a random fraction
+    ack_delay_ns: tuple[float, float] = (0.0, 0.0)
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> CanFdSignal:
@@ -1032,13 +1043,14 @@ def canfd_frame(rng: np.random.Generator, sig: CanFdSignal) -> tuple[list[tuple[
     d0 = len(out)
     out += [(b, td) for b in d_bits]
     span = (d0, len(out))
+    ack = float(rng.uniform(*sig.ack_delay_ns)) if sig.ack_delay_ns[1] > 0 else 0.0
     if fd:
-        out.append((0, td * sig.sp_data + tn * (1 - sig.sp_nominal)))   # CRC delimiter
+        out.append((0, td * sig.sp_data + tn * (1 - sig.sp_nominal) + ack))   # CRC delimiter
     else:
-        out.append((0, tn))
+        out.append((0, tn + ack))
     out.append((1, tn))                                                # ACK slot (another node drives dominant)
     idle = int(rng.integers(sig.idle_bits[0], sig.idle_bits[1] + 1))
-    out.append((0, tn * (1 + 7 + 3 + idle)))                          # ACK delimiter, EOF, IFS, idle
+    out.append((0, tn * (1 + 7 + 3 + idle) - ack))                    # ACK delimiter, EOF, IFS, idle
     return out, span
 
 
@@ -1263,7 +1275,7 @@ def graded_565(m: np.ndarray, cfg: EyeConfig, mask_hits: int, map_max: int | Non
     m = np.asarray(m, np.int64)
     mx = int(m.max()) if map_max is None else int(map_max)
     d = cfg.display
-    cnt = m if d & DISP_SHARP else spread(m)
+    cnt = spread(m) if d & DISP_SPREAD else m
     pal = palette565(d, levels)
     out = pal[level(cnt, norm_top(m, mx, d), d, levels)]
     inside = mask_cells(cfg)

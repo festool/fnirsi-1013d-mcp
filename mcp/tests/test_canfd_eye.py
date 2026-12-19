@@ -237,7 +237,8 @@ def _case(name: str, display: int):
     return cfg, caps, ps, l1, l2
 
 
-@pytest.mark.parametrize("display", [0, E.DISP_CLASSIC, E.PAL_TEAL | E.DISP_LINEAR, E.PAL_GREEN | E.DISP_SHARP])
+@pytest.mark.parametrize("display", [0, E.DISP_CLASSIC, E.DISP_LINES | E.DISP_SPREAD, E.PAL_TEAL | E.DISP_LINEAR,
+                                     E.PAL_GREEN | E.DISP_LINES])
 @pytest.mark.parametrize("name", RENDER_CASES)
 def test_render_modes_match_c(eye_cli, name, display):
     """Map (lines or dots), counters and, for Graded, every pixel eye_render paints: Python = C."""
@@ -256,11 +257,16 @@ def test_render_modes_match_c(eye_cli, name, display):
 
 @pytest.mark.parametrize("name", list(CASES))
 def test_results_identical_graded_classic(name):
-    """The render mode changes the map only: every result field but map_max, the column statistics and the counters
-    are the same with lines (Graded) and dots (Classic); every dot cell is lit by the lines too."""
+    """The render mode and the trace style change the map only: every result field but map_max, the column statistics
+    and the counters are the same with Classic, Graded dots and Graded lines; Graded dots light exactly the cells of
+    measured samples (the Classic map, no drawn cell); every dot cell is lit by the lines too."""
     cfg, caps, ps, l1, l2 = _case(name, 0)
-    g = run_py(cfg, caps, ps, l1, l2)
+    d = run_py(cfg, caps, ps, l1, l2)
+    g = run_py(dataclasses.replace(cfg, display=E.DISP_LINES), caps, ps, l1, l2)
     c = run_py(dataclasses.replace(cfg, display=E.DISP_CLASSIC), caps, ps, l1, l2)
+    cl = run_py(dataclasses.replace(cfg, display=E.DISP_CLASSIC | E.DISP_LINES), caps, ps, l1, l2)
+    assert np.array_equal(d.map, c.map) and np.array_equal(cl.map, c.map)
+    assert d.result() == c.result()
     rg, rc = g.result(), c.result()
     assert dataclasses.replace(rg, map_max=0) == dataclasses.replace(rc, map_max=0)
     for f in ("min_hi", "max_lo", "band", "total"):
@@ -310,12 +316,15 @@ def test_display_cfg_wire_and_merge():
     assert b[62] == 0x12 and b[63] == 0 and E.EyeConfig.unpack(b).display == 0x12
     assert dataclasses.replace(c, display=3).check() == 62
     assert dataclasses.replace(c, display=E.DISP_NOGUIDES).check() is None
-    assert dataclasses.replace(c, display=0x40).check() == 62
+    assert dataclasses.replace(c, display=E.DISP_LINES).check() is None
+    assert dataclasses.replace(c, display=0x80).check() == 62
     cur = E.EyeConfig.defaults()
     req = dataclasses.replace(cur, display=E.PAL_GREEN, mask=E.M_PERSIST)
     n, eff, bad = E.merge_cfg(cur, req)
     assert bad is None and n.display == E.PAL_GREEN and eff == 0
     n, eff, bad = E.merge_cfg(cur, dataclasses.replace(req, display=E.DISP_CLASSIC))
+    assert eff == 0                       # Classic and Graded dots fold the same map
+    _, eff, _ = E.merge_cfg(cur, dataclasses.replace(req, display=E.DISP_LINES))
     assert eff == E.E_MAP_CLEARED
     # an old host (no byte 62) reads the default
     assert E.EyeConfig.unpack(E.EyeConfig.defaults().pack()[:62]).display == 0
@@ -371,7 +380,7 @@ def test_guides_toggle_and_follow_settings():
     y1 = next(y for _, y, _, t in t_mv if t.startswith("Th "))
     assert y1 < y0
     assert E.display_describe(E.DISP_NOGUIDES | E.PAL_TEAL) == {"render": "graded", "palette": "teal",
-                                                                "intensity": "log", "vertical_spread": True,
+                                                                "intensity": "log", "interp": "dots", "vertical_spread": False,
                                                                 "guides": False}
 
 
