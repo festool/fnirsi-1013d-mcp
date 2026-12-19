@@ -33,6 +33,7 @@
 #define EYE_FIT_LIM_DIV    64         //recovered T within T / 64 of the configured one, else the fixed T
 #define EYE_MIN_T_SAMPLES  4          //runs with fewer samples per UI are not folded
 #define EYE_FEW_SPU        10         //warn below 10 samples per UI
+#define EYE_NOEDGE_CAPS    32         //canfd-render: once a waveform was tested, NO_EDGES needs 32 captures in a row without edges
 
 //Memory the caller provides (bytes)
 #define EYE_MEM_MAP        (EYE_W * EYE_H * 2)
@@ -58,6 +59,17 @@
 #define EYE_CRIT_HITS      0
 #define EYE_CRIT_WAVEFORMS 1
 #define EYE_FLAG_STOP_ON_FAIL 0x01
+//canfd-render: display style (CFG byte 62, set under EYE_M_PERSIST; 0 = the default: heat ramp, log intensity, vertical
+//spread on). Drawing only: the map, counters and results do not depend on it.
+#define EYE_DISP_PAL       0x03       //palette: 0 heat (Keysight-like hues), 1 phosphor green, 2 teal (single family, luminance rising)
+#define EYE_PAL_HEAT       0
+#define EYE_PAL_MONO       1
+#define EYE_PAL_LUMA       2
+#define EYE_PAL_COUNT      3
+#define EYE_DISP_LINEAR    0x04       //intensity linear in the count up to map_max instead of logarithmic
+#define EYE_DISP_SHARP     0x08       //no vertical [1 2 1] / 4 spread of the counts when painting
+#define EYE_DISP_CLASSIC   0x10       //the renderer before canfd-render: one map cell per sample, eye_render_classic
+#define EYE_DISP_ALL       0x1F       //(switching CLASSIC clears the map, not the counters: the map's meaning changes)
 #define EYE_LIMIT_HI_OFF   32767
 #define EYE_LIMIT_LO_OFF   (-32768)
 
@@ -112,6 +124,7 @@ typedef struct
   uint16_t fail_limit;
   uint32_t test_waveforms;
   uint16_t sp_tol_ppm;
+  uint8_t  display;                 //canfd-render: CFG byte 62 (was reserved 0), EYE_DISP_*; drawing only
 } eye_cfg;
 
 typedef struct
@@ -156,6 +169,9 @@ typedef struct
 
   //Per capture
   uint32_t cap_uis, cap_hits;
+
+  //canfd-render: captures in a row with fewer than 2 edges (the NO_EDGES warning)
+  uint32_t noedge_run;
 } eye_state;
 
 typedef struct
@@ -258,9 +274,34 @@ uint32_t eye_mask_outline(const eye_state *s, int32_t *x_q4, int32_t *y_q4);
 //Row of a voltage (Q4, may lie outside the map)
 int32_t  eye_row_q4(const eye_state *s, int32_t mv);
 
-//Display: decay every cell by k16 (65536 = none) with a dither seed; paint 2 x 2 pixel blocks through a 256-entry
-//palette (entry 0 = empty cell) with square-root brightness of count / map_max
+//Display: decay every cell by k16 (65536 = none) with a dither seed
 void     eye_decay(eye_state *s, uint32_t k16, uint32_t seed);
+
+//canfd-render (docs/plans/canfd-eye-render.md): colour-graded persistence.
+//eye_palette: EYE_LEVELS steps (pal[1] .. pal[EYE_LEVELS], pal[0] unused, pal holds 256) of the palette chosen by
+//display; step 1 is barely above the black background, brightness rises with the step.
+//eye_norm: the top of the scale for a frame. Log: log2(1 + count) x 256 above one hit (Q8) at the 99.5th percentile of
+//the lit cells (a 128-bin histogram of that value, no sort; capped at map_max), so a few very dense cells do not push
+//everything else down; linear: map_max - 1. 0: every lit cell is step 1.
+//eye_level: the step of a count, 1 hit = step 1, at or above the top = EYE_LEVELS.
+//eye_render paints every lit cell as a 2 x 2 pixel block and leaves empty cells alone (draw the grid first: it stays
+//under the traffic). Unless EYE_DISP_SHARP, the count painted is (up + 2 x cell + down + 2) / 4 (a vertical spread of
+//half a row each way: the 8-bit codes of CH1 - CH2 land on every other row at 1 V/div, which striped the rails).
+//Inside the drawn mask outline: empty cells EYE_FILL_565, lit cells EYE_HIT_565 while the mask has hits.
+#ifndef EYE_LEVELS
+#define EYE_LEVELS         32         //palette steps (16 .. 255; the comparison PNGs show 32 and 128)
+#endif
+#define EYE_NORM_PERMILLE  995
+#define EYE_HIT_565        0xF81F     //magenta
+#define EYE_FILL_565       0x2100     //the mask's inside where it is empty: dim amber (0x20 0x20 0x00)
+void     eye_palette(uint16_t *pal, uint8_t display);
+uint32_t eye_log2_q8(uint32_t v);                           //log2(v) x 256, v 1 .. 65536 (64-entry mantissa table)
+uint32_t eye_norm(const eye_state *s, uint8_t display);
+uint32_t eye_level(uint32_t count, uint32_t top, uint8_t display);
 void     eye_render(const eye_state *s, uint16_t *dst, uint32_t stride, const uint16_t *pal);
+
+//Classic (EYE_DISP_CLASSIC, the renderer before canfd-render, kept unchanged): every cell painted as a 2 x 2 block
+//through a 256-entry palette (entry 0 = empty cell) with square-root brightness of count / map_max
+void     eye_render_classic(const eye_state *s, uint16_t *dst, uint32_t stride, const uint16_t *pal);
 
 #endif

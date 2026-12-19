@@ -202,6 +202,22 @@ static void test_cfg(void)
   eye_cfg_defaults(&c, 0); c.criterion = 2;                            T_EQ(eye_cfg_check(&c), 52);
   eye_cfg_defaults(&c, 0); c.flags = 2;                                T_EQ(eye_cfg_check(&c), 53);
   eye_cfg_defaults(&c, 0); c.sp_tol_ppm = 50001;                        T_EQ(eye_cfg_check(&c), 60);
+  //canfd-render: the display byte (CFG 62): palette 0..2, linear, sharp, classic
+  eye_cfg_defaults(&c, 0); T_EQ(c.display, 0);
+  c.display = EYE_PAL_LUMA | EYE_DISP_LINEAR | EYE_DISP_SHARP | EYE_DISP_CLASSIC; T_EQ(eye_cfg_check(&c), -1);
+  c.display = 3;                                                       T_EQ(eye_cfg_check(&c), 62);
+  c.display = 0x20;                                                    T_EQ(eye_cfg_check(&c), 62);
+  {
+    uint8_t  b[EYE_CFG_LEN];
+    eye_cfg  d;
+
+    c.display = EYE_PAL_MONO | EYE_DISP_CLASSIC;
+    eye_cfg_pack(&c, b);
+    T_EQ(b[62], 0x11);
+    T_EQ(b[63], 0);
+    eye_cfg_unpack(&d, b);
+    T_EQ(d.display, 0x11);
+  }
 }
 
 static void test_edges(void)
@@ -610,22 +626,27 @@ static void test_result_pack_draw(void)
   st.cfg.mask_shape = EYE_MASK_OFF;
   T_EQ(eye_mask_outline(&st, x, y), 0);
 
-  //Render: empty cells pal[0], the fullest cell pal[255]
+  //Render (canfd-render): empty cells untouched, the fullest cell the top step, a single hit step 1
   for(i = 0; i < 256; i++)
-    pal[i] = (uint16_t)(i * 3);
+    pal[i] = (uint16_t)(1000 + i);
+  for(i = 0; i < 400 * 728; i++)
+    fb[i] = 7;
   memset(map, 0, sizeof(map));
   map[0] = 10;
   map[1] = 1;
+  map[2] = 3;
   st.map_max = 10;
+  st.mask_hits = 0;
+  st.cfg.display = EYE_DISP_SHARP;
   eye_render(&st, fb, 728, pal);
-  T_EQ(fb[0], pal[255]);
-  T_EQ(fb[1], pal[255]);
-  T_EQ(fb[728], pal[255]);
-  T_EQ(fb[729], pal[255]);
-  T_TRUE(fb[2] > pal[0] && fb[2] < pal[255]);
-  T_EQ(fb[4], pal[0]);
-  T_EQ(fb[399 * 728 + 727], pal[0]);
-
+  T_EQ(fb[0], pal[EYE_LEVELS]);
+  T_EQ(fb[1], pal[EYE_LEVELS]);
+  T_EQ(fb[728], pal[EYE_LEVELS]);
+  T_EQ(fb[729], pal[EYE_LEVELS]);
+  T_EQ(fb[2], pal[1]);
+  T_TRUE(fb[4] > pal[1] && fb[4] < pal[EYE_LEVELS]);
+  T_EQ(fb[6], 7);
+  T_EQ(fb[399 * 728 + 727], 7);
   //Decay: halves (dithered), map_max follows
   for(i = 0; i < EYE_W * EYE_H; i++)
     map[i] = 1000;
@@ -634,6 +655,298 @@ static void test_result_pack_draw(void)
   T_TRUE(st.map_max >= 500 && st.map_max <= 501);
   eye_decay(&st, 65536, 0);
   T_TRUE(map[0] >= 500 && map[0] <= 501);
+}
+
+//----------------------------------------------------------------------------------------------------------------------------------
+// canfd-render: palette, intensity steps, mask-hit colour, line traces
+
+static uint32_t c565_value(uint16_t c)
+{
+  uint32_t r = ((c >> 11) & 31) * 255 / 31, g = ((c >> 5) & 63) * 255 / 63, b = (c & 31) * 255 / 31;
+
+  return (r > g) ? ((r > b) ? r : b) : ((g > b) ? g : b);
+}
+
+static uint32_t c565_luma(uint16_t c)
+{
+  return 299 * (((c >> 11) & 31) * 255 / 31) + 587 * (((c >> 5) & 63) * 255 / 63) + 114 * ((c & 31) * 255 / 31);
+}
+
+static void test_render_steps(void)
+{
+  uint16_t pal[256];
+  uint32_t i, l, prev;
+
+  T_TRUE(EYE_LEVELS >= 16 && EYE_LEVELS <= 32);
+
+  //Heat: the HSV value never falls; step 1 is dark (< 15 %), the top step a white core
+  eye_palette(pal, 0);
+  T_EQ(pal[0], 0);
+  for(i = 2; i <= EYE_LEVELS; i++)
+    T_TRUE(c565_value(pal[i]) >= c565_value(pal[i - 1]));
+  T_TRUE(c565_value(pal[1]) < 40);
+  T_TRUE(c565_luma(pal[EYE_LEVELS]) > 240000);
+  for(i = 1; i <= EYE_LEVELS; i++)
+    T_TRUE(pal[i] != EYE_HIT_565);
+
+  //Phosphor green: the luminance rises with every step
+  eye_palette(pal, EYE_PAL_MONO);
+  for(i = 2; i <= EYE_LEVELS; i++)
+    T_TRUE(c565_luma(pal[i]) > c565_luma(pal[i - 1]));
+  T_TRUE(c565_value(pal[1]) < 40);
+
+  //log2 in Q8: exact at powers of two, the table's mantissa between
+  T_EQ(eye_log2_q8(1), 0);
+  T_EQ(eye_log2_q8(2), 256);
+  T_EQ(eye_log2_q8(3), 256 + 150);
+  T_EQ(eye_log2_q8(1024), 2560);
+  T_EQ(eye_log2_q8(65536), 4096);
+  T_EQ(eye_log2_q8(70000), 4096);
+  for(i = 1, prev = 0; i <= 65536; i++)
+  {
+    T_TRUE(eye_log2_q8(i) >= prev);
+    prev = eye_log2_q8(i);
+  }
+
+  //Steps: endpoints (1 hit = step 1, the scale's top = the top step), monotonic in the count, saturated above the top,
+  //no overflow at 65535
+  for(l = 0; l < 2; l++)
+  {
+    uint8_t  d = l ? EYE_DISP_LINEAR : 0;
+    uint32_t mx;
+
+    for(mx = 2; mx <= 65535; mx = mx * 3 + 1)
+    {
+      uint32_t top = l ? mx - 1 : eye_log2_q8(mx + 1) - 256;
+
+      T_EQ(eye_level(0, top, d), 0);
+      T_EQ(eye_level(1, top, d), 1);
+      T_EQ(eye_level(mx, top, d), EYE_LEVELS);
+      T_EQ(eye_level(mx + 5, top, d), EYE_LEVELS);
+    }
+    T_EQ(eye_level(7, 0, d), 1);                     //top 0 (map_max 1): every lit cell step 1
+
+    for(i = 1, prev = 1; i <= 65535; i++)
+    {
+      uint32_t s1 = eye_level(i, l ? 65534 : 4096 - 256, d);
+
+      T_TRUE(s1 >= prev && s1 <= EYE_LEVELS);
+      prev = s1;
+    }
+    T_EQ(eye_level(65535, l ? 65534 : 4096 - 256, d), EYE_LEVELS);
+  }
+
+  //Log lifts the rare paths: at max 1000, 10 hits are a third up the log scale but at step 1-2 linearly; 2 hits stay
+  //in the lowest quarter
+  T_TRUE(eye_level(10, eye_log2_q8(1001) - 256, 0) >= EYE_LEVELS / 4);
+  T_TRUE(eye_level(10, 999, EYE_DISP_LINEAR) <= 2);
+  T_TRUE(eye_level(2, eye_log2_q8(1001) - 256, 0) <= EYE_LEVELS / 4);
+
+  //Palettes: luma and heat checked as above for every choice
+  for(l = 0; l < EYE_PAL_COUNT; l++)
+  {
+    eye_palette(pal, (uint8_t)l);
+    for(i = 2; i <= EYE_LEVELS; i++)
+      T_TRUE(c565_value(pal[i]) >= c565_value(pal[i - 1]));
+    if(l != EYE_PAL_HEAT)
+      for(i = 2; i <= EYE_LEVELS; i++)
+        T_TRUE(c565_luma(pal[i]) >= c565_luma(pal[i - 1]));
+  }
+}
+
+//The 99.5th percentile scale: one very dense cell does not set the top; the cap is map_max
+//Classic: pixel for pixel the renderer before canfd-render (golden FNV-1a hash of a pseudo-random map's picture, taken
+//from eye_render at commit e095dd7)
+static void test_render_classic_golden(void)
+{
+  static uint16_t fb[400 * 728];
+  uint16_t pal[256];
+  uint32_t i, h = 2166136261u, x = 12345;
+
+  memset(&st, 0, sizeof(st));
+  st.map = map;
+  for(i = 0; i < 256; i++)
+    pal[i] = (uint16_t)(i * 257u ^ 0x5A5A);
+  for(i = 0; i < EYE_W * EYE_H; i++)
+  {
+    x = x * 1103515245u + 12345u;
+    map[i] = ((x >> 16) & 7) ? 0 : (uint16_t)((x >> 8) % 5000);
+  }
+  for(i = 0; i < EYE_W * EYE_H; i++)
+    if(map[i] > st.map_max)
+      st.map_max = map[i];
+  for(i = 0; i < 400 * 728; i++)
+    fb[i] = (uint16_t)i;
+  eye_render_classic(&st, fb, 728, pal);
+  for(i = 0; i < 400 * 728; i++)
+  {
+    h ^= fb[i];
+    h *= 16777619u;
+  }
+  T_EQ(h, 0x3B7C80A1u);
+}
+
+static void test_render_norm(void)
+{
+  eye_cfg  c;
+  uint32_t i, top;
+
+  eye_cfg_defaults(&c, EYE_PROBE_DIFF);
+  start(&c);
+  memset(map, 0, sizeof(map));
+  for(i = 0; i < 1000; i++)
+    map[i] = 10;
+  map[5000] = 60000;
+  st.map_max = 60000;
+  top = eye_norm(&st, 0);
+  T_TRUE(top >= eye_log2_q8(11) - 256 && top < eye_log2_q8(11) - 256 + 32);
+  T_EQ(eye_level(10, top, 0), EYE_LEVELS);
+  T_EQ(eye_norm(&st, EYE_DISP_LINEAR), 59999);
+  for(i = 0; i < 1000; i++)
+    map[i] = 60000;
+  T_EQ(eye_norm(&st, 0), eye_log2_q8(60001) - 256);
+  st.map_max = 1;
+  T_EQ(eye_norm(&st, 0), 0);
+}
+
+static void test_render_hits(void)
+{
+  static uint16_t fb[400 * 728];
+  uint16_t pal[256];
+  eye_cfg  c;
+  int32_t  xq[6], yq[6];
+  uint32_t x, row, i;
+
+  eye_cfg_defaults(&c, EYE_PROBE_DIFF);
+  c.display = EYE_DISP_SHARP;
+  start(&c);
+  eye_palette(pal, 0);
+  memset(map, 0, sizeof(map));
+
+  //The mask's centre cell (sp 80 %, 700 mV) and a cell far outside it
+  eye_mask_outline(&st, xq, yq);
+  x   = (uint32_t)((xq[0] + xq[3]) / 32);
+  row = (uint32_t)(yq[0] / 16);
+  map[row * EYE_W + x] = 4;
+  map[10 * EYE_W + 5] = 4;
+  st.map_max = 4;
+
+  for(i = 0; i < 400 * 728; i++)
+    fb[i] = 0;
+  st.mask_hits = 0;
+  eye_render(&st, fb, 728, pal);
+  T_EQ(fb[2 * row * 728 + 2 * x], pal[EYE_LEVELS]);
+
+  st.mask_hits = 3;
+  eye_render(&st, fb, 728, pal);
+  T_EQ(fb[2 * row * 728 + 2 * x], EYE_HIT_565);
+  T_EQ(fb[(2 * row + 1) * 728 + 2 * x + 1], EYE_HIT_565);
+  T_EQ(fb[20 * 728 + 10], pal[EYE_LEVELS]);
+}
+
+//Line traces: a run of a clean capture lights a continuous trace; counts, results and statistics are those of the dots
+static void test_vectors(void)
+{
+  static uint16_t map_dots[EYE_W * EYE_H];
+  eye_cfg    c;
+  eye_result rd, rv;
+  eye_col    cd[EYE_UI_COLS];
+  uint32_t   lit_d = 0, lit_v = 0, i, x, empty_cols;
+
+  lut_init();
+  eye_cfg_defaults(&c, EYE_PROBE_DIFF);
+  c.nominal_bps = 1000000;
+  c.data_bps    = 4000000;
+  c.phase       = EYE_PHASE_DATA;
+  make_frames(200.0, 50.0, 21);
+  render(&bl, 0, 16000, 6.0, 20.0, 5);
+
+  c.display = EYE_DISP_CLASSIC;
+  start(&c);
+  eye_add_capture(&st, ch1, ch2, 16000, 5000, lut, lut);
+  eye_result_get(&st, &rd);
+  memcpy(map_dots, map, sizeof(map));
+  memcpy(cd, cols, sizeof(cd));
+
+  c.display = 0;
+  start(&c);
+  eye_add_capture(&st, ch1, ch2, 16000, 5000, lut, lut);
+  eye_result_get(&st, &rv);
+
+  //Everything but the map's maximum is the same
+  T_EQ(memcmp(cd, cols, sizeof(cd)), 0);
+  rv.map_max = rd.map_max;
+  T_EQ(memcmp(&rd, &rv, sizeof(rd)), 0);
+
+  for(i = 0; i < EYE_W * EYE_H; i++)
+  {
+    lit_d += map_dots[i] != 0;
+    lit_v += map[i] != 0;
+    //a cell a sample lands on is lit in both
+    if(map_dots[i])
+      T_TRUE(map[i] != 0);
+  }
+  T_TRUE(lit_v > lit_d);
+
+  //50 samples per UI over 182 columns: dots leave columns of the top rail empty, lines none
+  for(x = 0, empty_cols = 0; x < EYE_W; x++)
+  {
+    uint32_t row, any = 0;
+
+    for(row = 0; row < EYE_H; row++)
+      any |= map[row * EYE_W + x];
+    empty_cols += !any;
+  }
+  T_EQ(empty_cols, 0);
+  printf("  vectors: lit cells %u (dots %u), map max %u (dots %u)\n", lit_v, lit_d, rv.map_max, rd.map_max);
+
+  //u16 counts saturate at 65535 without wrapping
+  start(&c);
+  for(i = 0; i < EYE_W * EYE_H; i++)
+    map[i] = 0xFFFE;
+  eye_add_capture(&st, ch1, ch2, 16000, 5000, lut, lut);
+  for(i = 0; i < EYE_W * EYE_H; i++)
+    T_TRUE(map[i] >= 0xFFFE);
+  T_EQ(st.map_max, 0xFFFF);
+}
+
+//NO_EDGES: at once before a waveform was tested; afterwards only after EYE_NOEDGE_CAPS captures in a row without edges
+static void test_no_edges_latch(void)
+{
+  eye_cfg  c;
+  uint32_t i;
+  static uint8_t flat[4000];
+
+  lut_init();
+  memset(flat, 128, sizeof(flat));
+  eye_cfg_defaults(&c, EYE_PROBE_DIFF);
+  c.nominal_bps = 1000000;
+  c.data_bps    = 4000000;
+  start(&c);
+
+  eye_add_capture(&st, flat, flat, sizeof(flat), 5000, lut, lut);
+  T_TRUE(st.warn & EYE_W_NO_EDGES);
+
+  make_frames(200.0, 50.0, 11);
+  render(&bl, 0, 16000, 6.0, 20.0, 3);
+  eye_add_capture(&st, ch1, ch2, 16000, 5000, lut, lut);
+  T_EQ(st.wfm_tested, 1);
+  T_FALSE(st.warn & EYE_W_NO_EDGES);
+
+  for(i = 1; i < EYE_NOEDGE_CAPS; i++)
+  {
+    eye_add_capture(&st, flat, flat, sizeof(flat), 5000, lut, lut);
+    T_FALSE(st.warn & EYE_W_NO_EDGES);
+  }
+  eye_add_capture(&st, flat, flat, sizeof(flat), 5000, lut, lut);
+  T_TRUE(st.warn & EYE_W_NO_EDGES);
+
+  //One capture with edges ends the run; a reset of the counters shows it at once again
+  eye_add_capture(&st, ch1, ch2, 16000, 5000, lut, lut);
+  T_FALSE(st.warn & EYE_W_NO_EDGES);
+  eye_clear_counts(&st);
+  eye_add_capture(&st, flat, flat, sizeof(flat), 5000, lut, lut);
+  T_TRUE(st.warn & EYE_W_NO_EDGES);
 }
 
 static void test_code_lut(void)
@@ -701,6 +1014,21 @@ static void test_cfg_merge(void)
   cur.probe = EYE_PROBE_CH1;
   T_EQ(eye_cfg_merge(&cur, EYE_M_DEFAULTS, 0, &req, &out, &eff), -1);
   T_EQ(out.threshold_mv, 2850);
+
+  //canfd-render: the display style goes with PERSIST; a palette change clears nothing, Classic <-> Graded the map only
+  eye_cfg_defaults(&cur, EYE_PROBE_DIFF);
+  req = cur;
+  req.display = EYE_PAL_MONO;
+  T_EQ(eye_cfg_merge(&cur, EYE_M_PERSIST, 0, &req, &out, &eff), -1);
+  T_EQ(out.display, EYE_PAL_MONO);
+  T_EQ(eff, 0);
+  req.display = EYE_DISP_CLASSIC;
+  T_EQ(eye_cfg_merge(&cur, EYE_M_PERSIST, 0, &req, &out, &eff), -1);
+  T_EQ(eff, EYE_E_MAP_CLEARED);
+  T_EQ(eye_cfg_merge(&cur, EYE_M_MASK, 0, &req, &out, &eff), -1);           //not masked: kept
+  T_EQ(out.display, 0);
+  req.display = 7;
+  T_EQ(eye_cfg_merge(&cur, EYE_M_PERSIST, 0, &req, &out, &eff), 62);
 }
 
 int main(void)
@@ -722,6 +1050,12 @@ int main(void)
   test_rate_offset_and_sync();
   test_partial_and_offsets();
   test_result_pack_draw();
+  test_render_steps();
+  test_render_classic_golden();
+  test_render_norm();
+  test_render_hits();
+  test_vectors();
+  test_no_edges_latch();
 
   return t_report("test_eye");
 }

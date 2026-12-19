@@ -186,7 +186,10 @@ int eye_cfg_merge(const eye_cfg *cur, uint32_t mask, uint32_t req_effects, const
     n.limit_lo_mv = req->limit_lo_mv;
   }
   if(mask & EYE_M_PERSIST)
+  {
     n.persist = req->persist;
+    n.display = req->display;                                //canfd-render: the display style goes with it
+  }
   if(mask & EYE_M_CRITERION)
   {
     n.criterion      = req->criterion;
@@ -205,6 +208,8 @@ int eye_cfg_merge(const eye_cfg *cur, uint32_t mask, uint32_t req_effects, const
   *effects = 0;
   if(mask & EYE_M_CLEARS_MAP)
     *effects |= EYE_E_MAP_CLEARED;
+  if((n.display ^ cur->display) & EYE_DISP_CLASSIC)
+    *effects |= EYE_E_MAP_CLEARED;                           //canfd-render: dots and lines do not mix in one map
   if(mask & EYE_M_CLEARS_COUNTS)
     *effects |= EYE_E_COUNTS_CLEARED;
   return -1;
@@ -282,6 +287,9 @@ int eye_cfg_check(const eye_cfg *c)
   if(c->sp_tol_ppm > 50000u)
     return 60;
 
+  if((c->display & ~EYE_DISP_ALL) || ((c->display & EYE_DISP_PAL) >= EYE_PAL_COUNT))
+    return 62;
+
   return -1;
 }
 
@@ -321,6 +329,7 @@ void eye_cfg_pack(const eye_cfg *c, uint8_t *p)
   put16(p + 54, c->fail_limit);
   put32(p + 56, c->test_waveforms);
   put16(p + 60, c->sp_tol_ppm);
+  p[62] = c->display;
 }
 
 void eye_cfg_unpack(eye_cfg *c, const uint8_t *p)
@@ -353,6 +362,7 @@ void eye_cfg_unpack(eye_cfg *c, const uint8_t *p)
   c->fail_limit      = (uint16_t)get16(p + 54);
   c->test_waveforms  = get32(p + 56);
   c->sp_tol_ppm      = (uint16_t)get16(p + 60);
+  c->display         = p[62];
 }
 
 //----------------------------------------------------------------------------------------------------------------------------------
@@ -398,6 +408,7 @@ void eye_clear_counts(eye_state *s)
   s->captures   = s->wfm_tested = s->wfm_failed = s->uis_tested = s->uis_failed = 0;
   s->mask_hits  = s->limit_hits = 0;
   s->samples    = 0;
+  s->noedge_run = 0;
   s->edges_used = s->runs = 0;
   s->tie_sum    = 0;
   s->tie_sq     = 0;
@@ -559,6 +570,57 @@ static void cell_add(eye_state *s, uint32_t row, uint32_t x)
   }
 }
 
+//canfd-render: a line of cells from (x0, y0) to (x0 + dx, y0 + dy) without its first cell, each cell +1 (a sample's
+//trace crosses it once: the digital phosphor's "vectors"). The major axis steps by one; the minor one is
+//round_half_up(k |d_minor| / n) with the sign applied, by an exact Bresenham-type error term (no division). Cells
+//outside the map are skipped.
+static void seg_add(eye_state *s, int32_t x0, int32_t y0, int32_t dx, int32_t dy)
+{
+  int32_t ax = (dx < 0) ? -dx : dx, ay = (dy < 0) ? -dy : dy, sx = (dx < 0) ? -1 : 1, sy = (dy < 0) ? -1 : 1;
+  int32_t n = (ax >= ay) ? ax : ay, a = (ax >= ay) ? ay : ax, e = n, q = 0, k;
+
+  for(k = 1; k <= n; k++)
+  {
+    int32_t x, y;
+
+    e += 2 * a;
+    if(e >= 2 * n)
+    {
+      q++;
+      e -= 2 * n;
+    }
+
+    if(ax >= ay)
+    {
+      x = x0 + sx * k;
+      y = y0 + sy * q;
+    }
+    else
+    {
+      x = x0 + sx * q;
+      y = y0 + sy * k;
+    }
+
+    if(((uint32_t)x < EYE_W) && ((uint32_t)y < EYE_H))
+      cell_add(s, (uint32_t)y, (uint32_t)x);
+  }
+}
+
+//The segment from the previous sample (column pc of the UI, row pr) to the next, dc columns later (dc >= 0, past the UI
+//end when the UI wrapped), in each of the map's three placements of a phase (-1, 0, +1 UI around the shown bit)
+static void trace_add(eye_state *s, int32_t pc, int32_t pr, int32_t dc, int32_t dr)
+{
+  int32_t m;
+
+  for(m = -1; m <= 1; m++)
+  {
+    int32_t x0 = pc + EYE_HALF_COLS + m * EYE_UI_COLS;
+
+    if((x0 + dc >= 0) && (x0 < EYE_W))
+      seg_add(s, x0, pr, dc, dr);
+  }
+}
+
 static int sync_ok(uint8_t sync, uint8_t pol)
 {
   return (sync == EYE_SYNC_BOTH) || ((sync == EYE_SYNC_RISING) && pol) || ((sync == EYE_SYNC_FALLING) && !pol);
@@ -572,7 +634,8 @@ static void run_fold(cap_ctx *x, uint32_t i0, uint32_t i1, uint32_t t)
   const eye_cfg  *c = x->c;
   const eye_edge *e = s->edges;
   int64_t  t0 = e[i0].t, k = 0, n = 0, sk = 0, skk = 0, st = 0, st12 = 0, skt12 = 0, tf = t, phi, xs, q, r;
-  uint32_t i, s0, s1, p, step, uis, hit_ui, prev, cnt = 0;
+  uint32_t i, s0, s1, p, step, uis, hit_ui, prev, cnt = 0, wrap;
+  int32_t  pcol = 0, prow = 0;
   int      rate_bad = 0;
 
   if(i1 < i0)
@@ -694,6 +757,7 @@ static void run_fold(cap_ctx *x, uint32_t i0, uint32_t i1, uint32_t t)
 
   uis    = 1;
   hit_ui = 0;
+  wrap   = 0;
 
   {
     const int32_t thr = c->threshold_mv, blo = c->band_lo_mv, bhi = c->band_hi_mv;
@@ -719,18 +783,31 @@ static void run_fold(cap_ctx *x, uint32_t i0, uint32_t i1, uint32_t t)
       if((v >= blo) && (v <= bhi))
         cs->band++;
 
-      if((v <= vmax) && (v >= vmin))
       {
-        uint32_t row = (uint32_t)((vmax - v) * EYE_H) / (uint32_t)span;
+        //The row; outside the range one row past the edge (-1 or EYE_H: a line towards it leaves the map there)
+        int32_t row = (v > vmax) ? -1 : (v < vmin) ? EYE_H : (int32_t)((uint32_t)((vmax - v) * EYE_H) / (uint32_t)span);
 
-        if(row >= EYE_H)
+        if(row == EYE_H && v >= vmin)
           row = EYE_H - 1;
 
-        cell_add(s, row, col + EYE_HALF_COLS);
-        cell_add(s, row, (col >= EYE_HALF_COLS) ? col - EYE_HALF_COLS : col + EYE_UI_COLS + EYE_HALF_COLS);
+        if((row < 0) || (row >= EYE_H))
+          x->warn |= EYE_W_CLIPPED;
+
+        if((c->display & EYE_DISP_CLASSIC) || (i == s0))
+        {
+          //One cell per sample (before canfd-render), and the first sample of a run
+          if((row >= 0) && (row < EYE_H))
+          {
+            cell_add(s, (uint32_t)row, col + EYE_HALF_COLS);
+            cell_add(s, (uint32_t)row, (col >= EYE_HALF_COLS) ? col - EYE_HALF_COLS : col + EYE_UI_COLS + EYE_HALF_COLS);
+          }
+        }
+        else
+          trace_add(s, pcol, prow, (int32_t)col - pcol + (wrap ? EYE_UI_COLS : 0), row - prow);
+
+        pcol = (int32_t)col;
+        prow = row;
       }
-      else
-        x->warn |= EYE_W_CLIPPED;
 
       if(x->g.on)
       {
@@ -759,6 +836,7 @@ static void run_fold(cap_ctx *x, uint32_t i0, uint32_t i1, uint32_t t)
       x->folded++;
 
       np = p + step;
+      wrap = np < p;
       if(np < p)
       {
         uis++;
@@ -930,8 +1008,17 @@ uint32_t eye_add_capture(eye_state *s, const uint8_t *ch1, const uint8_t *ch2, u
   if(overflow)
     x.warn |= EYE_W_OVERFLOW;
 
+  //canfd-render: no edges is a setup problem only while nothing was folded yet, or when it lasts: at 5 Mb/s most
+  //records of a busy bus fall between frames, which said "No edges" next to a PASS before
   if(m < 2)
-    x.warn |= EYE_W_NO_EDGES;
+  {
+    s->noedge_run++;
+
+    if(!s->wfm_tested || (s->noedge_run >= EYE_NOEDGE_CAPS))
+      x.warn |= EYE_W_NO_EDGES;
+  }
+  else
+    s->noedge_run = 0;
 
   if(m && x.tn)
   {
@@ -1208,7 +1295,208 @@ void eye_decay(eye_state *s, uint32_t k16, uint32_t seed)
   s->map_max = mx;
 }
 
+//----------------------------------------------------------------------------------------------------------------------------------
+// canfd-render: colour-graded persistence (docs/plans/canfd-eye-render.md)
+
+//Ramps: (position per mille, R, G, B). Heat (Keysight-like): a near-black grey-blue for the rarest cells, then blue,
+//cyan, green, yellow, orange, red and a white core; the HSV value never falls. Green: dark to bright green, white core.
+//Teal (single family): near black, dark teal, cyan, green, lime, white only in the top 3 %, the luminance rising all the
+//way. Mirrored by canfd_eye.py (_RAMPS).
+static const int16_t eye_ramp_heat[][4] =
+{
+  {    0,  14,  16,  34 }, {  150,   0,  34, 112 }, {  320,   0, 110, 205 }, {  480,   0, 215, 215 },
+  {  620,  40, 225,  40 }, {  760, 245, 235,   0 }, {  880, 255, 130,   0 }, {  950, 255,  40,  20 },
+  { 1000, 255, 250, 235 },
+};
+static const int16_t eye_ramp_mono[][4] =
+{
+  {    0,   0,  26,   8 }, {  300,   0,  80,  22 }, {  600,   0, 160,  40 }, {  850,  40, 235,  60 },
+  {  950, 170, 255, 170 }, { 1000, 235, 255, 235 },
+};
+static const int16_t eye_ramp_luma[][4] =
+{
+  {    0,   4,  14,  16 }, {  250,   0,  60,  64 }, {  500,   0, 150, 160 }, {  700,   0, 210, 120 },
+  {  880, 130, 240,  60 }, {  970, 200, 255, 150 }, { 1000, 255, 255, 255 },
+};
+
+void eye_palette(uint16_t *pal, uint8_t display)
+{
+  uint32_t      p = display & EYE_DISP_PAL;
+  const int16_t (*r)[4] = (p == EYE_PAL_MONO) ? eye_ramp_mono : (p == EYE_PAL_LUMA) ? eye_ramp_luma : eye_ramp_heat;
+  uint32_t      nr = (p == EYE_PAL_MONO) ? sizeof(eye_ramp_mono) / sizeof(eye_ramp_mono[0]) :
+                     (p == EYE_PAL_LUMA) ? sizeof(eye_ramp_luma) / sizeof(eye_ramp_luma[0]) :
+                                           sizeof(eye_ramp_heat) / sizeof(eye_ramp_heat[0]);
+  uint32_t      l, k, c;
+
+  pal[0] = 0;
+
+  for(l = 1; l <= EYE_LEVELS; l++)
+  {
+    int32_t t = (int32_t)((l - 1) * 1000 / (EYE_LEVELS - 1)), rgb[3];
+
+    for(k = 0; (k + 2 < nr) && (t >= r[k + 1][0]); k++)
+      ;
+
+    for(c = 0; c < 3; c++)
+      rgb[c] = r[k][c + 1] + (int32_t)eye_div_round((int64_t)(r[k + 1][c + 1] - r[k][c + 1]) * (t - r[k][0]),
+                                                    r[k + 1][0] - r[k][0]);
+
+    pal[l] = (uint16_t)(((rgb[0] >> 3) << 11) | ((rgb[1] >> 2) << 5) | (rgb[2] >> 3));
+  }
+}
+
+//round(256 log2(1 + m / 64)), m 0 .. 63
+static const uint8_t eye_lg_frac[64] =
+{
+    0,   6,  11,  17,  22,  28,  33,  38,  44,  49,  54,  59,  63,  68,  73,  78,
+   82,  87,  92,  96, 100, 105, 109, 113, 118, 122, 126, 130, 134, 138, 142, 146,
+  150, 154, 157, 161, 165, 169, 172, 176, 179, 183, 186, 190, 193, 197, 200, 203,
+  207, 210, 213, 216, 220, 223, 226, 229, 232, 235, 238, 241, 244, 247, 250, 253,
+};
+
+uint32_t eye_log2_q8(uint32_t v)
+{
+  uint32_t e = 0;
+
+  if(!v)
+    return 0;
+  if(v > 65536)
+    v = 65536;
+
+  while((v >> e) > 1)
+    e++;
+
+  return (e << 8) + eye_lg_frac[(((v << 15) >> e) >> 9) & 63];
+}
+
+//The count painted at a cell: the vertical [1 2 1] / 4 spread, or the cell itself with EYE_DISP_SHARP
+static uint32_t eye_cell(const eye_state *s, uint32_t row, uint32_t x, uint8_t display)
+{
+  const uint16_t *m = &s->map[row * EYE_W + x];
+  uint32_t        u, d;
+
+  if(display & EYE_DISP_SHARP)
+    return *m;
+
+  u = row ? m[-EYE_W] : 0;
+  d = (row + 1 < EYE_H) ? m[EYE_W] : 0;
+  return (u + 2u * m[0] + d + 2) >> 2;
+}
+
+uint32_t eye_norm(const eye_state *s, uint8_t display)
+{
+  uint32_t hist[128], i, lit = 0, need, acc = 0, top, cap;
+
+  if(s->map_max <= 1)
+    return 0;
+
+  if(display & EYE_DISP_LINEAR)
+    return s->map_max - 1;
+
+  cap = eye_log2_q8(s->map_max + 1) - 256;
+  memset(hist, 0, sizeof(hist));
+
+  for(i = 0; i < EYE_W * EYE_H; i++)
+    if(s->map[i])
+    {
+      hist[(eye_log2_q8((uint32_t)s->map[i] + 1) - 256) >> 5]++;
+      lit++;
+    }
+
+  need = (uint32_t)(((uint64_t)lit * EYE_NORM_PERMILLE + 999) / 1000);
+
+  for(i = 0; i < 128; i++)
+  {
+    acc += hist[i];
+    if(acc >= need)
+      break;
+  }
+
+  top = (i + 1) << 5;
+  return (top < cap) ? top : cap;
+}
+
+//Q16 steps per unit of the scale
+static uint32_t eye_level_k(uint32_t top)
+{
+  return top ? (((uint32_t)(EYE_LEVELS - 1) << 16) + top / 2) / top : 0;
+}
+
+static uint32_t eye_level_k_apply(uint32_t count, uint32_t k, uint8_t display)
+{
+  uint32_t u, l;
+
+  if(count > 65535)
+    count = 65535;
+
+  u = (display & EYE_DISP_LINEAR) ? count - 1 : eye_log2_q8(count + 1) - 256;
+  l = 1 + (uint32_t)(((uint64_t)u * k + 32768) >> 16);
+  return (l > EYE_LEVELS) ? EYE_LEVELS : l;
+}
+
+uint32_t eye_level(uint32_t count, uint32_t top, uint8_t display)
+{
+  return count ? eye_level_k_apply(count, eye_level_k(top), display) : 0;
+}
+
 void eye_render(const eye_state *s, uint16_t *dst, uint32_t stride, const uint16_t *pal)
+{
+  const eye_cfg *c = &s->cfg;
+  uint8_t        disp = c->display;
+  uint32_t       k = eye_level_k(eye_norm(s, disp)), row, x;
+  int32_t        hit_top = EYE_H, hit_bot = -1, span = c->v_max_mv - c->v_min_mv;
+  mask_geo       g;
+
+  //Rows the mask covers; the cells are tested at their centres: lit cells take EYE_HIT_565 while the mask has hits,
+  //empty ones the dim fill
+  mask_geo_get(c, &g);
+  if(g.on)
+  {
+    hit_top = (int32_t)eye_floor_div(((int64_t)(c->v_max_mv - (g.vc + g.h))) * EYE_H, span);
+    hit_bot = (int32_t)eye_floor_div(((int64_t)(c->v_max_mv - (g.vc - g.h))) * EYE_H, span);
+  }
+
+  for(row = 0; row < EYE_H; row++)
+  {
+    uint16_t *d0 = dst + 2 * row * stride, *d1 = d0 + stride;
+    int       mrow = ((int32_t)row >= hit_top) && ((int32_t)row <= hit_bot);
+    int32_t   dy = 0;
+
+    if(mrow)
+      dy = c->v_max_mv - (int32_t)(((2 * row + 1) * (uint32_t)span) / (2 * EYE_H)) - g.vc;
+
+    for(x = 0; x < EYE_W; x++)
+    {
+      uint32_t cnt = eye_cell(s, row, x, disp);
+      uint16_t col;
+      int      in = 0;
+
+      //The centre copy of the mask (the outline drawn): phase of the cell centre in Q16 of the UI
+      if(mrow && (x >= EYE_HALF_COLS) && (x < EYE_HALF_COLS + EYE_UI_COLS))
+      {
+        int32_t ph = (int32_t)eye_floor_div(((int64_t)(2 * (int32_t)x - 2 * EYE_HALF_COLS + 1)) * 65536, 2 * EYE_UI_COLS);
+
+        in = eye_mask_inside(ph - g.sp, dy, g.w, g.c, g.h);
+      }
+
+      if(!cnt)
+      {
+        if(!in)
+          continue;
+        col = EYE_FILL_565;
+      }
+      else
+        col = (in && s->mask_hits) ? EYE_HIT_565 : pal[eye_level_k_apply(cnt, k, disp)];
+
+      d0[2 * x] = col;
+      d0[2 * x + 1] = col;
+      d1[2 * x] = col;
+      d1[2 * x + 1] = col;
+    }
+  }
+}
+
+void eye_render_classic(const eye_state *s, uint16_t *dst, uint32_t stride, const uint16_t *pal)
 {
   uint8_t  lut[257];
   uint64_t rq = s->map_max ? ((1ull << 32) + s->map_max - 1) / s->map_max : 0;
