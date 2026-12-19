@@ -17,6 +17,17 @@ share one version from the first tag on. A release tag `vX.Y.Z` requires both to
   Spectrum, Waterfall, Density, Phosphor), X-Y, roll, the phosphor persistence and palette and the spectrum settings
   through the touch UI's own paths; SET_VIEW reports its side effects. SET_TIMEBASE mode 0 accepts the roll time
   bases 0..8 (50 s .. 100 ms/div). No new settings words. Not benched.
+- Protocol 1.36 (branch reboot-cmd; the minor and caps bit 31 REBOOT are to be reconciled with the 1.34 / 1.35
+  branches): REBOOT 0x0F03 restarts the scope with the watchdog so the card's boot chain starts the image at sector 750
+  again (magic `BOOT`, optional settings save, delay; answers the card's boot-mode byte first, never changes it; the
+  restart record is cleared). Host tests only; the reset on hardware is not benched (docs/protocol.md T11).
+
+### mcp
+
+- `scope_reboot` (tier 3, token) and `--reboot` for `fnirsi1013d-sd write` and `fnirsi1013d-flash --persist[-only]`:
+  restart into the card's image after a verified write, wait for the port and report the new firmware version and
+  build. The boot-mode byte is read and explained (boot menu with the open firmware preselected starts it by itself);
+  changing it is a separate opt-in with its own token. Simulator models the boot chain.
 
 ## [0.4.4] - 2026-11-30
 

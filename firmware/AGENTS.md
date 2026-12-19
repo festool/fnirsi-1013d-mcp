@@ -8069,3 +8069,33 @@ rate, not the stream's. Not in P1: spectrum Auto, grid / cursor / trigger UI sta
 Host tests: test_session `test_view` (arguments, state rules, effects, settings_seq, roll through SET_TIMEBASE, the
 host-pending refusals, the Bode rules, GET_VIEW answered and SET_VIEW yielding in a modal); the mock models the span
 ladder and centre clamp only coarsely. Not benched.
+
+## 110. REBOOT: restart into the card's image (fw 0.4.4 not bumped, protocol 1.36, caps bit 31, row 77)
+
+Branch reboot-cmd. 1.34 / 1.35 and caps bit 29 (30 likely) belong to other open branches: the minor and bit 31 are to
+be renumbered when they merge (one define each: `PC_PROTO_MINOR`, `PC_CAP_REBOOT`; mcp `P.PROTO_MINOR`,
+`P.REBOOT_MINOR`, `Caps.REBOOT`).
+
+- `h_reboot` (pc_cmds.c, F_BASIC, MAIN only): checks length, magic `PC_REBOOT_MAGIC` 'BOOT', flags, reserved, delay
+  (E_BAD_LEN 0, E_BAD_ARG 0 / 4 / 5 / 6), reads sector 710 into the TX staging buffer's scratch and answers its byte 31,
+  sets `reboot_pending`; `pc_poll` calls `pc_hal_reboot(save, delay)` once the response is out (as ENTER_FEL).
+- `pc_hal_reboot` (pc_hal_scope.c): drain (200 ms max), delay, "Restarting (PC request)", the power-off save
+  (`pc_glue_power_off` + `scope_save_configuration_data`, power-key EINT off) when asked and `pc_hal_reboot_save_ok`,
+  `usb_device_disable` + 300 ms, `pc_restart_clear`, IRQs / tick / EINT / INTC off, watchdog CFG = 1, MODE interval 0
+  + EN, CTRL = 0xA57 << 1 | 1 (registers per mainline Linux suniv-f1c100s.dtsi + sunxi_wdt.c sun6i layout; Atlan's
+  commented-out `system_reset` in menu.c uses 0x01C20C90, the sun4i layout, and was never called). Then a 400 M-pass
+  busy wait (>= 2 s) and "Restart failed: power-cycle the scope".
+- What boots next is the bootloader's choice; v0.8's countdown (docs/protocol.md section 8.8, disassembly addresses)
+  starts the preselected target untouched, so boot mode 4 reaches the open firmware without a touch. REBOOT never
+  writes sector 710.
+
+Host tests: test_session `test_reboot` (checks in order, response before the reset, once, save flag / no save, no card,
+unknown bitstream), caps word bit 31 in `test_info`. GCC 13 and GCC 10 builds clean. **Not benched** (T11). Bench plan,
+owner present, card with boot mode 4, SD 700-710 backed up first:
+1. `fnirsi1013d-sd info --verify`: sector 750 eGON.EXE checksum ok; note the boot-mode byte (`read 710 1`).
+2. `scope_reboot` (tier 3): answer with boot_mode 4, settings saved; the screen shows "Restarting (PC request)", the
+   port drops, about 0.5 s later the boot logo and the menu with PECO preselected and its countdown, then the scope.
+3. The tool reports `after` with the card's build and an uptime of a few seconds; GET_HEALTH power_on + 1, restarts 0,
+   last_end 1 (saved). Time the countdown with a stopwatch (the [U] seconds).
+Failure signs: "Restart failed: power-cycle the scope" (watchdog not firing: check CFG/MODE read back), the menu waiting
+forever (countdown model wrong), a crash restart counted (restart record not cleared).
