@@ -136,28 +136,45 @@ void ui_page_header(const char *title, const char *subtitle)
   display_draw_horz_line(UI_SET_HDR_H - 1, 0, 799);
 }
 
-//part: which part is drawn pressed (UI_SET_P_MINUS / _PLUS), or the whole row with UI_SET_P_ROW and pressed set
+//canfd-ui: a row in this page's look for the other full-screen pages (the CAN FD eye's setup, eye_setup.c). part: which
+//part is drawn pressed (UI_SET_P_MINUS / _PLUS), or the whole row with UI_SET_P_ROW and pressed set
+void ui_page_row(uint32 x, uint32 y, const char *label, const char *value, int tone, int step, int part, int pressed)
+{
+  uint32 right = x + UI_SET_ROW_W - 12;
+  uint32 mx;
+
+  box(x, y, UI_SET_ROW_W, UI_SET_ROW_H, (pressed && (part == UI_SET_P_ROW)) ? C_BTN_EDGE : C_ROW_FILL, C_ROW_EDGE);
+  text_at(x + 12, y + 16, (tone == UI_SET_T_NA) ? C_TEXT_DIM : WHITE_COLOR, &font_3, label);
+
+  if(step)
+  {
+    mx    = x + UI_SET_ROW_W - 2 * UI_SET_STEP_W - UI_SET_STEP_GAP - 2;
+    right = mx - 10;
+    button(mx, y + 2, UI_SET_STEP_W, UI_SET_STEP_H, "-", C_BTN_FILL, C_BTN_EDGE, pressed && (part == UI_SET_P_MINUS));
+    button(mx + UI_SET_STEP_W + UI_SET_STEP_GAP, y + 2, UI_SET_STEP_W, UI_SET_STEP_H, "+", C_BTN_FILL, C_BTN_EDGE,
+           pressed && (part == UI_SET_P_PLUS));
+  }
+
+  text_at(right - ui_text_width(&font_3, value), y + 16, tone_colour(tone), &font_3, value);
+}
+
+void ui_page_button(uint32 x, uint32 y, uint32 w, uint32 h, const char *label, int pressed)
+{
+  button(x, y, w, h, label, C_BTN_FILL, C_BTN_EDGE, pressed);
+}
+
+void ui_page_text(uint32 x, uint32 y, uint32 colour, int font, const char *s)
+{
+  text_at(x, y, colour, (font == 13) ? &font_2 : (font == 24) ? &font_5 : &font_3, s);
+}
+
 static void draw_row(int row, int part, int pressed)
 {
   const ui_set_row *r = &ui_set_rows[row];
   char              v[32];
   int               tone = ui_set_value(row, &st, v);
-  uint32            right = r->x + UI_SET_ROW_W - 12;
-  uint32            mx;
 
-  box(r->x, r->y, UI_SET_ROW_W, UI_SET_ROW_H, (pressed && (part == UI_SET_P_ROW)) ? C_BTN_EDGE : C_ROW_FILL, C_ROW_EDGE);
-  text_at(r->x + 12, r->y + 16, (tone == UI_SET_T_NA) ? C_TEXT_DIM : WHITE_COLOR, &font_3, r->label);
-
-  if(r->kind == UI_SET_K_STEP)
-  {
-    mx    = ui_set_minus_x(row);
-    right = mx - 10;
-    button(mx, r->y + 2, UI_SET_STEP_W, UI_SET_STEP_H, "-", C_BTN_FILL, C_BTN_EDGE, pressed && (part == UI_SET_P_MINUS));
-    button(mx + UI_SET_STEP_W + UI_SET_STEP_GAP, r->y + 2, UI_SET_STEP_W, UI_SET_STEP_H, "+", C_BTN_FILL, C_BTN_EDGE,
-           pressed && (part == UI_SET_P_PLUS));
-  }
-
-  text_at(right - ui_text_width(&font_3, v), r->y + 16, tone_colour(tone), &font_3, v);
+  ui_page_row(r->x, r->y, r->label, v, tone, r->kind == UI_SET_K_STEP, part, pressed);
 }
 
 static void draw_page(void)

@@ -256,6 +256,14 @@ void ui_page_header(const char *title, const char *subtitle);
 //The header's Back button alone, drawn pressed (light, black text) or not
 void ui_page_back(int pressed);
 
+//canfd-ui: the page's parts for the other full-screen pages (the CAN FD eye's setup, eye_setup.c): a 382 x 48 row with
+//its label, value in the tone's colour (UI_SET_T_*) and, for a step row, the - / + buttons (ui_set_minus_x's place); a
+//button in the page's blue; text in the 13, 16 or 24 px font (font = 13, 16, 24)
+#define UI_PAGE_TEXT_DIM      0x009A9A9A
+void ui_page_row(uint32 x, uint32 y, const char *label, const char *value, int tone, int step, int part, int pressed);
+void ui_page_button(uint32 x, uint32 y, uint32 w, uint32 h, const char *label, int pressed);
+void ui_page_text(uint32 x, uint32 y, uint32 colour, int font, const char *s);
+
 //The Settings screen, modal until Back; leaves the screen as it found it (rebuilt after Restore default settings)
 void ui_settings_run(void);
 

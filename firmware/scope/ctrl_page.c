@@ -21,6 +21,9 @@
 #include "spec_fmt.h"
 #include "bode_view.h"
 #include "pc_hooks.h"
+#include "pc_hal.h"
+#include "eye_view.h"
+#include "ui_eye.h"
 
 #define CP_XC               (UI_BAR_X + UI_BAR_W / 2)
 #define CP_EDGE_COLOR       0x00505050
@@ -88,13 +91,18 @@ static void cp_value_button(uint32 y, const char *l1, const char *l2, const char
   cp_text_c(&font_2, CP_XC, y + (l2 ? 32 : 27), value);
 }
 
+//canfd-ui: the Scope's view, the CAN FD eye counted as the Display fold-out's third choice
+static int cp_scope_view(void)
+{
+  return eye_view_active() ? UI_VIEW_EYE : scopesettings.xymodedisplay ? UI_VIEW_XY : UI_VIEW_NORMAL;
+}
+
 static void cp_display_button(int active)
 {
   int sp = ctrl_page_spectrum();
 
-  cp_value_button(UI_CTRL_DISPLAY_Y, "Display", 0,
-                  ui_display_value(sp, sp ? spectrum_view() : (scopesettings.xymodedisplay ? UI_VIEW_XY : UI_VIEW_NORMAL),
-                                   phosphor_switch()), active);
+  cp_value_button(UI_CTRL_DISPLAY_Y, "Display", 0, ui_display_value(sp, sp ? spectrum_view() : cp_scope_view(),
+                                                                    phosphor_switch()), active);
 }
 
 static void cp_analysis_button(int active)
@@ -106,6 +114,16 @@ static void cp_analysis_button(int active)
     spectrum_param_text(SPEC_P_FFT, t);
     fmt_str(t + strlen(t), " pt");
     cp_value_button(UI_CTRL_ANALYSIS_Y, "Analyse", 0, t, active);
+  }
+  else if(eye_view_active())
+  {
+    //canfd-ui: the eye's analysis control is its setup page (Trace style does not apply there); the value line is the
+    //rate of the phase shown
+    eye_cfg c;
+
+    pc_hal_eye_cfg_get(&c);
+    ui_eye_ctrl_value(t, &c);
+    cp_value_button(UI_CTRL_ANALYSIS_Y, "Eye", "setup", t, active);
   }
   else if(scopesettings.xymodedisplay || pc_glue_sample_peak())
   {
@@ -191,7 +209,7 @@ void ctrl_page_draw(void)
 #define CP_ICON_SPECTRUM    4
 #define CP_ICON_WATERFALL   5
 #define CP_ICON_DENSITY     6
-
+#define CP_ICON_EYE         7     //canfd-ui
 //A clean square trace
 static void cp_icon_trace(uint32 x, uint32 y, uint32 color)
 {
@@ -214,6 +232,7 @@ static void cp_icon(int icon, uint32 x, uint32 y)
   static const uint8 bars[8]    = { 3, 5, 16, 6, 4, 10, 3, 2 };
   static const uint8 dots[8]    = { 16, 13, 6, 3, 5, 11, 15, 17 };
   static const uint32 stripes[4] = { 0x00000090, 0x000090FF, 0x00FFFF00, 0x00FF4000 };
+  static const uint8 eye_a[6][2] = { { 0, 17 }, { 3, 17 }, { 8, 3 }, { 16, 3 }, { 21, 17 }, { 23, 17 } };
   uint32 i;
 
   switch(icon)
@@ -249,6 +268,16 @@ static void cp_icon(int icon, uint32 x, uint32 y)
       }
       break;
 
+    case CP_ICON_EYE:
+      //Two bit transitions crossing twice: the open eye between x 8 and 16 (canfd-ui)
+      display_set_fg_color(0x0000E0A0);
+      for(i = 0; i < 5; i++)
+      {
+        display_draw_line(x + eye_a[i][0], y + eye_a[i][1], x + eye_a[i + 1][0], y + eye_a[i + 1][1]);
+        display_draw_line(x + eye_a[i][0], y + 20 - eye_a[i][1], x + eye_a[i + 1][0], y + 20 - eye_a[i + 1][1]);
+      }
+      break;
+
     case CP_ICON_DENSITY:
       for(i = 0; i < 8; i++)
       {
@@ -272,7 +301,7 @@ static void cp_icon(int icon, uint32 x, uint32 y)
 #define CP_ROW_VALUE2       3     //- and + at the ends: the half tapped steps down or up
 #define CP_ROW_ACTION       4
 
-#define CP_F_DISPLAY        0     //Scope: Normal, X-Y | Phosphor, Persistence, Palette, Clear
+#define CP_F_DISPLAY        0     //Scope: Normal, X-Y, CAN FD eye | Phosphor, Persistence, Palette, Clear
 #define CP_F_TRACE          1     //Scope: Trace style
 #define CP_F_SPEC_DISPLAY   2     //Spectrum: Spectrum, Waterfall, Density
 #define CP_F_ANALYSE        3     //Spectrum: Analyse, FFT length, Window, Average | Scale, Ref level, Reset
@@ -325,8 +354,9 @@ static void cp_build(cp_fold *d)
   {
     case CP_F_DISPLAY:
       d->title = "Display";
-      cp_add(d, CP_ROW_CHOICE, ui_view_names[UI_VIEW_NORMAL], !scopesettings.xymodedisplay, CP_ICON_NORMAL);
-      cp_add(d, CP_ROW_CHOICE, ui_view_names[UI_VIEW_XY], scopesettings.xymodedisplay, CP_ICON_XY);
+      cp_add(d, CP_ROW_CHOICE, ui_view_names[UI_VIEW_NORMAL], cp_scope_view() == UI_VIEW_NORMAL, CP_ICON_NORMAL);
+      cp_add(d, CP_ROW_CHOICE, ui_view_names[UI_VIEW_XY], cp_scope_view() == UI_VIEW_XY, CP_ICON_XY);
+      cp_add(d, CP_ROW_CHOICE, ui_view_names[UI_VIEW_EYE], cp_scope_view() == UI_VIEW_EYE, CP_ICON_EYE);   //canfd-ui
       sep = d->n;
 
       r = cp_add(d, CP_ROW_SWITCH, "Phosphor", phosphor_switch() && phosphor_available(), CP_ICON_PHOSPHOR);
@@ -469,22 +499,33 @@ static int cp_fold_tap(cp_fold *d, int row, int dir)
   switch(d->id)
   {
     case CP_F_DISPLAY:
-      if(row < 2)
+      //canfd-ui: the CAN FD eye starts as the host's EYE_CTRL start does (pc_hal_eye_ctrl: the Frequency response and
+      //spectrum views close, roll goes off; X-Y and the phosphor switch are kept for the way back); Normal and X-Y leave it
+      if(row == UI_VIEW_EYE)
       {
-        scopesettings.xymodedisplay = (row == 1) ? 1 : 0;
+        pc_hal_eye_ctrl(EYE_A_START);
         return 1;
       }
 
-      if(row == 2)
+      if(row < UI_VIEW_COUNT)
       {
-        if(!d->r[2].dim)
+        if(eye_view_active())
+          pc_hal_eye_ctrl(EYE_A_EXIT);
+        scopesettings.xymodedisplay = (row == UI_VIEW_XY) ? 1 : 0;
+        return 1;
+      }
+
+      if(row == UI_VIEW_COUNT)
+      {
+        if(!d->r[UI_VIEW_COUNT].dim)
           phosphor_set_switch(!phosphor_switch());
         return 0;
       }
 
       //Clear closes, so the picture can be seen refilling
-      phosphor_param_step((row == 3) ? PHOSPHOR_P_PERSIST : (row == 4) ? PHOSPHOR_P_PALETTE : PHOSPHOR_P_CLEAR);
-      return row == 5;
+      phosphor_param_step((row == UI_VIEW_COUNT + 1) ? PHOSPHOR_P_PERSIST : (row == UI_VIEW_COUNT + 2) ? PHOSPHOR_P_PALETTE :
+                          PHOSPHOR_P_CLEAR);
+      return row == UI_VIEW_COUNT + 3;
 
     case CP_F_TRACE:
       scopesettings.ACQ_trace = (uint8)row;
@@ -632,7 +673,15 @@ void ctrl_page_touch(void)
       break;
 
     case UI_CTRL_ANALYSIS:
-      if(!sp && (scopesettings.xymodedisplay || pc_glue_sample_peak()))
+      if(!sp && eye_view_active())
+      {
+        //canfd-ui: the eye's setup page; the page puts the screen back, the button shows the rate it left
+        cp_analysis_button(1);
+        tp_i2c_wait_for_touch_release();
+        eye_setup_run();
+        cp_analysis_button(0);
+      }
+      else if(!sp && (scopesettings.xymodedisplay || pc_glue_sample_peak()))
         tp_i2c_wait_for_touch_release();
       else
         cp_fold_run(sp ? CP_F_ANALYSE : CP_F_TRACE, cp_analysis_button);

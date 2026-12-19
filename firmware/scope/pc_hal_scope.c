@@ -2094,7 +2094,7 @@ int32_t pc_hal_spectrum_read(int ch, uint32_t first, uint32_t max_bins, uint8_t 
 
 //fw 0.2.66: the Bode plot (bode_view.c) is a mode too: it draws the trace area, takes its touches and AUTO SET
 int pc_glue_spectrum_display(void) { return bode_view_display() || eye_view_display() || spectrum_display(); }
-int pc_glue_spectrum_touch(void)   { return bode_view_touch() || spectrum_touch(); }
+int pc_glue_spectrum_touch(void)   { return bode_view_touch() || eye_view_touch() || spectrum_touch(); }   //canfd-ui: the eye
 int pc_glue_autoset(void)          { return bode_view_autoset() || spectrum_autoset(); }
 int pc_glue_autoset_running(void)  { return bode_view_auto_running() || spectrum_auto_running(); }
 
@@ -2825,7 +2825,8 @@ static void pc_acq_chip_follow(void)
 static void pc_right_bar_follow(void)
 {
   DISPLAYDATA save;
-  uint8       sp = (uint8)(pc_spectrum_on() | (bode_view_active() << 1));   //fw 0.2.66: the Bode plot too
+  uint8       sp = (uint8)(pc_spectrum_on() | (bode_view_active() << 1) |   //fw 0.2.66: the Bode plot too
+                           (eye_view_active() << 2));                     //canfd-ui: the eye's CTRL slot ("Eye setup")
 
   if(sp == pc_bar_spectrum)
     return;

@@ -4,7 +4,9 @@
 //
 // A display mode of its own (GET_STATUS display_mode 6): the trace area shows the cumulative eye of the captures the
 // scope's RUN acquisition delivers, folded by eye_core.c, with the mask, the threshold and the live counters. Entered and
-// left from the host (EYE_CTRL start / exit) in this phase; any main-menu mode row, SET_VIEW MODE and roll leave it.
+// left from the host (EYE_CTRL start / exit) and, since canfd-ui, by touch: the CTRL page's Display fold-out (the
+// "CAN FD eye" choice), the button row on the eye screen (Pause / Resume, Reset, Setup, Exit) and the setup page
+// (eye_setup.c); any main-menu mode row, SET_VIEW MODE and roll leave it.
 //----------------------------------------------------------------------------------------------------------------------------------
 
 #ifndef EYE_VIEW_H
@@ -20,5 +22,7 @@ eye_state *eye_view_engine(void);          //the engine's state (lazily initiali
 void       eye_view_new_data(void);        //a capture (UI or host) refilled the trace buffers
 int        eye_view_display(void);         //the UI pass: fold a new capture, draw the trace area; 0 when not shown
 void       eye_view_exit(void);            //leave the view (the data stays readable until the next start or reset)
+int        eye_view_touch(void);           //canfd-ui: a touch in the trace area while shown (1 = taken)
+void       eye_setup_run(void);            //canfd-ui: the setup page (eye_setup.c), modal until Back
 
 #endif

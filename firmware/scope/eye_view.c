@@ -7,6 +7,9 @@
 // 2 x 2 pixel blocks through a heat palette, the UI grid, threshold and band, the mask outline (red once it has hits), the
 // recommended sample point, and the counters as text. RUN accumulates, STOP freezes (no new captures arrive).
 //
+// canfd-ui: the button row at the bottom right of the plot (Pause / Resume, Reset, Setup, Exit; ui_eye.h) and its touch
+// (eye_view_touch, pc_glue_spectrum_touch); the actions run pc_hal_eye_ctrl, the function EYE_CTRL runs.
+//
 // Not benched: CPU time per capture, the record length the UI captures have (scopesettings.samplecount), the decimated
 // records' 8-bit trace buffers, inverted channels (the table is not inverted) [U].
 //----------------------------------------------------------------------------------------------------------------------------------
@@ -24,6 +27,8 @@
 #include "pc_cmds.h"
 #include "spec_fmt.h"
 #include "ui_fmt.h"
+#include "ui_eye.h"
+#include "touchpanel.h"
 
 //The buffers (design section 5): 145,600 + 32,768 + 16,384 + 2,184 B in .bss, the two tables, the palette
 static uint16_t  ev_map[EYE_W * EYE_H] __attribute__((aligned(8)));
@@ -348,12 +353,43 @@ static void ev_draw_text(const eye_result *r)
   p = fmt_str(p, "  TIE ");
   p = ev_fixed(p, r->tie_rms_ps / 100, 1);
   fmt_str(p, " ns rms");
-  ev_text(EV_X0 + 6, EV_Y0 + EV_PH - 18, WHITE_COLOR, t);
+  ev_text(EV_X0 + 6, UI_EYE_NUMBERS_Y, WHITE_COLOR, t);     //canfd-ui: above the button row
 
   //Warning, top middle
   w = ev_warning(r->warn);
   if(w)
     ev_text(EV_X0 + EV_PW / 2 + 60, EV_Y0 + 4, YELLOW_COLOR, w);
+}
+
+//----------------------------------------------------------------------------------------------------------------------------------
+// canfd-ui: the button row (ui_eye.h), in the full-screen pages' blue (ui_settings_ui.c); a button with no action now (Done)
+// is drawn with grey text
+
+#define EV_BTN_FILL     0x000F2447
+#define EV_BTN_EDGE     0x001F3A66
+#define EV_BTN_PRESSED  0x00CCCCCC
+
+static void ev_button(int b, int pressed)
+{
+  const char *label = ui_eye_btn_label(b, ev.state);
+  uint32      x = UI_EYE_BTN_X(b), y = UI_EYE_BTN_Y;
+  int         inert = (b != UI_EYE_B_SETUP) && (ui_eye_btn_action(b, ev.state) == EYE_A_STATUS);
+
+  display_set_fg_color(pressed ? EV_BTN_PRESSED : EV_BTN_FILL);
+  display_fill_rounded_rect(x, y, UI_EYE_BTN_W, UI_EYE_BTN_H, 4);
+  display_set_fg_color(pressed ? EV_BTN_PRESSED : EV_BTN_EDGE);
+  display_draw_rounded_rect(x, y, UI_EYE_BTN_W, UI_EYE_BTN_H, 4);
+  display_set_fg_color(pressed ? BLACK_COLOR : inert ? 0x00909090 : WHITE_COLOR);
+  display_set_font(&font_3);
+  display_text(x + (UI_EYE_BTN_W - ui_text_width(&font_3, label)) / 2, y + (UI_EYE_BTN_H - 16) / 2, (int8 *)label);
+}
+
+static void ev_draw_buttons(void)
+{
+  int b;
+
+  for(b = 0; b < UI_EYE_BUTTONS; b++)
+    ev_button(b, 0);
 }
 
 int eye_view_display(void)
@@ -400,9 +436,61 @@ int eye_view_display(void)
   }
 
   ev_draw_text(&r);
+  ev_draw_buttons();
 
   display_set_source_buffer(displaybuffertmp);
   display_set_screen_buffer((uint16 *)maindisplaybuffer);
   display_copy_rect_to_screen(2, 48, 728, 432);
+  return 1;
+}
+
+//----------------------------------------------------------------------------------------------------------------------------------
+// canfd-ui: a touch in the trace area while the eye shows. The buttons act on release with the finger still on them (as
+// the fold-out rows); every other touch in the plot does nothing (the Scope's tap zoom and drags have nothing to act on
+// here: time base and levels come from the ACQ and channel menus, the eye's own values from Setup)
+
+int eye_view_touch(void)
+{
+  int    b;
+  uint8  a;
+  uint32 lx, ly;
+
+  if(!eye_view_active())
+    return 0;
+
+  b = ui_eye_btn_at(xtouch, ytouch);
+  a = (b >= 0) ? ui_eye_btn_action(b, ev.state) : EYE_A_STATUS;
+
+  if((b < 0) || ((b != UI_EYE_B_SETUP) && (a == EYE_A_STATUS)))
+  {
+    tp_i2c_wait_for_touch_release();
+    return 1;
+  }
+
+  display_set_screen_buffer((uint16 *)maindisplaybuffer);
+  ev_button(b, 1);
+
+  lx = xtouch;
+  ly = ytouch;
+  while(havetouch)
+  {
+    lx = xtouch;
+    ly = ytouch;
+    tp_i2c_read_status();
+  }
+
+  ev_button(b, 0);
+
+  if(ui_eye_btn_at(lx, ly) != b)
+    return 1;
+
+  if(b == UI_EYE_B_SETUP)
+    eye_setup_run();
+  else
+    pc_hal_eye_ctrl(a);
+
+  //The new state at once (the label of the first button, the counters after Reset); the right bar follows the mode in
+  //pc_glue_ui_service (pc_right_bar_follow) after Exit
+  eye_view_display();
   return 1;
 }
