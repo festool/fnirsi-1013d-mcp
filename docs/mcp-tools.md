@@ -399,6 +399,13 @@ are not in the verdict, the mask hits, the failed waveforms, the TIE or the grad
 false shows the unfiltered numbers; a change clears the map and counters; not saved). A firmware before 0.4.14 has no `excluded` and
 refuses `ack_filter`.
 
+**Record-start guard (fw 0.4.15, no protocol change).** The eye engine ignores the first 2 samples of every record: in a full-depth capture
+(16382 samples) they are the signal two words after the record's end, not its start (the FPGA write runs on and overwrites the oldest ring word).
+Nothing to set and no new field; a false first edge, the -0.15 UI pillar and a 90 ns TIE outlier are gone from the eye result and quality. `scope_capture`
+and the other readers still return those two samples as they come: expect the first two volts values of a full-depth capture to differ from the rest
+(the level two words after the end); drop them in your own analysis, or capture 16380 samples or fewer. The simulator's `eye_signal` takes `stale_start` (2) to
+reproduce it. A firmware before 0.4.15 folds the false edge. The Quality overlay now dims the plot behind its panel to a sixteenth (display only).
+
 **`acquisition_control`** (tier 1). Low-level control for agents that want to arm, do something else (e.g.
 fire the detector, or let the person cause the event), then wait. From protocol 1.30 the armed single, once done,
 stays readable with `fetch_waveform` until the next `arm`, even if the person presses RUN or STOP meanwhile.

@@ -118,6 +118,10 @@ QUALITY_LEN, QSET_LEN = 128, 16
 #: region is left out of the fold, the TIE and the edge statistics when the record shows something after the region, or when its
 #: residual from the grid of the other edges is over a bit / ACK_RES_DIV; ack_edges / ack_hits count what it would have added
 ACK_RES_DIV = 10
+#: fw 0.4.15, the record-start guard (eye_core.h EYE_REC_GUARD; docs/plans/canfd-eye-render.md section 20): the first samples of a record
+#: (word 0 of a full-depth record, overwritten by the write that runs on after the record's end) are taken into no edge detection,
+#: level measurement, edge profile, fold, TIE or mask test; times stay on the record's own axis
+REC_GUARD = 2
 #: the validity gate of the signal quality (eye_core.h EYE_QG_*): why the badge says COLLECTING or N/A instead of a grade
 QG_OK, QG_FEW, QG_AUTO, QG_COOL, QG_RATE, QG_NODATA, QG_CLIP = 0, 1, 2, 3, 4, 5, 6
 QG_NAMES = ("ok", "few_waveforms", "auto_setup_measuring", "re_measure_cooldown", "rate_mismatch", "no_data_phase", "clipped")
@@ -1223,6 +1227,8 @@ class EyeEngine:
         self.q_overlay = 0
         self.lvl_lo = self.lvl_hi = self.lvl_ok = self.lvl_probe = 0
         self.ack_filter = 1      # fw 0.4.14: the ACK edge filter (on by default, kept when the counters are cleared, never saved)
+        self.rec_guard = REC_GUARD   # fw 0.4.15: the record-start guard in samples (not on the wire, never saved; tests may set 0)
+        self._rg = 0
         self.clear_counts()
         self.relv = 0    # fw 0.4.12: how many times the level watch measured the levels again (simulator and tests)
         self.reest = 0   # fw 0.4.9: how many times the rate watch replaced the data rate (simulator and tests; not on the wire)
@@ -1286,6 +1292,8 @@ class EyeEngine:
         ch1 = np.asarray(ch1, dtype=np.int64)[:MAX_SAMPLES]
         ch2 = np.asarray(ch2, dtype=np.int64)[:MAX_SAMPLES]
         n = len(ch1)
+        g = self.rec_guard if n >= self.rec_guard + 2 else 0   # fw 0.4.15: the record-start guard
+        self._rg = g
         lut1 = np.asarray(lut1, dtype=np.int64)
         lut2 = np.asarray(lut2, dtype=np.int64)
         tn = bit_q16(c.nominal_bps, sample_ps)
@@ -1297,10 +1305,10 @@ class EyeEngine:
             self._warn |= W_FEW_SPU
 
         a, la = (ch2, lut2) if c.probe == PROBE_CH2 else (ch1, lut1)
-        clip = bool(np.any((a == 0) | (a == 255)))
+        clip = bool(np.any((a[g:] == 0) | (a[g:] == 255)))
         v = la[a]
         if c.probe == PROBE_DIFF:
-            clip = clip or bool(np.any((ch2 == 0) | (ch2 == 255)))
+            clip = clip or bool(np.any((ch2[g:] == 0) | (ch2[g:] == 255)))
             v = v - lut2[ch2]
         self.work = np.clip(v, -32768, 32767)
         if clip:
@@ -1319,7 +1327,8 @@ class EyeEngine:
         self._cap_hits = 0
         self._folded = 0
 
-        et, ep, overflow = edges(self.work, c.threshold_mv, c.hysteresis_mv)
+        et, ep, overflow = edges(self.work[g:], c.threshold_mv, c.hysteresis_mv)
+        et = et + (g << 16)      # fw 0.4.15: back onto the record's axis
         m = len(et)
         self.nedges = m
         self._et = [int(x) for x in et]
@@ -1344,7 +1353,7 @@ class EyeEngine:
                 j1 = j0
                 while j1 + 1 < m and self._et[j1 + 1] - self._et[j1] <= idle:
                     j1 += 1
-                started = j0 > 0 or self._et[j0] > idle
+                started = j0 > 0 or self._et[j0] - (g << 16) > idle
                 ended = j1 < m - 1 or (n << 16) - self._et[j1] > idle
                 self._segment(j0, j1, started, ended)
                 j0 = j1 + 1
@@ -1373,10 +1382,11 @@ class EyeEngine:
     def _auto_measure(self, tc: np.ndarray) -> None:
         """auto_measure: the probe's mV (16 mV bins from AUTO_LO_MV) and the trigger channel's codes; on two levels the
         configuration takes them and the map and counters start again."""
-        b = self.work - AUTO_LO_MV
+        g = self._rg   # fw 0.4.15: the record-start guard
+        b = self.work[g:] - AUTO_LO_MV
         b = b[(b >= 0) & (b < AUTO_BINS * 16)] >> 4
         hv = np.bincount(b, minlength=AUTO_BINS)
-        hc = np.bincount(np.asarray(tc, np.int64), minlength=256)
+        hc = np.bincount(np.asarray(tc, np.int64)[g:], minlength=256)
         self.auto_caps += 1
         st, nc = 0, None
         lv = two_levels(hv, AUTO_BINS, (AUTO_MIN_SEP_MV + 15) // 16)
@@ -1457,7 +1467,8 @@ class EyeEngine:
             return
         if self.captures % LVWATCH_EVERY:
             return
-        b = self.work - AUTO_LO_MV
+        g = self._rg   # fw 0.4.15: the record-start guard
+        b = self.work[g:] - AUTO_LO_MV
         b = b[(b >= 0) & (b < AUTO_BINS * 16)] >> 4
         hv = np.bincount(b, minlength=AUTO_BINS)
         lv = two_levels(hv, AUTO_BINS, (AUTO_MIN_SEP_MV + 15) // 16)
@@ -1490,7 +1501,7 @@ class EyeEngine:
         if not ns or nc is None:
             return
         nc.auto_status = (st & ~(AUTO_MASK_WARN | AUTO_NO_SIGNAL)) | ns
-        hc = np.bincount(np.asarray(tc, np.int64), minlength=256)
+        hc = np.bincount(np.asarray(tc, np.int64)[g:], minlength=256)
         tl = two_levels(hc, 256, AUTO_MIN_SEP_CODES)
         if tl:
             self.auto_trig_code = div_round(tl[0] + tl[1] - 16, 32)
@@ -1692,7 +1703,7 @@ class EyeEngine:
         ets = [int(x) for x in et]
         for i in range(m):
             cs = (ets[i] + 32768) >> 16
-            if cs < half or cs + half > n:
+            if cs < self._rg + half or cs + half > n:   # fw 0.4.15: nothing of the guarded samples in a profile
                 continue
             if i + 1 < m and ets[i + 1] - ets[i] < ahead:
                 continue
@@ -2185,6 +2196,10 @@ class CanFdSignal:
     #: extra delay of the ACK edge after the CRC delimiter, uniform in this range: the ACK is driven by the receivers
     #: on their own nominal bit timing behind the loop delay, so it is off the data-phase grid by a random fraction
     ack_delay_ns: tuple[float, float] = (0.0, 0.0)
+    #: fw 0.4.15: the first samples of every record are not the signal's (real hardware: the write runs on after the record's end and
+    #: overwrites the ring's oldest word, the record's word 0 = 2 samples). They are what the bus shows two words after the record's
+    #: end instead. 0 = off (the records are clean, as before); 2 = what the scope delivers
+    stale_start: int = 0
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> CanFdSignal:
@@ -2328,12 +2343,18 @@ def synth_capture(sig: CanFdSignal, rng: np.random.Generator, n: int = 16382, sa
     scale1 = scale1 or ChannelScale()
     scale2 = scale2 or ChannelScale()
     dt = sample_ps / 1000 / oversample
-    vd = synth_diff(sig, rng, n * sample_ps / 1000, dt, start=start)
+    ns = sig.stale_start
+    xt = ns + 2 if ns else 0            # fw 0.4.15: samples past the record's end, where the stale start samples come from
+    vd = synth_diff(sig, rng, (n + xt) * sample_ps / 1000, dt, start=start)
     vd = front_end(vd, dt, sig.bandwidth_mhz)
     off = int(rng.integers(0, oversample))
-    vd = vd[off::oversample][:n]
-    if len(vd) < n:
-        vd = np.concatenate([vd, np.full(n - len(vd), vd[-1])])
+    vd = vd[off::oversample][:n + xt]
+    if len(vd) < n + xt:
+        vd = np.concatenate([vd, np.full(n + xt - len(vd), vd[-1])])
+    if ns:
+        # one word (2 samples) of the ring lies between the record's last sample and the overwriting word: the bus two words on
+        vd[:ns] = vd[n + 2:n + 2 + ns]
+    vd = vd[:n]
     noise = sig.noise_mv / 1000
     vh = sig.common_mode_v + vd / 2 + rng.normal(0, noise, n)
     vl = sig.common_mode_v - vd / 2 + rng.normal(0, noise, n)
@@ -2377,6 +2398,12 @@ _RAMPS = (
      (970, 200, 255, 150), (1000, 255, 255, 255)),
 )
 _LG_FRAC = np.array([round(256 * math.log2(1 + m / 64)) for m in range(64)], np.int64)
+
+
+def q_overlay_dim565(px):
+    """The quality overlay's dimming of what is behind its panel (eye_view.c ev_draw_q_overlay): every RGB565 colour channel to a
+    sixteenth (fw 0.4.15; 0.4.13 / 0.4.14: a quarter, ``(px >> 2) & 0x39E7``). The panel's frame and texts are drawn on top."""
+    return (np.asarray(px, np.int64) >> 4) & 0x0861
 
 
 def palette565(display: int = 0, levels: int = LEVELS) -> np.ndarray:
@@ -2821,6 +2848,9 @@ SCENARIOS: dict[str, tuple[dict[str, Any], dict[str, Any]]] = {
                          {"phase": PHASE_DATA, "data_bps": 5_000_000}),
     "data_2M_late_ack": ({"noise_mv": 8, "jitter_ns": 3, "ack_delay_ns": (150, 150), "data_bytes": (2, 6)},
                          {"phase": PHASE_DATA}),
+    # fw 0.4.15: the first word of every record is the signal two words after its end (a full-depth record on real hardware); the
+    # record-start guard keeps the false edge near sample 1 out of the fold, the TIE and the mask test
+    "data_2M_stale_start": ({"noise_mv": 8, "jitter_ns": 3, "stale_start": 2}, {"phase": PHASE_DATA}),
     "data_2M_wrong_rate": ({"data_bps": 2_000_000, "noise_mv": 6}, {"phase": PHASE_DATA, "data_bps": 2_500_000}),
 }
 

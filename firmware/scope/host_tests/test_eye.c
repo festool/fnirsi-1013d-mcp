@@ -3014,6 +3014,169 @@ static void test_quality_gate(void)
   printf("  gate after the clip hold: %u (grade %u)\n", q.gate, q.grade);
 }
 
+//----------------------------------------------------------------------------------------------------------------------------------
+// fw 0.4.15: the record-start guard (eye_core.h EYE_REC_GUARD). A full-depth record's first word (2 samples) is the signal two words
+// after the record's end, not the signal of its start (docs/plans/canfd-eye-render.md section 20)
+
+//The threshold crossing of a 0 <-> 2000 mV step between two samples (threshold 700 mV): 0.35 of the way up, 0.65 of the way down (Q16)
+#define EDGE_RISE_FRAC  22937
+#define EDGE_FALL_FRAC  42598
+
+//Hand-made record: n samples of one level (code 128 = 0 mV in both channels), the first `stale` ones at code `hi`; returns the edges found
+static uint32_t guard_flat(uint32_t guard, uint32_t stale, uint8_t hi, uint32_t n, uint32_t *warn, int32_t *t0)
+{
+  eye_cfg  c;
+  uint32_t i;
+
+  lut_init();
+  eye_cfg_defaults(&c, EYE_PROBE_DIFF);
+  c.flags |= EYE_FLAG_AUTO_OFF;
+  start(&c);
+  st.rec_guard = (uint8_t)guard;
+
+  for(i = 0; i < n; i++)
+  {
+    ch1[i] = (i < stale) ? hi : 128;
+    ch2[i] = 128;
+  }
+
+  eye_add_capture(&st, ch1, ch2, n, 5000, lut, lut);
+  *warn = st.warn;
+  *t0   = st.nedges ? edges[0].t : 0;
+  return st.nedges;
+}
+
+//A data-phase record (8 Mb/s, 25 samples per bit) that starts mid-frame: the first real edge crosses the threshold at sample 22.9, and the
+//record's first 2 samples are the opposite level (a stale word): the false edge at 1.65 is 0.85 UI before it (inside the grid's tolerance)
+static void guard_capture(uint32_t seed, int stale)
+{
+  uint32_t n = 3000, i;
+
+  memset(&bl, 0, sizeof(bl));
+  bl_add(&bl, 0, 25.0, 1);
+  bl_add(&bl, 1, 25.0, 1);
+  bl_random(&bl, 25.0, 150, seed);
+  render(&bl, 4.2, n, 6.0, 20.0, seed + 3);
+
+  if(stale)
+    for(i = 0; i < 2; i++)
+      ch1[i] = (ch1[2] < 178) ? 228 : 128;        //the other level than sample 2's
+
+  eye_add_capture(&st, ch1, ch2, n, 5000, lut, lut);
+}
+
+static void test_rec_guard(void)
+{
+  eye_cfg    c;
+  eye_result r0, r2;
+  uint32_t   nedges, warn, k;
+  int32_t    t0, t0_off = 0;
+
+  //The state starts with the guard on, 2 samples
+  T_EQ(EYE_REC_GUARD, 2);
+  lut_init();
+  eye_cfg_defaults(&c, EYE_PROBE_DIFF);
+  start(&c);
+  T_EQ(st.rec_guard, EYE_REC_GUARD);
+
+  //(a) boundary: a stale word (2 samples) high, the rest low: edge at 1.5 without the guard, none with the default; one sample of guard
+  //is not enough (the pair 1, 2 is still looked at), two are, a third stale sample (a longer overwrite) is an edge at 2.5 again
+  nedges = guard_flat(0, 2, 228, 2000, &warn, &t0);
+  T_EQ(nedges, 1);
+  T_EQ(t0, (1 << 16) + EDGE_FALL_FRAC);
+  nedges = guard_flat(1, 2, 228, 2000, &warn, &t0);
+  T_EQ(nedges, 1);
+  nedges = guard_flat(EYE_REC_GUARD, 2, 228, 2000, &warn, &t0);
+  T_EQ(nedges, 0);
+  nedges = guard_flat(2, 3, 228, 2000, &warn, &t0);
+  T_EQ(nedges, 1);
+  T_EQ(t0, (2 << 16) + EDGE_FALL_FRAC);
+  nedges = guard_flat(3, 3, 228, 2000, &warn, &t0);
+  T_EQ(nedges, 0);
+
+  //(b) the same record with the 2 stale samples at the ADC end code: the clip warning is not raised by them with the guard
+  guard_flat(0, 2, 255, 2000, &warn, &t0);
+  T_TRUE(warn & EYE_W_CLIPPED);
+  guard_flat(EYE_REC_GUARD, 2, 255, 2000, &warn, &t0);
+  T_EQ(warn & EYE_W_CLIPPED, 0);
+  guard_flat(EYE_REC_GUARD, 0, 255, 2000, &warn, &t0);          //(a real end-code sample past the guard still counts: sample 5)
+  ch1[5] = 255;
+  eye_add_capture(&st, ch1, ch2, 2000, 5000, lut, lut);
+  T_TRUE(st.warn & EYE_W_CLIPPED);
+
+  //(c) the time axis is the record's own: a real edge between samples 99 and 100 is at 99.5 with and without the guard
+  for(k = 0; k < 2; k++)
+  {
+    uint32_t i;
+
+    guard_flat(k ? EYE_REC_GUARD : 0, 0, 128, 2000, &warn, &t0);
+    for(i = 100; i < 2000; i++)
+      ch1[i] = 228;
+    eye_add_capture(&st, ch1, ch2, 2000, 5000, lut, lut);
+    T_EQ(st.nedges, 1);
+    if(k)
+      T_EQ(edges[0].t, t0_off);
+    t0_off = edges[0].t;
+    T_EQ(edges[0].t, (99 << 16) + EDGE_RISE_FRAC);
+  }
+
+  //(d) a record shorter than the guard + 2 is taken whole (no negative length, no crash)
+  nedges = guard_flat(EYE_REC_GUARD, 2, 228, 3, &warn, &t0);
+  T_EQ(nedges, 1);
+
+  //(e) a data-phase record that starts inside a frame, a stale first word: without the guard the false edge (0.85 UI before the first
+  //real one) is on the data grid's tolerance and is folded: TIE far off, with it the first real edge starts the run
+  for(k = 0; k < 2; k++)
+  {
+    uint32_t seed;
+
+    ack_start(0);                                   //(the ACK filter off: only the guard differs)
+    st.rec_guard = (uint8_t)(k ? EYE_REC_GUARD : 0);
+
+    for(seed = 0; seed < 12; seed++)
+      guard_capture(200 + seed, 1);
+
+    eye_result_get(&st, k ? &r2 : &r0);
+  }
+  printf("  stale first word, 12 mid-frame records: guard off TIE pp %d ps, %u edges; on TIE pp %d ps, %u edges\n", (int)r0.tie_pp_ps,
+         (unsigned)r0.edges_used, (int)r2.tie_pp_ps, (unsigned)r2.edges_used);
+  {
+    //With the guard a stale first word changes nothing: the result of the same records without it is byte for byte the same
+    eye_result rn;
+    uint8_t    bn[EYE_RESULT_LEN], bs[EYE_RESULT_LEN];
+
+    ack_start(0);
+    for(k = 0; k < 12; k++)
+      guard_capture(200 + k, 0);
+    eye_result_get(&st, &rn);
+    eye_result_pack(&rn, bn);
+    eye_result_pack(&r2, bs);
+    T_TRUE(!memcmp(bn, bs, sizeof(bn)));
+  }
+  T_TRUE(r0.tie_pp_ps > 15000);
+  T_TRUE(r2.tie_pp_ps < 12000);                   //(the 9.9 ns left are the ramps' rise / fall crossings, the same without the stale word)
+  T_TRUE(r2.edges_used + 8 <= r0.edges_used);
+
+  //(f) the same records without the stale word: the guard changes nothing but the sample 0..1 it ignores (the same result bytes)
+  {
+    uint8_t b0[EYE_RESULT_LEN], b2[EYE_RESULT_LEN];
+    uint32_t seed;
+
+    for(k = 0; k < 2; k++)
+    {
+      ack_start(1);
+      st.rec_guard = (uint8_t)(k ? EYE_REC_GUARD : 0);
+
+      for(seed = 0; seed < 12; seed++)
+        guard_capture(300 + seed, 0);
+
+      eye_result_get(&st, &r0);
+      eye_result_pack(&r0, k ? b2 : b0);
+    }
+    T_TRUE(!memcmp(b0, b2, sizeof(b0)));
+  }
+}
+
 int main(void)
 {
   printf("test_eye: map %u B, work %u B, edges %u B, cols %u B, state %u B\n", (unsigned)EYE_MEM_MAP,
@@ -3054,6 +3217,7 @@ int main(void)
   test_quality_refl();
   test_ack_filter();
   test_quality_gate();
+  test_rec_guard();
 
   return t_report("test_eye");
 }

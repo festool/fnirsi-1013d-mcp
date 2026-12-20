@@ -12,6 +12,7 @@
 // canfd-render auto setup P3: the argument "hand" marks data_bps as set by hand (eye_cfg.rate_hand: not on the wire); the
 //         tail goes on with the data-rate estimate: u32 rate_caps, u32 total, then per standard rate u32 n1, u32 nfit,
 //         u32 sk, u64 sd (EYE_RATE_N of them)
+// fw 0.4.15: the argument "noguard" turns the record-start guard (EYE_REC_GUARD) off (it is on otherwise)
 // fw 0.4.14: the argument "nofilter" turns the ACK edge filter off (it is on otherwise); the argument "acks" ends the plain output with u32 ack_edges, u32 ack_hits
 // fw 0.4.13: the argument "quality" (with or instead of "hand") writes only the signal quality after the captures: the 128-byte
 //         body (eye_quality_pack), the edge histograms (2 x EYE_REFL_W x EYE_REFL_BINS bytes), u32 refl_n[2], i16 lvl_lo, i16
@@ -88,6 +89,8 @@ int main(int argc, char **argv)
   for(i = 1; i < (uint32_t)argc; i++)
     if(!strcmp(argv[i], "nofilter"))
       s.ack_filter = 0;                           //fw 0.4.14: the ACK edge filter off
+    else if(!strcmp(argv[i], "noguard"))
+      s.rec_guard = 0;                            //fw 0.4.15: the record-start guard off (what 0.4.14 did)
 
   for(i = 0; i < ncap; i++)
   {

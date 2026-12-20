@@ -101,7 +101,7 @@ for the percentile; fold as Classic (lines about 3 ms per capture), against a UI
   so most captures lack a started-and-ended data run. Suggestions only, not done: fold partial data runs, a longer
   record or a lower sample rate, a trigger on BRS.
 
-- **해결됨 (0.4.14)** (ACK edge filter, section 19). Short dark strokes right of the crossing, rising from the recessive rail to about 0.5-0.7 V and stopping (5 Mb/s,
+- **ACK edge filter (0.4.14, section 19) removed one cause of the pillar, not the one left on the owner's bus; the remaining pillar and the TIE outlier were the record-start stale word (0.4.15, section 20).** The ACK edge is real and the filter right for it (on the 2M pillar captures: margin 19 % -> 61 %), but the ACK was not the whole story: the same -0.15 UI signature (-65 .. -80 ns) also came from the first edge of a record. Short dark strokes right of the crossing, rising from the recessive rail to about 0.5-0.7 V and stopping (5 Mb/s, Short dark strokes right of the crossing, rising from the recessive rail to about 0.5-0.7 V and stopping (5 Mb/s,
   `features-render/current`). Not a DDA or phase-wrap bug: they are measured samples of a run's **last edge**, drawn
   joined by the lines. A run is folded from its first to its last grid edge, up to that edge's threshold crossing
   (`run_fold` s1 = floor(e[i1].t)), so of the last edge only the part below the threshold (0.7 V, hysteresis below)
@@ -674,6 +674,9 @@ vectors, simulator wire, old firmware, tools, host-rendered pixels); `docs/proto
 
 ## 19. ACK edge filter and validity gate (fw 0.4.14, protocol 1.39; not benched)
 
+> **Correction (fw 0.4.15, section 20)**: the ACK edge filter is right for the ACK edge, but the owner's bus showed a second, separate cause of the same -0.15 UI pillar and of the
+> 88 ns TIE: the first two samples of every full-depth record are not the signal's. Where this section says the ACK explains the pillar, read: one of two causes.
+
 **Problem** (real 2 Mb/s bus, fw 0.4.13): a "pillar" at 0.85 UI (-0.15 UI), 0 V up to just under the threshold, 77 hits of 14,830
 and 4 of 499 waveforms, margin -10 %, grade BAD; TIE pk-pk 92 ns (0.18 UI) at rms 4.5 ns. Hypothesis: the last edge of each data
 region is the ACK start edge, off the data grid (receivers drive the ACK on their own sample point plus the loop delay) but inside
@@ -751,3 +754,103 @@ filter changes the fold in every display mode, so on-device pictures differ by t
 (value to be read, not promised), the grade returns to GOOD if nothing else is wrong; (2) the first 10 waveforms show `COLLECTING n/10`; (3) an Auto re-measure shows
 `COLLECTING - re-measured` for its cooldown; (4) a wrong data rate by hand shows `N/A - rate mismatch` after 3 captures; (5) a clipped range
 shows `N/A - clipped`; (6) with the filter off through MCP the pillar returns (A/B on the same bus); (7) the overlay's new line fits.
+
+## 20. Record-start guard: the first word of a full-depth record is not the signal's (fw 0.4.15, protocol 1.39 unchanged; not benched)
+
+**Problem** (owner's real 2 Mb/s bus, fw 0.4.14 with the ACK filter on): the pillar at 0.85 UI (-0.15 UI), mask hits (4 of 499 waveforms) and
+grade BAD stayed, and the TIE pk-pk stayed at 88 ns. The ACK filter had been aimed at the last edge of each data region; the owner's raw
+captures (120 records, `/tmp/pillar`, 5 ns / sample, 16382 samples, 500 kb/s / 2 Mb/s) show the outliers are elsewhere.
+
+**Evidence** (offline, Python engine instrumented to log every TIE edge; reproduced by the owner's analysis and again here):
+- Run with the 0.4.14 engine (Auto levels, filter on): 4 edges with |residual| > 30 ns, all the **first edge of a run (pos 0)** at record
+  sample index 1 (t = 1.x), residual -73 .. -79 ns (about -0.15 UI of 500 ns). Not the last edge.
+- The raw samples: the first two samples (index 0, 1: one ring word, both cores) do not continue into the rest. Jumps of > 1 V between
+  consecutive samples, counted per index: 120 pillar records 64 (all at index 1 -> 2), 2M one-termination 21 of 40 (30 with > 0.3 V), 8M long
+  wire 148 of 300 (224 with > 0.3 V), all at 1 -> 2; indices 0 -> 1 and 2 -> 3 .. 29 -> 30 never (the whole-record mean is 0.0001 jumps per sample).
+  About half of the records show it because the stale word is a random level against the idle start: it is there in every record.
+- **What the two samples are**: the signal two words after the record's end. Differential level of sample 0 within 0.3 V of the record's
+  last sample in 120 / 120 pillar records and 40 / 40 on 2M one-termination (50 % against sample 2, 40 % against another record's end,
+  and the record's own sample-to-sample baseline at 3 samples is 98 %); for the 8M long wire, where the record end is locked to the trigger's bit
+  grid and an edge often sits right at the end, 61 % (22 % against an unrelated record) and in 89 of the 98 records that end inside an edge
+  the first word continues that edge's direction (73 / 98 for sample 2). Examples: a record ending on a rising edge (1.98 .. 2.30 V) begins
+  with 2.39, 2.38 V and then 0.11 V.
+- No such step later in the record: jumps over 0.3 V at 2 -> 3 .. 9 -> 10: none in 460 records (over 1 V at every index up to 40, and at the last 40: none except 1 -> 2).
+  Index 0 -> 1 has one jump over 0.3 V in the 8M set (an edge between the two cores' samples). The last diffs show edges only where the record ends on one (8M: 33 % of the
+  last diffs, because the record end is locked to the trigger's bit grid); a defect at the end is not excluded by this, only not seen.
+
+**Cause** (inference from the data and the RTL; not measured on the bench): the FPGA's write runs on a few words after the last word the record
+needs. `fpga/al3/README.md` section 11 (testbench) has the stop 0 .. 3 words after the post-trigger region. A full-depth record is
+`PC_FPGA_MAX_TOTAL` 16382 samples = **8191 of the 8192 ring words**, so with a stop two words late the write reaches ring word S - 1 (unused)
+and then S, the **oldest word of the record** (word 0 = samples 0, 1: cores B and A), and overwrites it with newer data. Nothing is wrong with
+the read: the dummy strobe (`FPGA_READ_DUMMY`, `fpga_bus.h`, fw 0.2.72) is made, the same `fpga_read_start` serves READ_RAW (the MCP
+`scope_capture`) and the UI / eye readout (`fpga_read_sample_data`, `pc_hal_trace_build`), and both read ring word S first; the stale first byte of
+the old pipeline lag is gone since 0.2.72. The 16-bit (decimation filter) layout is capped at `PC_DECIM_MAX_TOTAL` 8190 words = ring - 2, which agrees with a two-word stop (inference; the cap's own reason is not documented).
+Whether it is two words every time at every divider is not shown: at 200 MSa/s (divider 0, all the captures here) it is exactly one word (the
+two samples) in 460 records, never a second word. So: **the FPGA write stop (hardware / bitstream side) together with the firmware's 8191-word record**,
+not the software read path. A read-path fix would be wrong; the cleaner root fix is a record limit of 8190 words (16380 samples, or 8189 for a three-word stop) for
+full-depth captures (`PC_FPGA_MAX_TOTAL`, `EYE_PRESET_TOTAL`), which changes the wire limit and needs the bench; not done here.
+Pillar 4 of 120 records fold the false edge: the stale word equals the record's last level, the real first edge is 0.85 UI behind it
+(tolerance T / 5), and the first edge of a run with such a neighbour is accepted.
+
+**Guard** (`EYE_REC_GUARD` 2, `eye_state.rec_guard`; mirror `REC_GUARD`, `EyeEngine.rec_guard`): `eye_add_capture` (`add_capture`) takes no sample
+below index g of a record (g = 2, or 0 when the record is shorter than g + 2) into:
+- the edge detection (`eye_edges` on `work + g`, the edge times shifted back by g << 16: **the record's own time axis is kept**, so the
+  rate, the TIE and the edge intervals are the same numbers as before; the first pair looked at is (g, g + 1));
+- the segment test "started" (the distance of the first edge is counted from sample g);
+- the level histograms of Auto setup and the level watch (voltage and trigger code), the clip flag (end codes in the guarded samples do not raise
+  `EYE_W_CLIPPED`), the edge profiles (`refl_add`: the window must start at g or later);
+- by consequence the fold, the clock fit, the TIE, the mask test and the map (they only touch the samples between a run's first and last edge).
+The guard is always on, in the engine, not on the wire (no protocol change: GET_RESULT / GET_QUALITY / SET_* bytes unchanged; nothing saved,
+SD 709 unchanged). `eye_cli noguard` and `EyeEngine.rec_guard = 0` give the 0.4.14 behaviour for comparisons. g = 2 samples is one word at every legacy rate; in
+the 16-bit layout it is two samples of which one is valid (the loss is two of up to 8190 samples). Size chosen from the data: a second word is never stale (0 jumps at
+3 -> 4 in 460 records); a third guard sample would protect against nothing seen. If a bitstream's stop moves
+to three words the guard must go to 4. An edge exactly between samples 1 and 2 is lost (it is the artefact).
+
+**Before / after on the real captures** (Python = C bit for bit; Auto levels, 500 kb/s nominal; "filter" = the 0.4.14 ACK filter):
+
+| set | filter | guard | mask hits | TIE pk-pk | margin | grade | edges used |
+|---|---|---|---|---|---|---|---|
+| pillar bus 2M, 120 records | off | off | 0 | 88.5 ns | +19 % | WARN | 4572 |
+| | off | on | 0 | 82.5 ns | +19 % | WARN | 4568 |
+| | on | off | 0 | 88.6 ns | +61 % | GOOD | 4562 |
+| | **on** | **on** | 0 | **9.7 ns** | +61 % | GOOD | 4558 |
+| 2M one-termination, 40 | on | off / on | 0 / 0 | 72.5 / 72.5 ns | +16 % | WARN | 1401 / 1401 |
+| 8M long wire, 300 | on | off / on | 0 / 0 | 10.0 / 10.0 ns | +20 % | GOOD | 48368 / 48366 |
+
+- TIE rms on the pillar bus 4.40 -> 3.73 ns; eye width 0.962 -> 0.967 UI. Largest TIE residual on the pillar records: 79.2 ns -> 4.9 ns
+  (filter on). With the filter off the guard leaves three **last-edge (ACK)** outliers of -64 .. -73 ns (records 15, 65, 107): the two defects
+  were both present on this bus and each has its fix (the ACK filter moves the margin 19 -> 61 %, the guard the TIE 88 -> 9.7 ns).
+- Edges excluded by the guard: 4 of 4562 on the pillar bus (exactly the four first-edge outliers), 0 on 2M one-termination, 2 of 48,368 on 8M (records 96 and 156).
+- **Mask hits are 0 in every combination, also without the guard**: the owner's 4 hits of 499 waveforms (0.8 %) are not reproduced offline on these 120
+  records (expected about one; the hit needs the stale stub to reach the mask of that run). The effect shown here is the TIE and the removed off-grid
+  edges; the mask-hit and BAD symptom is demonstrated in the simulator (`data_2M_stale_start`, TIE 158 ns, grade WARN without the guard,
+  27.5 ns GOOD with it) and in the host test (12 mid-frame records: TIE pk-pk 19.2 -> 9.9 ns, 12 false edges removed), and is open for the bench.
+- 2M one-termination keeps its own 72 ns TIE (a +-36 ns two-sided split, not related to this).
+
+**Correction of 0.4.14 and what is not confirmed**:
+- Section 6 and 19 attributed the pillar to the ACK edge alone. The ACK edge is real and its filter is right (above), but on the owner's bus the
+  pillar that remained after it, and its 88 ns TIE, came from the first edge of the record. Section 19 stays as written for the ACK.
+- The 0.4.14 report's "only off-grid edge of the 8M set, +12.9 ns" is an ACK edge (the filter moved 16.4 -> 10.0 ns); after the guard the largest
+  8M residual is 5.5 ns in both runs, so the guard does **not** explain it. The earlier "8M 1 of 646 single mask hit" cannot be reproduced in the 300 records
+  here with any combination (0 hits); only 2 of the 300 records change with the guard. That hypothesis is **not** supported by the data at hand.
+- Other consumers of a full-depth capture (MCP `scope_capture` volts, measurements, FFT, the scope view's trace) have the same two samples; this
+  change guards the eye only. Their first word is one in 8191 and was never visible there; a record limit of 8190 words would fix all of them.
+
+**Simulator**: `CanFdSignal.stale_start` (samples, 0 off, 2 what the scope delivers) replaces the record's first samples by the signal two words after the
+end; scenario `data_2M_stale_start`; `synth_capture(..., start="any")` starts mid-frame, where it matters. Without the guard it gives the false first edge
+(TIE 158 ns, WARN), with it the same run reads 27.5 ns GOOD.
+
+**Tests**: test_eye.c `test_rec_guard` (boundary 1 / 2 / 3 stale samples, clip flag, the time axis of a real edge, a record shorter than the guard, 12 mid-frame records
+with a stale word: TIE 19.2 -> 9.9 ns and the result bytes equal a clean record's); mcp `test_canfd_eye_guard.py` (C = Python bit for bit with and without the
+guard on the real fixture `fixtures/eye_stale_start_18caps.npz` - 12 pillar records, 6 of the 8M long wire - and on the simulator; the 4 pillar edges; the
+8M edge; the simulator reproduces and cures; boundary; time axis). Classic golden hash 0x3B7C80A1 is a render hash of a fixed map and is unchanged.
+
+**Quality overlay** (same version, display only): the panel dims what is behind it to a sixteenth per channel (0.4.13 / 0.4.14: a quarter), frame
+and texts unchanged, so the map, mask and guide text no longer show through the panel's lines. `ev_draw_q_overlay`; `canfd_eye.q_overlay_dim565`; pixel test
+`test_screen_overlay_dims_to_a_sixteenth`. Pictures before / after: `docs/plans/quality-shots/overlay_0.4.14_*.png`, `overlay_0.4.15_*.png` (2M one-termination, 8M long wire,
+2M pillar bus; same engine, only the dimming differs; 21.8-34.1 thousand pixels change, all inside the panel).
+
+**To check on the device** (same 2M bus): (1) the pillar at 0.85 UI and the mask FAIL are gone; (2) TIE pk-pk drops from about 90 ns to about 10-20 ns
+(read, not promised); (3) the grade returns to GOOD if nothing else is wrong; (4) with an MCP capture of the same bus the first two samples still differ
+from the rest (the guard is in the eye only; a record shorter than 16380 samples would not show it); (5) the overlay's panel: texts readable, the map no longer
+visible through it, frame kept; (6) a capture with a total of 16380 or less at the same rate shows no first-word jump (tests the cause: expected, not shown).

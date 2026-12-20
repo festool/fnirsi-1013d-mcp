@@ -190,6 +190,14 @@
 //something else in the record (the frame goes on in the nominal phase), or when its residual from the grid of the other edges
 //is more than 1 / EYE_ACK_RES_DIV of a bit. What it would have added is counted apart (ack_edges, ack_hits), never graded.
 #define EYE_ACK_RES_DIV    10
+//fw 0.4.15, the record-start guard (docs/plans/canfd-eye-render.md section 20). A full-depth record (16382 samples = 8191 of the 8192
+//ring words) loses its first word: the write goes on for about two words after the last word the record needs and overwrites the
+//ring's oldest word, the record's word 0 = samples 0 and 1 (both cores of one word). Those two samples are the signal two words
+//after the record's end (not the signal of the record's start), so a record whose start and end levels differ shows a false edge
+//at sample 1..2, off the data grid. The engine takes no sample below EYE_REC_GUARD (eye_state.rec_guard) of a record into the edge
+//detection, the level measurement (Auto setup, level watch), the edge profiles, the fold, the TIE or the mask test; times stay on
+//the record's own axis. 2 samples = one word at every legacy rate; the 16-bit layout has one sample per word (one more is dropped).
+#define EYE_REC_GUARD      2
 //fw 0.4.14, the validity gate of the signal quality: why the badge says COLLECTING or N/A instead of a grade
 #define EYE_QG_OK          0
 #define EYE_QG_FEW         1          //COLLECTING: fewer than EYE_Q_GATE_WFM waveforms (or EYE_Q_MIN_TIE_N edges) folded
@@ -436,6 +444,9 @@ typedef struct
   uint8_t  ack_filter;
   uint32_t ack_edges, ack_hits;
   uint8_t  q_hold[2];
+
+  //fw 0.4.15: the record-start guard in samples (EYE_REC_GUARD; not on the wire, never saved; a host test may set 0)
+  uint8_t  rec_guard;
 } eye_state;
 
 typedef struct

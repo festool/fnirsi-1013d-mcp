@@ -669,6 +669,7 @@ void eye_init(eye_state *s, uint16_t *map, int16_t *work, eye_edge *edges, eye_c
   s->cols  = cols;
   eye_cfg_defaults(&s->cfg, EYE_PROBE_DIFF);
   s->ack_filter = 1;                              //fw 0.4.14: on by default, not saved
+  s->rec_guard  = EYE_REC_GUARD;                  //fw 0.4.15: always on (a host test sets it to 0 to see what it takes out)
   eye_clear_map(s);
   eye_clear_counts(s);
 }
@@ -1529,14 +1530,14 @@ uint8_t eye_auto_levels(const eye_cfg *cur, int32_t lo_mv, int32_t hi_mv, eye_cf
 
 //One capture's measurement (the mV of the probe in s->work, the trigger channel's codes tc): on two levels the
 //configuration takes them and the map and counters start again (the capture is then folded with the new levels)
-static void level_hist(const eye_state *s, const uint8_t *tc, uint32_t n, uint16_t *hv, uint16_t *hc)
+static void level_hist(const eye_state *s, const uint8_t *tc, uint32_t g, uint32_t n, uint16_t *hv, uint16_t *hc)
 {
   uint32_t i;
 
   memset(hv, 0, EYE_AUTO_BINS * sizeof(uint16_t));
   memset(hc, 0, 256 * sizeof(uint16_t));
 
-  for(i = 0; i < n; i++)
+  for(i = g; i < n; i++)                          //fw 0.4.15: from the first sample of the record that is kept (g, EYE_REC_GUARD)
   {
     int32_t b = s->work[i] - EYE_AUTO_LO_MV;
 
@@ -1547,14 +1548,14 @@ static void level_hist(const eye_state *s, const uint8_t *tc, uint32_t n, uint16
   }
 }
 
-static void auto_measure(eye_state *s, const uint8_t *tc, uint32_t n)
+static void auto_measure(eye_state *s, const uint8_t *tc, uint32_t g, uint32_t n)
 {
   uint16_t hv[EYE_AUTO_BINS], hc[256];
   int32_t  lo = 0, hi = 0, lvl_lo, lvl_hi;
   eye_cfg  nc;
   uint8_t  st;
 
-  level_hist(s, tc, n, hv, hc);
+  level_hist(s, tc, g, n, hv, hc);
 
   s->auto_caps++;
   st = 0;
@@ -1757,7 +1758,7 @@ static void auto_rate_step(eye_state *s, uint32_t m, uint32_t sample_ps)
 }
 
 //fw 0.4.12: the level watch (eye_core.h EYE_LVWATCH_*): the bus levels again, from a capture's histogram as at the start
-static void level_watch(eye_state *s, const uint8_t *tc, uint32_t n)
+static void level_watch(eye_state *s, const uint8_t *tc, uint32_t g, uint32_t n)
 {
   const eye_cfg *c = &s->cfg;
   uint8_t  st = c->auto_status;
@@ -1778,7 +1779,7 @@ static void level_watch(eye_state *s, const uint8_t *tc, uint32_t n)
   if(s->captures % EYE_LVWATCH_EVERY)
     return;
 
-  level_hist(s, tc, n, hv, hc);
+  level_hist(s, tc, g, n, hv, hc);
 
   if(!eye_two_levels(hv, EYE_AUTO_BINS, (EYE_AUTO_MIN_SEP_MV + 15) / 16, &lo, &hi))
   {
@@ -1952,7 +1953,7 @@ static void rate_watch(eye_state *s, uint32_t m, uint32_t sample_ps)
   s->watch_cool = EYE_WATCH_COOL;
 }
 
-static void refl_add(eye_state *s, uint32_t m, uint32_t n, uint32_t sample_ps);      //fw 0.4.13 (below, with the quality)
+static void refl_add(eye_state *s, uint32_t m, uint32_t g, uint32_t n, uint32_t sample_ps);   //fw 0.4.13 (below, with the quality)
 static void quality_hold(eye_state *s);                                              //fw 0.4.14 (below)
 
 uint32_t eye_add_capture(eye_state *s, const uint8_t *ch1, const uint8_t *ch2, uint32_t n, uint32_t sample_ps,
@@ -1965,6 +1966,7 @@ uint32_t eye_add_capture(eye_state *s, const uint8_t *ch1, const uint8_t *ch2, u
   cap_ctx        x;
   uint32_t       i, m;
   int32_t        j0;
+  uint32_t       g;
   int            overflow, clip = 0;
   int64_t        idle;
 
@@ -1973,6 +1975,12 @@ uint32_t eye_add_capture(eye_state *s, const uint8_t *ch1, const uint8_t *ch2, u
 
   if(n > EYE_MAX_SAMPLES)
     n = EYE_MAX_SAMPLES;
+
+  //fw 0.4.15, the record-start guard: the first g samples of the record are not the signal's (eye_core.h EYE_REC_GUARD); everything
+  //below starts at sample g and keeps the record's own time axis (an edge time is still counted from sample 0 of the record)
+  g = s->rec_guard;
+  if(n < g + 2)
+    g = 0;
 
   memset(&x, 0, sizeof(x));
   x.s  = s;
@@ -1993,7 +2001,7 @@ uint32_t eye_add_capture(eye_state *s, const uint8_t *ch1, const uint8_t *ch2, u
     int32_t v;
     uint8_t ca = a[i];
 
-    if((ca == 0) || (ca == 255))
+    if(((ca == 0) || (ca == 255)) && (i >= g))
       clip = 1;
 
     v = la[ca];
@@ -2002,7 +2010,7 @@ uint32_t eye_add_capture(eye_state *s, const uint8_t *ch1, const uint8_t *ch2, u
     {
       uint8_t cb = ch2[i];
 
-      if((cb == 0) || (cb == 255))
+      if(((cb == 0) || (cb == 255)) && (i >= g))
         clip = 1;
 
       v -= lut2[cb];
@@ -2017,7 +2025,7 @@ uint32_t eye_add_capture(eye_state *s, const uint8_t *ch1, const uint8_t *ch2, u
   //canfd-render auto setup: measure first, so a capture that finds the levels is folded with them (P3: MEASURING with LEVELS
   //is the data rate's turn, after the edges)
   if((c->auto_status & (EYE_AUTO_MEASURING | EYE_AUTO_LEVELS)) == EYE_AUTO_MEASURING)
-    auto_measure(s, (c->probe == EYE_PROBE_CH2) ? ch2 : ch1, n);
+    auto_measure(s, (c->probe == EYE_PROBE_CH2) ? ch2 : ch1, g, n);
 
   s->captures++;
   s->seq++;
@@ -2026,8 +2034,11 @@ uint32_t eye_add_capture(eye_state *s, const uint8_t *ch1, const uint8_t *ch2, u
   s->cap_uis     = 0;
   s->cap_hits    = 0;
 
-  m = eye_edges(s->work, n, c->threshold_mv, c->hysteresis_mv, e, EYE_MAX_EDGES, &overflow);
+  m = eye_edges(s->work + g, n - g, c->threshold_mv, c->hysteresis_mv, e, EYE_MAX_EDGES, &overflow);
   s->nedges = m;
+
+  for(i = 0; i < m; i++)                          //fw 0.4.15: back onto the record's axis
+    e[i].t += (int32_t)(g << 16);
 
   if(overflow)
     x.warn |= EYE_W_OVERFLOW;
@@ -2061,7 +2072,7 @@ uint32_t eye_add_capture(eye_state *s, const uint8_t *ch1, const uint8_t *ch2, u
       while((j1 + 1 < (int32_t)m) && ((int64_t)(e[j1 + 1].t - e[j1].t) <= idle))
         j1++;
 
-      started = (j0 > 0) || ((int64_t)e[j0].t > idle);
+      started = (j0 > 0) || (((int64_t)e[j0].t - ((int64_t)g << 16)) > idle);
       ended   = (j1 < (int32_t)m - 1) || ((((int64_t)n) << 16) - e[j1].t > idle);
 
       segment(&x, j0, j1, started, ended);
@@ -2090,9 +2101,9 @@ uint32_t eye_add_capture(eye_state *s, const uint8_t *ch1, const uint8_t *ch2, u
   }
 
   s->warn = x.warn;
-  refl_add(s, m, n, sample_ps);
+  refl_add(s, m, g, n, sample_ps);
   auto_rate_step(s, m, sample_ps);
-  level_watch(s, (c->probe == EYE_PROBE_CH2) ? ch2 : ch1, n);
+  level_watch(s, (c->probe == EYE_PROBE_CH2) ? ch2 : ch1, g, n);
   rate_watch(s, m, sample_ps);
   quality_hold(s);
   eye_quality_update(s);
@@ -2503,7 +2514,7 @@ void eye_quality_update(eye_state *s)
 }
 
 //The edge histograms: the signal around every isolated edge of a capture (s->work, mV of the probe, the edges in s->edges)
-static void refl_add(eye_state *s, uint32_t m, uint32_t n, uint32_t sample_ps)
+static void refl_add(eye_state *s, uint32_t m, uint32_t g, uint32_t n, uint32_t sample_ps)
 {
   const eye_edge *e = s->edges;
   int32_t  sw = (int32_t)s->lvl_hi - s->lvl_lo;
@@ -2529,7 +2540,7 @@ static void refl_add(eye_state *s, uint32_t m, uint32_t n, uint32_t sample_ps)
     uint8_t  d  = e[i].pol ? 0 : 1, bi[EYE_REFL_W];
     int      sat = 0;
 
-    if((cs < EYE_REFL_W / 2) || (cs + EYE_REFL_W / 2 > n))
+    if((cs < g + EYE_REFL_W / 2) || (cs + EYE_REFL_W / 2 > n))
       continue;
     if((i + 1 < m) && ((uint64_t)(e[i + 1].t - e[i].t) < ahead))
       continue;

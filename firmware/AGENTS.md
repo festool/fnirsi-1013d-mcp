@@ -8346,3 +8346,30 @@ eye_cli args `nofilter` and `acks`; mcp `test_canfd_eye_ack.py`. The Classic gol
 
 **Limits / to check on the panel**: the pillar bus was not captured (ask for 2M captures with a frame end); the T / 10 limit and the gate numbers are design
 values; on the device: pillar and FAIL gone on the same 2M bus, `ACK edges left out` counts up, GOOD returns, the gate states, the overlay line fits. Not benched.
+
+## 121. CAN FD eye: record-start guard and the quieter quality overlay (branch canfd-render, fw 0.4.15, protocol 1.39 unchanged)
+
+**Why**: on the owner's real 2 Mb/s bus the pillar at 0.85 UI and an 88 ns TIE pk-pk stayed with the 0.4.14 ACK filter on. The outliers (4 of 4562 edges, -73 .. -79 ns) were the
+**first edge of a run at record sample index 1**, not its last edge. The record's first two samples (one ring word, both cores) are not the signal's start: they are the signal
+about two words after the record's end. Evidence (120 pillar, 40 + 300 glow records, all 16382 samples at 5 ns): a jump over 1 V only at index 1 -> 2 (64 / 120, 21 / 40, 148 / 300; none at any other index up to 40), the first sample within
+0.3 V of the last sample in 160 / 160 records of the 2 Mb/s buses (50 % against sample 2), an edge at the record's end continued by sample 0 in 89 of 98 8M records. **Cause (inference, not
+benched)**: a full-depth record is `PC_FPGA_MAX_TOTAL` 16382 samples = 8191 of the 8192 `PC_FPGA_RING_WORDS`, and the FPGA write stops 0 .. 3 words after the post-trigger region (fpga/al3/README.md
+section 11, tb_timeout): two words late and the write reaches ring S - 1 and then S, the record's oldest word, and overwrites it. **Not the read path**: every reader (`fpga_read_sample_data`, `pc_hal_trace_build`, READ_RAW `pc_hal_read_core` / `fpga_read_lane`,
+MCP `scope_capture`) starts at ring word S through `fpga_read_start` with `FPGA_READ_DUMMY` 1 (fw 0.2.72), the same words; a different dummy count would shift every sample, not make one word newer data. The 16-bit layout is capped at
+`PC_DECIM_MAX_TOTAL` 8190 words (ring - 2). Cleaner root fix, not done (wire limit, bench): `PC_FPGA_MAX_TOTAL` / `EYE_PRESET_TOTAL` 16380 (8190 words; 16378 if a stop is ever three words late). Every full-depth capture
+has the two samples (MCP volts, measures, FFT, scope trace); only the eye is guarded.
+
+**Guard** (eye_core.c; mirror `canfd_eye.py`): `EYE_REC_GUARD` 2, `eye_state.rec_guard` (set by `eye_init`, not on the wire, never saved; `eye_cli noguard` / `EyeEngine.rec_guard = 0` give 0.4.14). In `eye_add_capture`
+`g = rec_guard`, 0 when `n < g + 2`. Samples below g are out of: `eye_edges(s->work + g, n - g, ...)` with every edge time then shifted by `g << 16` (the record's own time axis is kept: rates, TIE and intervals are
+the same numbers; first pair looked at (g, g + 1)); the segment `started` test (first edge distance counted from g); `level_hist` (Auto setup and the level watch, voltage and trigger-code histograms,
+`for(i = g; ...)`); the clip flag (end codes below g do not raise `EYE_W_CLIPPED`); `refl_add` (`cs < g + EYE_REFL_W / 2` skips). Fold, fit, TIE and mask need no change: they only touch the samples between a run's first and last edge. g = 2 is
+one word at every legacy rate; in the 16-bit layout one of the two is valid (harmless). Size from the data: index 2 -> 3 .. 9 -> 10 never jump (460 records), so no margin sample; a stop three words late needs g = 4. The 0.4.14 ACK filter, the validity gate, the quality panel and the level watch
+work as before (the filter's `ack_drop` / `run_fit` see only edges inside the valid window). Classic golden hash 0x3B7C80A1 (a render hash of a fixed map) is unchanged.
+Numbers (Python = C; Auto levels; filter on): pillar bus 120 records TIE pk-pk 88.6 -> 9.7 ns, 4 edges out, margin +61 % GOOD (filter off: +19 % WARN), 2M one-termination and 8M unchanged (0 and 2 edges). The owner's mask hits are not reproduced offline (0 in all combinations).
+Not confirmed: the 0.4.14 notes' "8M off-grid +12.9 ns" is an ACK edge, not this; "8M 1 of 646 mask hit" is not in the 300 records here.
+
+**Overlay**: `ev_draw_q_overlay` dims the panel's background with `(*c >> 4) & EV_Q_DIM_MASK` (0x0861: R bit 11, G bits 6..5, B bit 0; 0.4.13 / 0.4.14 `(*c >> 2) & 0x39E7`), frame and texts as before; nothing outside the
+panel (badge, buttons, map) changes. Python: `canfd_eye.q_overlay_dim565`. Pictures before / after: `docs/plans/quality-shots/overlay_0.4.14_*`, `overlay_0.4.15_*`.
+
+**Tests**: test_eye.c `test_rec_guard`; mcp `test_canfd_eye_guard.py` (fixture `fixtures/eye_stale_start_18caps.npz`), simulator `CanFdSignal.stale_start`, scenario `data_2M_stale_start`; `test_screen_overlay_dims_to_a_sixteenth`.
+`PC_FW_VERSION "0.4.15"`; nothing saved (SD 709 unchanged). **To check on the panel**: the same 2M bus: pillar and FAIL gone, TIE pk-pk about 10-20 ns, GOOD; the overlay readable with the map not showing through. Not benched.

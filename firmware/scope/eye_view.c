@@ -625,6 +625,8 @@ static void ev_q_bar(uint32_t x, uint32_t y, const ui_eye_qrow *r)
   }
 }
 
+#define EV_Q_DIM_MASK   0x0861                  //fw 0.4.15: the channel bits a shift right by 4 leaves in RGB565 (R 0x0800, G 0x0060, B 0x0001)
+
 static void ev_draw_q_overlay(const eye_quality *q, const eye_refl *rf)
 {
   static const char *const gw[4] = { "", "GOOD", "WARN", "BAD" };
@@ -632,13 +634,15 @@ static void ev_draw_q_overlay(const eye_quality *q, const eye_refl *rf)
   uint32_t x = UI_EYE_Q_X, y = UI_EYE_Q_Y, px, py, tx = x + 10, ly;
   int      m, k;
 
-  //Dim what is behind (every colour channel to a quarter), then the panel's frame
+  //Dim what is behind (fw 0.4.15: every colour channel to a sixteenth, so the map, mask and guide text behind it no longer show
+  //through the panel's text; 0.4.13 / 0.4.14: a quarter, 0x39E7), then the panel's frame. RGB565: R bit 15 -> 11, G bits 10..9 -> 6..5,
+  //B bit 4 -> 0 (EV_Q_DIM_MASK; canfd_eye.q_overlay_dim565 is the same rule)
   for(py = y; py < y + UI_EYE_Q_H; py++)
     for(px = x; px < x + UI_EYE_Q_W; px++)
     {
       uint16 *c = &displaybuffertmp[py * 800 + px];
 
-      *c = (uint16)((*c >> 2) & 0x39E7);
+      *c = (uint16)((*c >> 4) & EV_Q_DIM_MASK);
     }
 
   display_set_fg_color(EV_Q_PANEL_EDGE);

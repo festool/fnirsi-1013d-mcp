@@ -163,6 +163,22 @@ share one version from the first tag on. A release tag `vX.Y.Z` requires both to
   on, not saved; a change clears the map and counters). The overlay gets a line with the counts. Host tests (filter on / off, the residual
   boundary, last-edge exclusion, counters, gate states and strings) and C = Python on synthetic and real captures; Classic golden hash
   0x3B7C80A1 unchanged (it hashes a fixed map; the fold changes by the left-out stubs). Not benched.
+- CAN FD eye record-start guard (branch canfd-render, fw 0.4.15, protocol 1.39 unchanged): the first 2 samples of a record (ring word 0 of a
+  full-depth 16382-sample record, 8191 of the 8192 ring words) are the signal two words after the record's end, not its start: the FPGA's write
+  runs on after the last word the record needs and overwrites the oldest word (inferred from 460 real records: sample 0 is within 0.3 V of the record's
+  last sample in 160 of 160 records of the 2 Mb/s buses; jumps only at 1 -> 2; the read path, with its dummy strobe, is correct). About half of the
+  records showed a false edge at sample 1, off the data grid, which the eye folded when it came 0.85 UI before the first real edge: the pillar at 0.85 UI,
+  and a TIE pk-pk of 88 ns (4 of 4562 edges, -73 .. -79 ns) that the 0.4.14 ACK filter did not touch. The engine now takes no sample below `EYE_REC_GUARD` (2) into the edge
+  detection, the level measurement (Auto setup, level watch), the edge profiles, the clip flag, the fold, the TIE or the mask test; times stay on the record's own
+  axis. Always on, in the engine, no wire change, nothing saved (SD 709 unchanged). On the 120 real records of the failing 2 Mb/s bus: TIE pk-pk 88.6 -> 9.7 ns,
+  largest residual 79 -> 4.9 ns, 4 edges removed, margin +61 % and GOOD as before (0.4.14 filter on); 2M one-termination unchanged, 8M 2 of 48,368 edges. The mask
+  hits of the owner's bus are not reproduced offline (0 in every combination). Correction: 0.4.14's attribution of the pillar to the ACK edge alone was incomplete (the ACK
+  edge is real: filter off on the same records margin +19 % / WARN; on +61 % / GOOD), and the "8M off-grid edge" is an ACK edge, not this. The same two samples are in
+  every full-depth capture (MCP `scope_capture` too); only the eye is guarded. C = Python bit for bit (`eye_cli noguard`, `EyeEngine.rec_guard`), simulator option
+  `stale_start` and scenario `data_2M_stale_start`, real-capture fixture `eye_stale_start_18caps.npz`. Quality overlay (display only): what is behind the panel is dimmed to a sixteenth
+  instead of a quarter so the map and guides no longer show through its text; before / after pictures in `docs/plans/quality-shots/`. Classic golden hash 0x3B7C80A1 unchanged (a fixed
+  map). Not benched (`docs/plans/canfd-eye-render.md` section 20).
+- Firmware version 0.4.15 (`PC_FW_VERSION`; proto stays 1.39).
 - Firmware version 0.4.14 (`PC_FW_VERSION`; proto 1.39).
 - Firmware version 0.4.13 (`PC_FW_VERSION`; proto 1.38).
 - Firmware version 0.4.12 (`PC_FW_VERSION`; proto stays 1.37).

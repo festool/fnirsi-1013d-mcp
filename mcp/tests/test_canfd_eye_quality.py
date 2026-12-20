@@ -427,6 +427,12 @@ def _shot(cli: Path, cfg, caps, ps, l1, l2, overlay: bool) -> np.ndarray:
     return np.stack([(px >> 11 & 31) * 255 // 31, (px >> 5 & 63) * 255 // 63, (px & 31) * 255 // 31], -1)
 
 
+def _shot_raw(cli: Path, cfg, caps, ps, l1, l2, overlay: bool) -> np.ndarray:
+    out = subprocess.run([str(cli)] + (["overlay"] if overlay else []), input=_blob(cfg, caps, ps, l1, l2),
+                         capture_output=True, check=True).stdout
+    return np.frombuffer(out, "<u2", 800 * 480).reshape(480, 800).astype(np.int64)
+
+
 def _tone_pixels(img: np.ndarray, x0: int, x1: int, y0: int, y1: int) -> dict[str, int]:
     box = img[y0:y1, x0:x1].reshape(-1, 3)
     r, g, b = box[:, 0], box[:, 1], box[:, 2]
@@ -460,6 +466,25 @@ def test_screen_badge_and_overlay(eye_shot):
     for i in range(5):
         a, b = off[432:476, xb[i]:xb[i] + 84], on[432:476, xb[i]:xb[i] + 84]
         assert np.array_equal(a, b) == (i != 2)
+
+
+def test_screen_overlay_dims_to_a_sixteenth(eye_shot):
+    """fw 0.4.15: what is behind the overlay panel is dimmed to a sixteenth per colour channel (0.4.13 / 0.4.14: a quarter, so the map
+    and the guide text behind showed through the panel's text). Over the panel's text-free right margin the screen with the overlay
+    is canfd_eye.q_overlay_dim565 of the screen without it, pixel for pixel; outside the panel nothing but the Quality button changes."""
+    caps, l1, l2 = make_caps(E.CanFdSignal(noise_mv=8), 12, seed=21, ps=5000, start="sof")
+    cfg = _auto(E.EyeConfig.defaults())
+    cfg.nominal_bps, cfg.data_bps, cfg.phase = 500_000, 2_000_000, E.PHASE_DATA
+    off = _shot_raw(eye_shot, cfg, caps, 5000, l1, l2, False)
+    on = _shot_raw(eye_shot, cfg, caps, 5000, l1, l2, True)
+    box = (slice(110, 370), slice(704, 724))
+    assert np.array_equal(on[box], E.q_overlay_dim565(off[box]))
+    assert (off[box] != 0).any() and (on[box] >> 12).max() <= 0          # the map / guides are there without it, near black with it
+    luma = lambda px: ((px >> 11) * 8 + ((px >> 5) & 63) * 4 + (px & 31) * 8).astype(int)       # noqa: E731
+    assert luma(on[box]).max() <= 40
+    assert np.array_equal(off[:, :298], on[:, :298]) and np.array_equal(off[:, 728:], on[:, 728:])    # nothing outside the panel
+    assert np.array_equal(off[:100], on[:100]) and np.array_equal(off[384:430], on[384:430])
+    assert (on[104, 300:727] != off[104, 300:727]).any()               # the frame stays
 
 
 def test_screen_badge_is_red_with_mask_hits(eye_shot):
