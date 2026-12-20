@@ -8221,3 +8221,15 @@ until the engine is first used and pack it from the interrupt without initialisi
 buffer. `rate_hand` decides whether a restored `data_bps` is Auto's (re-estimated at the next start) or the user's. Not
 benched.
 
+## 115. CAN FD eye: Auto pretrigger by rate, rate watch (branch canfd-render, fw 0.4.9, protocol 1.37 unchanged)
+
+`eye_preset_pretrigger(nominal_bps)` (8 nominal bits + 16 samples at 200 MS/s, even, at most 8192; 3216 at 500 kb/s) replaces
+the fixed 1500 in `pc_eye_auto_preset`; the preset still applies only at a start from off (a pretrigger set later stays).
+`rate_watch` (eye_core.c, after `auto_rate_step` in `eye_add_capture`) re-estimates the data rate every 2nd capture with
+`eye_rate_add` / `eye_rate_pick` into its own accumulator; 2 disagreeing windows in a row replace `data_bps` when
+`rate_hand` is 0 (`eye_preset_follow`, `auto_phase`, map and counters cleared, `rate_why` = `EYE_RATE_WHY_REEST`, 8 captures
+cooldown), else set `EYE_AUTO_RATE_FAIL` with why HAND. Not watched: Auto setup off, measuring, classic configuration. The
+UI note (`ui_eye_auto_text`, 96-byte buffer, at most 88 characters) drops ", trigger set" under REEST. `eye_clear_counts`
+clears the watch. The Python mirror (`canfd_eye.py`) is bit-exact (`test_rate_watch_and_pretrigger_match_c`). Reasons,
+table and limits: `docs/plans/canfd-eye-render.md` section 14. The Glow kernel A/B (`mcp/tools/glow_ab.py`,
+`docs/plans/glow-ab/`) changed nothing in the firmware. Not benched.

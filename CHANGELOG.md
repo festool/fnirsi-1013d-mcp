@@ -101,6 +101,18 @@ share one version from the first tag on. A release tag `vX.Y.Z` requires both to
   check: a bad word or marker defaults that item only, never the record; the checksum and every other word, including the
   life record, are written as before, and an older firmware keeps the words. "Restore default settings" resets the eye too.
   Host tests (`test_persist`, `test_eye_words`); not benched.
+- CAN FD eye, fw 0.4.9 (branch canfd-render, owner approval of the pretrigger; no protocol change): (1) the Auto preset's
+  pretrigger follows the nominal rate: 8 nominal bits plus 16 samples at 200 MS/s, even, at most 8192 (3216 at 500 kb/s,
+  1616 at 1 Mb/s, 6416 at 250 kb/s, 8192 at 125 kb/s, 816 at 2 Mb/s; was 1500), so a frame start is no longer cut (bench:
+  8 to 9 ghost mask hits at 1500, 0 at 3200); a pretrigger the user sets later is not overwritten (the preset applies at the
+  start from off only). (2) Rate watch: after the first rate decision every 2nd capture feeds a second estimate; another
+  standard rate in 2 windows in a row replaces the data rate when it was not set by hand (the rate's preset, phase data,
+  map and counters cleared, note `re-estimated data 8M (auto)`, 8 captures of cooldown), else only flags it
+  (`bus rate differs, kept`); the eye view's warning reads "Bit rate off: fixed clock used; check the data rate". Bus
+  5 -> 8 -> 2 Mb/s is followed in host tests and the simulator. (3) `mcp/tools/glow_ab.py` and `docs/plans/glow-ab/`: A/B of
+  display kernels on 300 real 8 Mb/s captures (tool and results only; the firmware kernel is unchanged). Host tests only;
+  not benched.
+- Firmware version 0.4.9 (`PC_FW_VERSION`; proto stays 1.37).
 - Firmware version 0.4.8 (`PC_FW_VERSION`; proto stays 1.37).
 - Firmware version 0.4.7 (`PC_FW_VERSION`; proto stays 1.37).
 - Firmware version 0.4.6 (`PC_FW_VERSION`; proto stays 1.37) for the data-rate estimate and the rate presets.

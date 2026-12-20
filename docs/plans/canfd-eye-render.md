@@ -191,7 +191,7 @@ hand while measuring). A firmware before 0.4.5 answers 0 there and refuses bit 1
 
 **P1 preset** (`pc_eye_auto_preset`, one path for host and touch through `pc_eye_ctrl`; a resume does not apply
 it): a pending host single abandoned, filter off (the longest record needs the 8-bit layout), trigger total 16382 and
-pretrigger 1500, trigger mode **Auto** (records keep coming with no traffic or a wrong level: the eye aligns on its
+pretrigger 1500 (fw 0.4.9: follows the nominal rate, section 14), trigger mode **Auto** (records keep coming with no traffic or a wrong level: the eye aligns on its
 own recovered clock, not on the trigger), source CH1 rising (diff and CH1: CANH rises into dominant) or CH2 falling
 (probe CH2: CANL falls), time/div index 28 (500 ns/div) at 200 MS/s (divider 0), RUN. The trigger level is left for P2.
 
@@ -277,8 +277,8 @@ traffic (64 intervals off the nominal grid), so the data phase has something to 
 only the edges before the first data-only interval and after the last one count as nominal, and a nominal run needs 3 edges
 on the grid; the part before needs `started` (an idle gap of more than 8 nominal bits, 16 us at 500 kb/s, in front of the
 first edge), which the Auto preset's 1500-sample pretrigger (7.5 us) can never show, and the part after (ACK, EOF) has too few
-edges. A bus with classic frames (all at the nominal rate) fills it. To change that, the pretrigger would have to cover 8
-nominal bits (3200 samples at 500 kb/s); not done.
+edges. A bus with classic frames (all at the nominal rate) fills it. To change that, the pretrigger has to cover 8
+nominal bits (3200 samples at 500 kb/s); done in fw 0.4.9, section 14.
 
 Tests: `test_eye.c` `test_auto_hand_marks` (marks, mask following, engine), `test_auto_levels` (mask), `test_auto_rate` (phase
 flip, kept by hand); `test_ui.c` (note texts, 88-character combinations); `test_session.c` (flags 2 / 3 over the wire);
@@ -373,3 +373,88 @@ the wire is unchanged.
 shows them with `(hand)` on the sample point; set nothing by hand, let Auto find 5 Mb/s, power off / on, start: Auto
 estimates again (the note shows `(auto)`); a record from before (firmware 0.4.7 card) boots with the defaults and the first
 power-off writes the words; `scope_reboot` with `save_settings` (default) is the same save.
+
+## 14. Auto pretrigger follows the nominal rate; the rate watch (owner approval 2026-12-20, fw 0.4.9; not benched)
+
+### 14.1 Pretrigger
+
+**Finding** (bench, 500 kb/s classic bus, pretrigger 1500 = 7.5 us): frame starts are cut by the record start (the idle in
+front of the first edge is shorter than the 8 nominal bits the engine's `started` rule asks for, strict, `EYE_IDLE_BITS`),
+which showed as ghost edges and 8 to 9 mask hits in the nominal eye. With 3200 samples (16 us = 8 nominal bits of idle)
+the same bus gave 0 hits.
+
+**Rule** (`eye_preset_pretrigger(nominal_bps)`, eye_core.c, mirrored by `preset_pretrigger` in canfd_eye.py): the pretrigger
+covers 8 nominal bits plus 16 samples, at the preset's 200 MS/s, rounded to an even count, at most 8192:
+
+    UI   = (200e6 + nominal / 2) / nominal          samples per nominal bit
+    pre  = (8 * UI + 16 + 1) & ~1,  at most 8192
+
+| nominal | UI (samples) | pre-trigger | post part (16382 - pre) | idle before the trigger |
+|---|---|---|---|---|
+| 125 kb/s | 1600 | 8192 (cap; 12816 wanted) | 8190 | 5.1 bits (see below) |
+| 250 kb/s | 800 | 6416 | 9966 | 8.0 bits + 16 samples |
+| 500 kb/s | 400 | 3216 | 13166 | 8.0 bits + 16 samples |
+| 1 Mb/s | 200 | 1616 | 14766 | 8.0 bits + 16 samples |
+| 2 Mb/s | 100 | 816 | 15566 | 8.0 bits + 16 samples |
+
+**3216, not 3200**: the owner approved "3200" (8 bits at 500 kb/s). The `started` rule is strict (more than 8 bits), and
+the trigger point sits some samples after the real edge (threshold, hysteresis, the first edge's slope), so exactly 8 bits
+would sometimes land on the wrong side of the rule; the 16 extra samples (80 ns) remove that. At 500 kb/s the difference to
+3200 is 0.5 %. The record length stays 16382; the post part is still 13166 samples (65.8 us, over 30 nominal bits) at 500 kb/s.
+
+**125 kb/s**: 8 nominal bits are 64 us = 12800 samples, which with a usable post part does not fit the 16382 record; the cap
+8192 gives 5.1 bits of idle, so the nominal eye of a BRS bus stays emptier at 125 kb/s than at the other rates (as before,
+with 1500 it was 0.9 bits). A 125 kb/s bus is rare with CAN FD; the other choice, a longer idle than post part, was not made.
+
+**What Auto does not overwrite**: the preset (including the pretrigger) is applied only when the eye starts from off with
+Auto setup on, in `pc_eye_auto_preset`, as before; nothing re-applies it later. A pretrigger the user sets afterwards (the
+scope's trigger menu, SET_TRIGGER) stays; a resume does not apply the preset; with Auto setup off nothing is touched. A change
+of the nominal rate while the eye runs does not move the pretrigger (the next start from off does).
+
+Tests: `test_eye.c` `test_rate_watch` (the table, even, fits the record, more than 8 bits at 500 kb/s), `test_session.c` (the
+start writes 3216 at 500 kb/s), `test_canfd_eye.py` `test_rate_watch_and_pretrigger_match_c` (C = Python), the simulator test
+(the start's pretrigger is `preset_pretrigger(500_000)`).
+
+### 14.2 Rate watch (rate re-estimation while running)
+
+**Finding** (bench): Auto read 5 Mb/s at the start; the bus then changed to 8 Mb/s. The eye, which estimated only once, folded
+8 Mb/s edges on the 5 Mb/s grid: "Bit rate off: fixed clock used", TIE peak-to-peak 1.6 us, 180000 mask hits.
+
+**Design** (`rate_watch` in eye_core.c, `_rate_watch` in the Python mirror; the same estimator as the start: `eye_rate_add` /
+`eye_rate_pick`, standard rates 1 / 2 / 4 / 5 / 8 Mb/s within 5 %):
+
+- Runs only when the first decision is behind it (levels found, measuring ended), Auto setup is on, and a data phase is
+  configured (`data_bps` above `nominal_bps`). A bus with classic frames only gives no data edges and no decision (nothing
+  to compare), so it is never changed by the watch.
+- Every 2nd capture (`EYE_WATCH_EVERY`) feeds a second accumulator, not the one of the start. A window ends when it decides,
+  or after 512 intervals / 128 captures without a decision (then the count of disagreeing windows restarts).
+- **Confirmation**: a standard rate other than the configured one must be the decision of 2 windows in a row
+  (`EYE_WATCH_CONFIRM`); a window that agrees with the configured rate, or one without a decision, resets the count. A single
+  odd window (a burst of noise, a frame of another node's rate) changes nothing.
+- **Cooldown**: after a change the watch skips 8 captures (`EYE_WATCH_COOL`), so the new map fills before it judges again.
+- **Rate not set by hand** (`rate_hand` 0): the new data rate is applied through the same path as the start: the rate's
+  preset (`eye_preset_follow`), phase data as at the start (`auto_phase`), `eye_cfg_check`, map and counters cleared (a map
+  folded on the wrong grid is meaningless). The note says `re-estimated data 8M (auto)` (the "trigger set" part is left out
+  to keep the line within 88 characters) and `rate_why` is `EYE_RATE_WHY_REEST` (4, info; MCP name `re_estimated`).
+- **Rate set by hand**: never changed. After the 2 windows the status bit `EYE_AUTO_RATE_FAIL` is set with why HAND: the
+  note and the orange line say `bus rate differs, kept`; when later windows agree with the configured rate again, the flag is
+  cleared.
+- The old warning in the eye view reads now "Bit rate off: fixed clock used; check the data rate" (was "Bit rate off: fixed
+  clock used"), which tells what to do. The condition is unchanged.
+- Cost: one `eye_rate_add` per second capture (an edge list scan, about the cost of the start's estimate); nothing when Auto
+  is off, in the classic-only case after the first decision, or while measuring. No wire change: `auto_status` and the note
+  carry the state.
+
+**Tests**: C `test_rate_watch` (bus 5 -> 8 -> 2 -> 5 Mb/s, each read again and the map restarted; a short disturbance of two
+captures changes nothing; hand-set rate kept, flagged and unflagged when the bus returns; Auto off and a classic
+configuration not watched), `test_ui` (the texts), Python
+`test_rate_watch_and_pretrigger_match_c` (C = Python on the same capture sequence), simulator tests (bus 8 -> 5 -> 2 -> 8
+Mb/s in one run follows each change; a hand-set rate is only flagged).
+
+**Limits**: a bus that alternates several data rates (mixed-rate nodes) gives no decision twice in a row and stays on the
+first rate. A change to a rate that is not 1 / 2 / 4 / 5 / 8 Mb/s is not followed (no decision). The first window after a
+change needs about 64 intervals (a few captures at 8 Mb/s on a busy bus, more on a sparse one). Not benched.
+
+**To check on the panel**: 5 -> 8 Mb/s change of a running bus: the note turns to `re-estimated data 8M (auto)` within a
+second or two and the map restarts; with the data rate set by hand the orange `bus rate differs, kept` appears and the rate
+stays; the pretrigger at 500 kb/s reads 3216 (trigger menu) and the nominal eye of a classic bus shows 0 ghost hits.
