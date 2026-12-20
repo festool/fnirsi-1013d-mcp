@@ -123,7 +123,26 @@ QCRIT = ((20, 0, 20, 3), (800, 600, 750, 20), (700, 500, 700, 30), (200, 350, 20
 QCRIT_UNITS = ("%", "per mille UI", "per mille of the swing", "per mille UI")
 QCRIT_LO = (-100, 0, -1000, 0)
 QCRIT_HI = (300, 1000, 1000, 2000)
-QUALITY_LEN, QSET_LEN = 128, 16
+QUALITY_LEN, QSET_LEN = 160, 16   # fw 0.4.17 (protocol 1.41): 160 bytes (128 from 1.38 to 1.40)
+QUALITY_LEN_OLD = 128
+#: fw 0.4.17 (protocol 1.41), information only, never in a grade (eye_core.h EYE_RW_*; docs/plans/canfd-eye-render.md section 22): the
+#: ISO 11898-2:2016 "transmitted recessive bit width" tBit(Bus). VDiff falls through RW_LO_MV (dominant to recessive) ... next rises through
+#: RW_HI_MV (recessive to dominant), Figure 5; only single-bit pulses (UI / 2 <= width < 3 UI / 2) of the differential probe count
+RW_LO_MV, RW_HI_MV, RW_MIN_N, RW_ACK_MAX, RW_ACK_MARGIN_PS, RW_TOL_PCT = 500, 900, 20, 16, 20_000, 2
+RW_ST_COLLECT, RW_ST_OK, RW_ST_NA = 0, 1, 2
+RW_ST_NAMES = ("collecting", "ok", "n/a")
+RW_R_NONE, RW_R_FEW, RW_R_SINGLE, RW_R_GATE = 0, 1, 2, 3
+RW_T_NONE, RW_T_13, RW_T_14 = 0, 1, 2
+RW_C_MEAN, RW_C_RANGE = 0x01, 0x02
+#: (table number, lo ns, hi ns, nominal rate bps, name) of the ISO 11898-2:2016 tBit(Bus) limits: Table 13 (above 1 up to 2 Mbit/s, tBit(TXD)
+#: 500 ns) and Table 14 (above 2 up to 5 Mbit/s, tBit(TXD) 200 ns); optional, of the transceiver test circuit
+RW_TABLES = {RW_T_13: (13, 435, 530, 2_000_000), RW_T_14: (14, 155, 210, 5_000_000)}
+RW_NOTE = ("information only, never graded: the ISO 11898-2:2016 limits (Table 13: 435 .. 530 ns above 1 and up to 2 Mbit/s, Table 14: "
+           "155 .. 210 ns above 2 and up to 5 Mbit/s; optional) belong to the transceiver test circuit (RL 60 ohm, C2 100 pF, TXD edges "
+           "< 10 ns, pattern 5 dominant + 1 recessive), so a bus measurement is only a reference against them. tBit(Bus) is VDiff "
+           "from the falling 0.5 V crossing (dominant to recessive) to the next rising 0.9 V crossing (recessive to dominant) of a "
+           "single recessive bit; longer recessive runs and pulses at an ACK edge are not counted; not defined for up to 1 Mbit/s, "
+           "nor for 8 Mbit/s in the document")
 #: fw 0.4.14, the ACK edge filter (eye_core.h EYE_ACK_RES_DIV; docs/plans/canfd-eye-render.md section 19): the last edge of a data
 #: region is left out of the fold, the TIE and the edge statistics when the record shows something after the region, or when its
 #: residual from the grid of the other edges is over a bit / ACK_RES_DIV; ack_edges / ack_hits count what it would have added
@@ -849,8 +868,10 @@ def qcrit_check(metric: int, good: int, warn: int) -> int | None:
 
 _Q_HEAD = struct.Struct("<8B4B Bbh hHhhIHH hhIIhhhhhhhh")   # offsets 0..59 (the reflection blocks follow at 60)
 _Q_REFL = struct.Struct("<4BIIHHIHB5x")
+_Q_RW = struct.Struct("<BBBBIIIIIHH4x")                  # offset 128 (fw 0.4.17, protocol 1.41): state, reason, table, cmp, n, min / mean / max ps, ui ps, lo / hi ns
 _Q_TAIL = struct.Struct("<BBhII")                      # offset 116: gate, filter, hmargin_pm (fw 0.4.16), ack_edges, ack_hits (fw 0.4.14, protocol 1.39)
-assert _Q_HEAD.size == 60 and _Q_REFL.size == 28 and 60 + 2 * 28 == 116 and 116 + _Q_TAIL.size == QUALITY_LEN
+assert _Q_HEAD.size == 60 and _Q_REFL.size == 28 and 60 + 2 * 28 == 116 and 116 + _Q_TAIL.size == QUALITY_LEN_OLD
+assert QUALITY_LEN_OLD + _Q_RW.size == QUALITY_LEN
 
 
 @dataclass
@@ -888,7 +909,8 @@ class EyeRefl:
 
 @dataclass
 class EyeQuality:
-    """The EYE_GET_QUALITY body (128 bytes): the grade, its metrics, the criteria in force and the edge shape."""
+    """The EYE_GET_QUALITY body (160 bytes from protocol 1.41, 128 before): the grade, its metrics, the criteria in force, the edge shape
+    and the recessive bit width."""
 
     grade: int = Q_NONE
     provisional: int = 0
@@ -923,6 +945,18 @@ class EyeQuality:
     vmargin_mv: int = 0
     rate01_pct: int = 0
     mask_known: int = 1        # not on the wire: 0 for a firmware before 1.40 (bytes 12..15 and 118..119 mean nothing there)
+    rw_state: int = RW_ST_COLLECT   # fw 0.4.17 (protocol 1.41), the recessive bit width, information only (RW_ST_*)
+    rw_reason: int = RW_R_NONE
+    rw_table: int = RW_T_NONE
+    rw_cmp: int = 0
+    rw_n: int = 0
+    rw_min_ps: int = 0
+    rw_mean_ps: int = 0
+    rw_max_ps: int = 0
+    rw_ui_ps: int = 0
+    rw_lo_ns: int = 0
+    rw_hi_ns: int = 0
+    rw_known: int = 1          # not on the wire: 0 for a firmware before 1.41 (the body is 128 bytes there)
 
     def pack(self) -> bytes:
         out = bytearray(QUALITY_LEN)
@@ -934,6 +968,8 @@ class EyeQuality:
             _Q_REFL.pack_into(out, 60 + 28 * k, r.ok, r.rt_ok, r.step, r.rt_label, r.n, r.rt_ps, r.rt_ui_pm, r.step_pm,
                               r.width_ps, r.dist_dm, r.dist_ok)
         _Q_TAIL.pack_into(out, 116, self.gate, self.filter, self.hmargin_pm, self.ack_edges, self.ack_hits)
+        _Q_RW.pack_into(out, QUALITY_LEN_OLD, self.rw_state, self.rw_reason, self.rw_table, self.rw_cmp, self.rw_n, self.rw_min_ps,
+                        self.rw_mean_ps, self.rw_max_ps, self.rw_ui_ps, self.rw_lo_ns, self.rw_hi_ns)
         return bytes(out)
 
     @classmethod
@@ -945,6 +981,8 @@ class EyeQuality:
                 wfm_tested=v[24], wfm_failed=v[25], good=list(v[26:30]), warn=list(v[30:34]))
         q.refl = [EyeRefl(*_Q_REFL.unpack_from(data, 60 + 28 * k)) for k in range(2)]
         q.gate, q.filter, q.hmargin_pm, q.ack_edges, q.ack_hits = _Q_TAIL.unpack_from(data, 116)
+        (q.rw_state, q.rw_reason, q.rw_table, q.rw_cmp, q.rw_n, q.rw_min_ps, q.rw_mean_ps, q.rw_max_ps, q.rw_ui_ps, q.rw_lo_ns,
+         q.rw_hi_ns) = _Q_RW.unpack_from(data, QUALITY_LEN_OLD)
         return q
 
     @property
@@ -969,6 +1007,39 @@ class EyeQuality:
                          "own height; vertical: the half height by this much (mV) at its own width; negative = hits. "
                          "margin_at_0_1pct_hit_rate: the mask scale (as mask_margin_pct, 1 % steps, needs 1,000 folded samples) at "
                          "which 0.1 % of the samples hit")}
+
+    def recessive_width_describe(self) -> dict[str, Any]:
+        """The ``recessive_width`` object of the ``quality`` of ``scope_canfd_eye_result`` (fw 0.4.17): the ISO 11898-2:2016 transmitted
+        recessive bit width tBit(Bus), INFORMATION ONLY (never part of the grade, the mask, the margin or any other value). ``state``
+        ok / collecting / n/a with a ``reason``; ``n``, ``min_ns`` / ``mean_ns`` / ``max_ns`` of the single-bit recessive pulses since the
+        counters were cleared, ``ui_ns`` (the shown bit time), ``iso`` (the table that applies at the shown rate, its range and whether
+        the mean and the min .. max lie inside it) or None (no ISO limit at that rate; ``ui_ns``, the nominal 1 / rate, is then the reference)."""
+        note = RW_NOTE
+        if not self.rw_known:
+            return {"state": "n/a", "reason": "firmware before protocol 1.41 (fw 0.4.17) does not measure it", "n": None, "min_ns": None,
+                    "mean_ns": None, "max_ns": None, "ui_ns": None, "iso": None, "note": note}
+        st = RW_ST_NAMES[self.rw_state] if self.rw_state < len(RW_ST_NAMES) else str(self.rw_state)
+        if self.rw_reason == RW_R_SINGLE:
+            reason = "n/a (single-ended): the differential voltage is not measured with a single-ended probe"
+        elif self.rw_reason == RW_R_GATE:
+            reason = (f"validity gate: {QG_NAMES[self.gate] if self.gate < len(QG_NAMES) else self.gate}"
+                      + (f" ({QG_NOTES[self.gate]})" if 0 < self.gate < len(QG_NOTES) else ""))
+        elif self.rw_reason == RW_R_FEW:
+            reason = f"{self.rw_n} of {RW_MIN_N} single-bit recessive pulses counted"
+        else:
+            reason = None
+        shown = self.rw_state == RW_ST_OK
+        iso = None
+        if self.rw_table in RW_TABLES:
+            tab = RW_TABLES[self.rw_table]
+            iso = {"table": f"Table {tab[0]}", "lo_ns": self.rw_lo_ns, "hi_ns": self.rw_hi_ns}
+            iso["mean_in_range"] = bool(self.rw_cmp & RW_C_MEAN) if shown else None
+            iso["in_range"] = bool(self.rw_cmp & RW_C_RANGE) if shown else None
+        ui = self.rw_ui_ps / 1000 if self.rw_ui_ps else None   # also the nominal 1 / rate a measurement is read against
+        return {"state": st, "reason": reason, "n": self.rw_n,
+                "min_ns": self.rw_min_ps / 1000 if shown else None, "mean_ns": self.rw_mean_ps / 1000 if shown else None,
+                "max_ns": self.rw_max_ps / 1000 if shown else None, "ui_ns": ui,
+                "iso": iso, "note": note}
 
     def excluded_describe(self, edges_kept: int) -> dict[str, Any] | None:
         """The ``excluded`` object of ``scope_canfd_eye_result`` (fw 0.4.14): what the ACK edge filter left out since the counters
@@ -1058,6 +1129,7 @@ class EyeQuality:
                                 "representative_edge": "rec_to_dom",
                                 **{names[k]: self.refl[k].describe() for k in range(2)}},
             "reference_values": self.reference_describe(),
+            "recessive_width": self.recessive_width_describe(),
             "overlay": bool(self.overlay),
             "criteria_by_hand": [QM_NAMES[m] for m in range(QM_N) if self.hand >> m & 1]}
 
@@ -1392,6 +1464,8 @@ class EyeEngine:
         self.q_hw_q16 = self.q_hh_mv = 0x7FFFFFFF   # fw 0.4.16: the reference margins too (smallest half width Q16 / half height mV)
         self.q_hist = np.zeros(Q_HIST_BINS, np.int64)
         self.q_hist_n = 0
+        self.rw_n = self.rw_sum = self.rw_max = 0   # fw 0.4.17: the recessive bit width starts again
+        self.rw_min = 0xFFFFFFFF
         self.q_prev = [0] * QM_N
         self.q = EyeQuality()
         self.refl_sw = self.refl_lo = self.refl_k = 0
@@ -1455,6 +1529,8 @@ class EyeEngine:
         self._ep = [int(x) for x in ep]
         self._n = n
         self._tn, self._td = tn, td
+        self._rw_ack: list[int] = []   # fw 0.4.17: the edges the ACK filter dropped in this capture (Q16 samples)
+        self._rw_ack_over = False
         if overflow:
             self._warn |= W_OVERFLOW
         if m < 2:
@@ -1495,6 +1571,7 @@ class EyeEngine:
         self._level_watch(ch2 if c.probe == PROBE_CH2 else ch1)
         self._rate_watch(et, sample_ps)
         self._quality_hold()
+        self._recw_add(g, n)
         self.quality_update()
         return self._folded
 
@@ -1750,6 +1827,80 @@ class EyeEngine:
             return QG_FEW
         return QG_OK
 
+    def _recw_add(self, g: int, n: int) -> None:
+        """recw_add: the recessive bit width (eye_core.c; plan section 22), information only. The pulses of this capture: after VDiff was
+        at or above RW_HI_MV a falling crossing of RW_LO_MV starts one, the next rising crossing of RW_HI_MV ends it, both interpolated
+        linearly in Q16 samples with integer arithmetic; a single-bit pulse (UI / 2 <= width < 3 UI / 2) that does not touch an edge the ACK
+        filter dropped in this capture is counted. Differential probe only. Every capture adds its pulses; the validity gate decides what is
+        shown (``_recw_fill``)."""
+        c = self.cfg
+        bps = self._shown_bps()
+        if c.probe != PROBE_DIFF or not bps or not self.sample_ps or n < g + 2 or self._rw_ack_over:
+            return
+        ui_ps = div_round(10 ** 12, bps)
+        margin = (RW_ACK_MARGIN_PS << 16) // self.sample_ps
+        v = self.work[g:n]
+        lo, hi = RW_LO_MV, RW_HI_MV
+        falls = np.nonzero((v[:-1] > lo) & (v[1:] <= lo))[0] + 1     # index i of v (offset by g): v[i-1] > lo >= v[i]
+        last = 0                                                     # the sample after which armed counts (the pulse's end, or the start)
+        sps = self.sample_ps
+        for i in falls:
+            i = int(i)
+            if i <= last:
+                continue                                             # inside the pulse that is being ended
+            if int(v[last:i].max()) < hi:
+                continue                                             # not armed: it did not come from the dominant level
+            a = int(v[i - 1])
+            f = ((i - 1) << 16) + (((a - lo) << 16) // (a - int(v[i])))
+            ends = np.nonzero(v[i:] >= hi)[0]
+            if not len(ends):
+                break
+            j = i + int(ends[0])                                     # first sample at or above hi; v[j - 1] < hi
+            last = j
+            b, a = int(v[j]), int(v[j - 1])
+            r = ((j - 1) << 16) + (((hi - a) << 16) // (b - a))
+            w = (((r - f) * sps) + 32768) >> 16
+            if 2 * w >= ui_ps and 2 * w < 3 * ui_ps:
+                f_s, r_s = f + (g << 16), r + (g << 16)             # back onto the record's axis, like the dropped edges
+                if any(t + margin >= f_s and t <= r_s + margin for t in self._rw_ack):
+                    continue
+                self.rw_n += 1
+                self.rw_sum += w
+                self.rw_min = min(self.rw_min, w)
+                self.rw_max = max(self.rw_max, w)
+
+    def _recw_fill(self, q: EyeQuality) -> None:
+        """recw_fill: the quality body's recessive bit width: the state and why, the numbers, the ISO table of the shown rate and the
+        comparison of the mean and of the smallest / largest pulse with it (q.gate must be current)."""
+        c = self.cfg
+        bps = self._shown_bps()
+        q.rw_state, q.rw_reason, q.rw_table, q.rw_cmp = RW_ST_COLLECT, RW_R_NONE, RW_T_NONE, 0
+        q.rw_n = q.rw_min_ps = q.rw_mean_ps = q.rw_max_ps = q.rw_lo_ns = q.rw_hi_ns = 0
+        q.rw_ui_ps = div_round(10 ** 12, bps) if bps else 0
+        if c.probe != PROBE_DIFF:
+            q.rw_state, q.rw_reason = RW_ST_NA, RW_R_SINGLE
+            return
+        q.rw_n = self.rw_n
+        if self.rw_n:
+            q.rw_min_ps, q.rw_max_ps = self.rw_min, self.rw_max
+            q.rw_mean_ps = (self.rw_sum + self.rw_n // 2) // self.rw_n
+        for tab, (_num, lo, hi, nom) in RW_TABLES.items():
+            if nom - nom // 100 * RW_TOL_PCT <= bps <= nom + nom // 100 * RW_TOL_PCT:
+                q.rw_table, q.rw_lo_ns, q.rw_hi_ns = tab, lo, hi
+        if q.rw_table and self.rw_n:
+            lo, hi = q.rw_lo_ns * 1000, q.rw_hi_ns * 1000
+            if lo <= q.rw_mean_ps <= hi:
+                q.rw_cmp |= RW_C_MEAN
+            if q.rw_min_ps >= lo and q.rw_max_ps <= hi:
+                q.rw_cmp |= RW_C_RANGE
+        if q.gate != QG_OK:
+            q.rw_state = RW_ST_COLLECT if q.gate in (QG_FEW, QG_AUTO, QG_COOL) else RW_ST_NA
+            q.rw_reason = RW_R_GATE
+        elif self.rw_n < RW_MIN_N:
+            q.rw_reason = RW_R_FEW
+        else:
+            q.rw_state = RW_ST_OK
+
     def quality_update(self) -> None:
         """eye_quality_update (after every capture): the four metrics judged against the criteria in force, a hysteresis
         against each one's last grade, the worst of them, the metric that decides."""
@@ -1805,6 +1956,7 @@ class EyeEngine:
         # fw 0.4.14: the gate. The metrics keep their values (the hysteresis memory above went on); no grade while it is shut.
         q.gate = self._quality_gate()
         q.filter, q.ack_edges, q.ack_hits = self.ack_filter, self.ack_edges, self.ack_hits
+        self._recw_fill(q)   # fw 0.4.17: information only
         if q.gate != QG_OK:
             q.grade, q.decider, q.provisional, q.mgrade = Q_NONE, 0xFF, 0, [0] * QM_N
         self.q = q
@@ -1883,6 +2035,7 @@ class EyeEngine:
         q.ref = int(bool(self.cfg.flags & FLAG_MASK_REL))
         for m in range(QM_N):
             q.good[m], q.warn[m] = self.qcrit(m)
+        self._recw_fill(q)   # fw 0.4.17: live as well
         q.refl = self.refl()
         return q
 
@@ -2017,6 +2170,10 @@ class EyeEngine:
                 ip -= 1
             if self._ack_drop(i0, i1, ip, t, ack):
                 xl = e[i1]
+                if len(self._rw_ack) < RW_ACK_MAX:   # fw 0.4.17: the recessive bit width leaves out a pulse this edge touches
+                    self._rw_ack.append(e[i1])
+                else:
+                    self._rw_ack_over = True
                 use[i1] = 0
                 i1 = ip
                 cnt -= 1

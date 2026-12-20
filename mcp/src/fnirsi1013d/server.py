@@ -762,6 +762,11 @@ EYE_QUALITY_NOTES = (
     "the 10-90 % rise time label (good < 15 % UI, bad > 30 % UI) is not graded either "
     "(it differed from a hand estimate on the bench, so treat it as a number to compare, not a verdict); the dominant "
     "differential level range 1.5 .. 3.0 V is an unverified label",
+    "quality.recessive_width (protocol 1.41, fw 0.4.17) is information only and never enters the grade, the mask, the margin or any "
+    "other value: the ISO 11898-2:2016 limits in quality.recessive_width.iso (Table 13: 435 .. 530 ns above 1 and up to 2 Mbit/s, "
+    "Table 14: 155 .. 210 ns above 2 and up to 5 Mbit/s) belong to the transceiver test circuit (RL 60 ohm, C2 100 pF, TXD edges "
+    "< 10 ns, pattern 5 dominant + 1 recessive), so a bus measurement is only a reference against them; none is defined up to "
+    "1 Mbit/s, and 8 Mbit/s is not defined in the document",
 )
 
 
@@ -4184,7 +4189,18 @@ def build_server(cfg: ServerConfig | None = None) -> tuple[FastMCP, Session]:
         top-level `excluded` object tells what the ACK edge filter left out since the counters were cleared: `ack_edges` (the
         last edge of a data phase that has something after it in the record, or sits off the data grid by over a tenth of a bit),
         `ack_hits` (the mask / limit hits their samples would have added), `edges_kept`, `edges_excluded_pct`. They are never in
-        the verdict, the mask hits, the TIE or the grade; `ack_filter` "off" shows the unfiltered numbers. Read-only."""
+        the verdict, the mask hits, the TIE or the grade; `ack_filter` "off" shows the unfiltered numbers.
+        Firmware 0.4.17 and later (protocol 1.41) add `quality.recessive_width`, the ISO 11898-2:2016 "transmitted recessive bit
+        width" tBit(Bus), INFORMATION ONLY (never in the grade, the mask test, the margin or any other value): `state` ok /
+        collecting (fewer than 20 pulses, or the validity gate shut) / n/a (single-ended probe, or the gate says the setup is
+        unsound) with a `reason`; `n`, `min_ns` / `mean_ns` / `max_ns` of the single-bit recessive pulses since the counters
+        were cleared (VDiff from the falling 0.5 V crossing to the next rising 0.9 V crossing, linear interpolation; longer
+        recessive runs and a pulse at an ACK edge the filter dropped are not counted); `ui_ns` the shown bit time (the nominal
+        1 / rate); `iso` is the limit table that applies (Table 13, 435 .. 530 ns, at 2 Mbit/s +-2 %; Table 14, 155 .. 210 ns, at
+        5 Mbit/s +-2 %) with `lo_ns` / `hi_ns`, `mean_in_range` and `in_range` (min .. max inside), or null: no ISO limit at that
+        rate (1 Mbit/s and below, 8 Mbit/s: not defined in the document). The limits belong to the transceiver test circuit (RL
+        60 ohm, C2 100 pF, TXD edges < 10 ns, pattern 5 dominant + 1 recessive): a bus measurement is only a reference against
+        them (`note`). Read-only."""
         tool = "scope_canfd_eye_result"
 
         def go() -> dict[str, Any]:

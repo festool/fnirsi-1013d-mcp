@@ -155,6 +155,7 @@ def build_host_vectors() -> list[dict[str, Any]]:
     v += build_host_vectors_1_38()
     v += build_host_vectors_1_39()
     v += build_host_vectors_1_40()
+    v += build_host_vectors_1_41()
     return v
 
 
@@ -266,8 +267,8 @@ def build_host_vectors_1_38() -> list[dict[str, Any]]:
     bad = P.error_payload(4, "criterion: good beyond warn, inside the metric's range")
     return [_vec("host_req_eye_get_quality", _f(P.Cmd.EYE_GET_QUALITY, 87).encode(),
                  "1.38 EYE_GET_QUALITY 0x0605: no payload"),
-            _vec("host_resp_eye_get_quality", _f(P.Cmd.EYE_GET_QUALITY, 87, q.pack(), flags=R).encode(),
-                 "1.38 EYE_GET_QUALITY answer, 128 bytes (eye_quality_pack): grade 1 GOOD, decider 0 (mask margin), valid 0x1F, "
+            _vec("host_resp_eye_get_quality", _f(P.Cmd.EYE_GET_QUALITY, 87, q.pack()[:EYE.QUALITY_LEN_OLD], flags=R).encode(),
+                 "1.38 EYE_GET_QUALITY answer, 128 bytes (eye_quality_pack; 160 from 1.41): grade 1 GOOD, decider 0 (mask margin), valid 0x1F, "
                  "margin +35 %, width 857, height 2030 mV / 890, TIE 16400 ps / 131, 292 waveforms, the criteria in force"),
             _vec("host_req_eye_set_quality", _f(P.Cmd.EYE_SET_QUALITY, 88,
                                                 EYE.pack_quality_set(EYE.QS_OVERLAY | EYE.QS_CRITERION, 1, EYE.QM_WIDTH,
@@ -290,10 +291,10 @@ def build_host_vectors_1_39() -> list[dict[str, Any]]:
                        height_mv=2030, height_pm=890, tie_pp_ps=16400, tie_pp_pm=131, scale_pm=1350, dom_mv=2350, rec_mv=60,
                        wfm_tested=292, good=[20, 800, 700, 200], warn=[0, 600, 500, 350], filter=1, ack_edges=2, ack_hits=0)
     bad = P.error_payload(3, "filter 0 or 1")
-    return [_vec("host_resp_eye_get_quality_gate_collecting", _f(P.Cmd.EYE_GET_QUALITY, 90, q.pack(), flags=R).encode(),
+    return [_vec("host_resp_eye_get_quality_gate_collecting", _f(P.Cmd.EYE_GET_QUALITY, 90, q.pack()[:EYE.QUALITY_LEN_OLD], flags=R).encode(),
                  "1.39 EYE_GET_QUALITY answer: bytes 116..127 gate 1 (COLLECTING: 4 of 10 waveforms, grade and deciding metric "
                  "NONE / 0xFF), filter 1, ack_edges 12, ack_hits 3"),
-            _vec("host_resp_eye_get_quality_filter_on", _f(P.Cmd.EYE_GET_QUALITY, 91, g.pack(), flags=R).encode(),
+            _vec("host_resp_eye_get_quality_filter_on", _f(P.Cmd.EYE_GET_QUALITY, 91, g.pack()[:EYE.QUALITY_LEN_OLD], flags=R).encode(),
                  "1.39 EYE_GET_QUALITY answer: gate 0, grade 1 GOOD, filter 1, ack_edges 2, ack_hits 0 (left out, never graded)"),
             _vec("host_req_eye_set_quality_filter_off", _f(P.Cmd.EYE_SET_QUALITY, 92,
                                                            EYE.pack_quality_set(EYE.QS_FILTER, 0, 0, 0, 0, 0)).encode(),
@@ -331,12 +332,40 @@ def build_host_vectors_1_40() -> list[dict[str, Any]]:
                  "1.40 EYE_GET_CFG answer at boot: flags 0 (ISO Fixed), mask centre 700 mV, half height 200 mV (0.5 .. 0.9 V)"),
             _vec("host_resp_eye_get_cfg_auto_track", _f(P.Cmd.EYE_GET_CFG, 96, rel.pack(), flags=R).encode(),
                  "1.40 EYE_GET_CFG answer in Auto-Track: flags 0x20, mask centre 700 mV, half height 300 mV (until Auto setup moves it)"),
-            _vec("host_resp_eye_get_quality_iso_ref_margins", _f(P.Cmd.EYE_GET_QUALITY, 97, q.pack(), flags=R).encode(),
+            _vec("host_resp_eye_get_quality_iso_ref_margins", _f(P.Cmd.EYE_GET_QUALITY, 97, q.pack()[:EYE.QUALITY_LEN_OLD], flags=R).encode(),
                  "1.40 EYE_GET_QUALITY answer, ISO Fixed: byte 12 ref 0, byte 13 rate01 +41, bytes 14..15 vertical margin 468 mV, bytes "
                  "118..119 horizontal margin 112 per mille UI, valid 0xFF, refl byte 22 dist_ok 1 (Rec>Dom 10 m)"),
-            _vec("host_resp_eye_get_quality_ref_na", _f(P.Cmd.EYE_GET_QUALITY, 98, r.pack(), flags=R).encode(),
+            _vec("host_resp_eye_get_quality_ref_na", _f(P.Cmd.EYE_GET_QUALITY, 98, r.pack()[:EYE.QUALITY_LEN_OLD], flags=R).encode(),
                  "1.40 EYE_GET_QUALITY answer, Auto-Track at 5 Mb/s: byte 12 ref 1 (REF: the grade is a reference), margin -4 %, "
                  "horizontal -18 per mille, vertical -27 mV, refl byte 22 dist_ok 0 (distance n/a, 2M only)")]
+
+
+def build_host_vectors_1_41() -> list[dict[str, Any]]:
+    """Protocol 1.41 (fw 0.4.17): the EYE_GET_QUALITY body grows from 128 to 160 bytes: bytes 128..159 are the ISO 11898-2 recessive bit width
+    tBit(Bus), information only."""
+    from . import canfd_eye as EYE
+    R = P.FLAG_RESPONSE
+    base = dict(grade=EYE.Q_GOOD, decider=EYE.QM_MARGIN, valid=0xFF, mgrade=[1, 1, 1, 1], margin_pct=35, width_pm=857, height_mv=2030,
+                height_pm=890, tie_pp_ps=16400, tie_pp_pm=131, scale_pm=1350, dom_mv=2350, rec_mv=60, wfm_tested=292,
+                good=[20, 800, 700, 200], warn=[0, 600, 500, 350], filter=1, ack_edges=2, ack_hits=0, hmargin_pm=112,
+                vmargin_mv=468, rate01_pct=41)
+    ok = EYE.EyeQuality(**base, rw_state=EYE.RW_ST_OK, rw_table=EYE.RW_T_13, rw_cmp=EYE.RW_C_MEAN | EYE.RW_C_RANGE, rw_n=986,
+                        rw_min_ps=487277, rw_mean_ps=488649, rw_max_ps=490471, rw_ui_ps=500000, rw_lo_ns=435, rw_hi_ns=530)
+    nolim = EYE.EyeQuality(**base, rw_state=EYE.RW_ST_OK, rw_n=4084, rw_min_ps=109055, rw_mean_ps=111204, rw_max_ps=113347,
+                           rw_ui_ps=125000)
+    few = EYE.EyeQuality(**base, rw_state=EYE.RW_ST_COLLECT, rw_reason=EYE.RW_R_FEW, rw_table=EYE.RW_T_13, rw_n=7, rw_min_ps=487277,
+                         rw_mean_ps=488649, rw_max_ps=490471, rw_ui_ps=500000, rw_lo_ns=435, rw_hi_ns=530)
+    na = EYE.EyeQuality(**base, rw_state=EYE.RW_ST_NA, rw_reason=EYE.RW_R_SINGLE, rw_ui_ps=500000)
+    return [_vec("host_resp_eye_get_quality_recwidth_iso_2m", _f(P.Cmd.EYE_GET_QUALITY, 99, ok.pack(), flags=R).encode(),
+                 "1.41 EYE_GET_QUALITY answer, 160 bytes: bytes 128..159 recessive bit width ok, Table 13 (435 .. 530 ns), mean and "
+                 "min .. max inside, 986 pulses, min 487277 / mean 488649 / max 490471 ps, UI 500000 ps (information only)"),
+            _vec("host_resp_eye_get_quality_recwidth_no_limit_8m", _f(P.Cmd.EYE_GET_QUALITY, 100, nolim.pack(), flags=R).encode(),
+                 "1.41 EYE_GET_QUALITY answer: recessive bit width ok at 8 Mbit/s, no ISO table (byte 130 = 0, range 0), 4084 pulses, "
+                 "mean 111204 ps, UI 125000 ps"),
+            _vec("host_resp_eye_get_quality_recwidth_collecting_2m", _f(P.Cmd.EYE_GET_QUALITY, 101, few.pack(), flags=R).encode(),
+                 "1.41 EYE_GET_QUALITY answer: recessive bit width collecting (reason 1: 7 of 20 pulses), Table 13 (435 .. 530 ns)"),
+            _vec("host_resp_eye_get_quality_recwidth_na_single_ended", _f(P.Cmd.EYE_GET_QUALITY, 102, na.pack(), flags=R).encode(),
+                 "1.41 EYE_GET_QUALITY answer: recessive bit width n/a (state 2, reason 2: single-ended probe)")]
 
 
 def build_host_vectors_1_32() -> list[dict[str, Any]]:

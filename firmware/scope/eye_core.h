@@ -177,6 +177,30 @@
 #define EYE_Q_HIST_BINS    200        //fw 0.4.16: histogram of the mask scale per folded sample, 10 permille per bin from 0 to 2000
 #define EYE_Q_HIST_BIN_PM  10
 #define EYE_Q_RATE01_MIN_N 1000       //folded samples before the 0.1 % point means anything
+//fw 0.4.17 (protocol 1.41), INFORMATION ONLY, never in a grade: the ISO 11898-2:2016 "transmitted recessive bit width" tBit(Bus)
+//(docs/plans/canfd-eye-render.md section 22). Measured on VDiff for one recessive bit, from the falling edge through 0.5 V
+//(dominant to recessive) to the next rising edge through 0.9 V (Figure 5); only single-bit pulses (round(width / UI) == 1) of the
+//differential probe count; absolute thresholds, independent of the mask mode. Table 13 (above 1 up to 2 Mbit/s) 435 .. 530 ns,
+//Table 14 (above 2 up to 5 Mbit/s) 155 .. 210 ns are limits of the transceiver test circuit (RL 60 ohm, C2 100 pF, TXD edges
+//< 10 ns, pattern 5 dominant + 1 recessive): a bus measurement is only a reference against them.
+#define EYE_RW_LO_MV       500        //the pulse starts where VDiff falls through this ...
+#define EYE_RW_HI_MV       900        //... and ends where it next rises through this (after it was at or above it: armed)
+#define EYE_RW_MIN_N       20         //pulses before a value is shown
+#define EYE_RW_ACK_MAX     16         //dropped ACK edges (ack filter) remembered per capture; more: the capture adds no pulse
+#define EYE_RW_ACK_MARGIN_PS 20000    //a pulse whose interval, widened by this, holds a dropped ACK edge is not counted
+#define EYE_RW_TOL_PCT     2          //a limit table applies at a shown rate within this of 2 or 5 Mbit/s
+#define EYE_RW_ST_COLLECT  0          //rw_state
+#define EYE_RW_ST_OK       1
+#define EYE_RW_ST_NA       2
+#define EYE_RW_R_NONE      0          //rw_reason
+#define EYE_RW_R_FEW       1          //fewer than EYE_RW_MIN_N pulses
+#define EYE_RW_R_SINGLE    2          //single-ended probe: the differential voltage is not measured
+#define EYE_RW_R_GATE      3          //the validity gate is shut (eye_quality.gate says why)
+#define EYE_RW_T_NONE      0          //rw_table: no ISO limit at this rate
+#define EYE_RW_T_13        1          //Table 13: above 1 and up to 2 Mbit/s, tBit(Bus) 435 .. 530 ns (tBit(TXD) 500 ns)
+#define EYE_RW_T_14        2          //Table 14: above 2 and up to 5 Mbit/s, tBit(Bus) 155 .. 210 ns (tBit(TXD) 200 ns)
+#define EYE_RW_C_MEAN      0x01       //rw_cmp: the mean is inside the range
+#define EYE_RW_C_RANGE     0x02       //... the smallest and the largest pulse are inside it too
 #define EYE_QD_UNKNOWN     0          //dom_range: not known (levels, or a single-ended probe)
 #define EYE_QD_INSIDE      1
 #define EYE_QD_BELOW       2
@@ -373,6 +397,15 @@ typedef struct
   uint32_t wfm_tested, wfm_failed;
   uint8_t  filter;                  //fw 0.4.14: the ACK edge filter is on
   uint32_t ack_edges, ack_hits;     //fw 0.4.14: left out by the filter since the counters were cleared (not in any grade)
+  //fw 0.4.17, the recessive bit width tBit(Bus), information only (wire bytes 128..159)
+  uint8_t  rw_state;                //EYE_RW_ST_*
+  uint8_t  rw_reason;               //EYE_RW_R_*
+  uint8_t  rw_table;                //EYE_RW_T_*: the ISO limit table that applies at the shown rate
+  uint8_t  rw_cmp;                  //EYE_RW_C_* (with a table and pulses)
+  uint32_t rw_n;                    //single-bit pulses counted since the counters were cleared
+  uint32_t rw_min_ps, rw_mean_ps, rw_max_ps;
+  uint32_t rw_ui_ps;                //the shown UI the pulses were sorted by
+  uint16_t rw_lo_ns, rw_hi_ns;      //the table's range (0 without a table)
 } eye_quality;
 
 //The edge shape, read from the histograms (eye_refl_read): index 0 = Rec -> Dom, 1 = Dom -> Rec. Information only.
@@ -477,6 +510,10 @@ typedef struct
 
   //fw 0.4.15: the record-start guard in samples (EYE_REC_GUARD; not on the wire, never saved; a host test may set 0)
   uint8_t  rec_guard;
+
+  //fw 0.4.17: the recessive bit width accumulator (cleared with the counters): pulses, smallest, largest (ps), sum (ps)
+  uint32_t rw_n, rw_min, rw_max;
+  uint64_t rw_sum;
 } eye_state;
 
 typedef struct
@@ -645,8 +682,8 @@ void     eye_result_pack(const eye_result *r, uint8_t *p);
 //eye_clear_counts empties the result): the four metrics (EYE_QM_*) are judged against the criteria in force (eye_qcrit_get: the
 //table of eye_qcrit_default for the rate shown, or the pair set by hand), each with a hysteresis against its last grade, the
 //grade is the worst of them and the metric that decides is named. Display only: nothing here changes a counter, the verdict or
-//the map. eye_quality_get adds the edge shape read from the histograms; eye_quality_pack is the 128-byte wire body.
-#define EYE_QUALITY_LEN    128
+//the map. eye_quality_get adds the edge shape read from the histograms; eye_quality_pack is the wire body (160 bytes from 1.41, 128 before).
+#define EYE_QUALITY_LEN    160       //fw 0.4.17 (protocol 1.41): bytes 128..159 are the recessive bit width; 1.38 .. 1.40 answered 128
 #define EYE_QSET_LEN       16
 #define EYE_QS_OVERLAY     0x01       //SET_QUALITY mask bits: the overlay on / off, one criterion, all criteria back to the table
 #define EYE_QS_CRITERION   0x02

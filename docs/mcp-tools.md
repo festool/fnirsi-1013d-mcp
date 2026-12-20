@@ -419,6 +419,12 @@ the folded samples hit; needs 1,000 folded samples); negative = hits; `null` whe
 is detected and the distance is `n/a (2M only)`; `assumptions` = velocity factor 0.66, 5 ns/m, 10 ns/m round trip (0.66 c unverified); the distance is the first step's flat width, not the bus length.
 The eye screen shows a differential-voltage scale at its left edge (ticks and labels, `diff 0.5 V/div` under the plot); display only, nothing to read over MCP.
 
+**Recessive bit width (fw 0.4.17, protocol 1.41; reference only).** `scope_canfd_eye_result` `quality.recessive_width` = {`state` `ok` | `collecting` | `n/a`, `reason`, `n`, `min_ns`, `mean_ns`, `max_ns`, `ui_ns`, `iso`, `note`}: the width of a single
+recessive bit on VDiff, from the falling edge through 500 mV to the next rising edge through 900 mV (ISO 11898-2:2016 Figure 5, `tBit(Bus)`). `iso` = {`table` `Table 13` (435..530 ns, shown rate within 2 % of 2 Mbit/s) or `Table 14` (155..210 ns, within 2 % of 5 Mbit/s),
+`lo_ns`, `hi_ns`, `mean_in_range`, `in_range` (min >= lo and max <= hi)} or `null` (no ISO limit at that rate, e.g. 1 and 8 Mbit/s; `ui_ns` is the nominal 1 / rate). Counted since the last reset from armed, single-bit pulses (0.5 .. 1.5 UI) of the differential probe;
+`state` is `collecting` below 20 pulses or while the validity gate is FEW / AUTO / COOL, `n/a` for a single-ended probe, the gate RATE / NODATA / CLIP, or a firmware before 1.41 (the reason says which). **It is information only: it is never graded and does not enter `quality.grade`,
+the margin or the verdict.** **The limits belong to the transceiver test circuit of the standard (RL 60 ohm, C2 100 pF, TXD edges under 10 ns, 5 dominant + 1 recessive), so on a real bus the value is only a reference**; the same sentence is in `note` and in `caveats`.
+
 **`acquisition_control`** (tier 1). Low-level control for agents that want to arm, do something else (e.g.
 fire the detector, or let the person cause the event), then wait. From protocol 1.30 the armed single, once done,
 stays readable with `fetch_waveform` until the next `arm`, even if the person presses RUN or STOP meanwhile.

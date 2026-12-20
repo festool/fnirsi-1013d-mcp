@@ -788,6 +788,10 @@ void eye_clear_counts(eye_state *s)
   s->q_hh_mv    = 0x7FFFFFFF;
   memset(s->q_hist, 0, sizeof(s->q_hist));
   s->q_hist_n   = 0;
+  s->rw_n       = 0;                              //fw 0.4.17: the recessive bit width starts again
+  s->rw_min     = 0xFFFFFFFFu;
+  s->rw_max     = 0;
+  s->rw_sum     = 0;
   memset(s->q_prev, 0, sizeof(s->q_prev));
   memset(&s->q, 0, sizeof(s->q));
   s->q.decider  = 0xFF;
@@ -937,6 +941,9 @@ typedef struct
   mask_geo       g;
   uint8_t        warn;
   uint32_t       folded;
+  uint32_t       rw_ack_n;                  //fw 0.4.17: the edges the ACK filter dropped in this capture (record axis, Q16 samples)
+  int32_t        rw_ack_t[EYE_RW_ACK_MAX];
+  uint8_t        rw_ack_over;
 } cap_ctx;
 
 static void cell_add(eye_state *s, uint32_t row, uint32_t x)
@@ -1202,6 +1209,12 @@ static void run_fold(cap_ctx *x, uint32_t i0, uint32_t i1, uint32_t t, int ack)
     if(ack_drop(x, i0, i1, ip, t, ack))
     {
       xl = e[i1].t;
+
+      if(x->rw_ack_n < EYE_RW_ACK_MAX)           //fw 0.4.17: the recessive bit width leaves out a pulse this edge touches
+        x->rw_ack_t[x->rw_ack_n++] = e[i1].t;
+      else
+        x->rw_ack_over = 1;
+
       e[i1].use = 0;
       i1 = ip;
       cnt--;
@@ -2075,6 +2088,9 @@ static void rate_watch(eye_state *s, uint32_t m, uint32_t sample_ps)
 static void refl_add(eye_state *s, uint32_t m, uint32_t g, uint32_t n, uint32_t sample_ps);   //fw 0.4.13 (below, with the quality)
 static void quality_hold(eye_state *s);                                              //fw 0.4.14 (below)
 
+static uint32_t shown_bps(const eye_cfg *c);
+static void     recw_add(eye_state *s, const cap_ctx *x, uint32_t g, uint32_t n);
+
 uint32_t eye_add_capture(eye_state *s, const uint8_t *ch1, const uint8_t *ch2, uint32_t n, uint32_t sample_ps,
                          const int16_t *lut1, const int16_t *lut2)
 {
@@ -2225,6 +2241,7 @@ uint32_t eye_add_capture(eye_state *s, const uint8_t *ch1, const uint8_t *ch2, u
   level_watch(s, (c->probe == EYE_PROBE_CH2) ? ch2 : ch1, g, n);
   rate_watch(s, m, sample_ps);
   quality_hold(s);
+  recw_add(s, &x, g, n);
   eye_quality_update(s);
   return x.folded;
 }
@@ -2525,6 +2542,147 @@ static uint8_t quality_gate(const eye_state *s)
   return EYE_QG_OK;
 }
 
+//fw 0.4.17: the ISO 11898-2:2016 recessive bit width tBit(Bus), information only (eye_core.h EYE_RW_*, plan section 22). One pass over the
+//capture's VDiff (mV, the record guard skipped): after the signal was at or above EYE_RW_HI_MV (armed) a falling crossing of EYE_RW_LO_MV
+//starts a pulse, the next rising crossing of EYE_RW_HI_MV ends it; both crossings are interpolated linearly (Q16 samples, integer only).
+//Width = the time between them. Only a single-bit pulse counts (UI / 2 <= width < 3 UI / 2 of the shown UI; longer runs are multi-bit
+//recessive, not an error), and not one that touches an edge the ACK edge filter dropped in this capture (the receivers' ACK edge is off the
+//data grid by the loop delay). Differential probe only. Every capture adds its pulses; the validity gate (quality_gate) decides what is
+//shown (recw_fill: COLLECTING / N/A while it is shut). Never touches a counter, the map, the verdict or a grade.
+static void recw_add(eye_state *s, const cap_ctx *x, uint32_t g, uint32_t n)
+{
+  const eye_cfg *c = &s->cfg;
+  const int16_t *v = s->work;
+  uint32_t       bps = shown_bps(c), i, k, ui_ps;
+  uint64_t       margin;
+  uint32_t       f = 0;
+  int            armed, in = 0;
+
+  if((c->probe != EYE_PROBE_DIFF) || !bps || !s->sample_ps || (n < g + 2) || x->rw_ack_over)
+    return;
+
+  ui_ps  = (uint32_t)eye_div_round(1000000000000ll, bps);
+  margin = (((uint64_t)EYE_RW_ACK_MARGIN_PS) << 16) / s->sample_ps;
+  armed  = (v[g] >= EYE_RW_HI_MV);
+
+  for(i = g + 1; i < n; i++)
+  {
+    int32_t a = v[i - 1], b = v[i];
+
+    if(!in)
+    {
+      if(armed && (a > EYE_RW_LO_MV) && (b <= EYE_RW_LO_MV))
+      {
+        f     = ((i - 1) << 16) + (uint32_t)((((uint32_t)(a - EYE_RW_LO_MV)) << 16) / (uint32_t)(a - b));
+        in    = 1;
+        armed = 0;
+      }
+      else if(b >= EYE_RW_HI_MV)
+        armed = 1;
+    }
+    else if((a < EYE_RW_HI_MV) && (b >= EYE_RW_HI_MV))
+    {
+      uint32_t r = ((i - 1) << 16) + (uint32_t)((((uint32_t)(EYE_RW_HI_MV - a)) << 16) / (uint32_t)(b - a));
+      uint64_t w = (((uint64_t)(r - f) * s->sample_ps) + 32768) >> 16;     //ps
+
+      in    = 0;
+      armed = 1;
+
+      if((2 * w >= ui_ps) && (2 * w < 3 * (uint64_t)ui_ps))
+      {
+        int touched = 0;
+
+        for(k = 0; k < x->rw_ack_n; k++)
+          if(((uint64_t)(uint32_t)x->rw_ack_t[k] + margin >= f) && ((uint64_t)(uint32_t)x->rw_ack_t[k] <= (uint64_t)r + margin))
+            touched = 1;
+
+        if(!touched)
+        {
+          uint32_t wp = (uint32_t)w;
+
+          s->rw_n++;
+          s->rw_sum += wp;
+
+          if(wp < s->rw_min)
+            s->rw_min = wp;
+
+          if(wp > s->rw_max)
+            s->rw_max = wp;
+        }
+      }
+    }
+  }
+}
+
+//The recessive bit width of the quality body: the state (collecting / ok / n/a and why), the accumulated numbers, and the ISO table of the
+//shown rate (Table 13 within 2 % of 2 Mbit/s, Table 14 within 2 % of 5 Mbit/s; none elsewhere) with the comparison of the mean and of the
+//smallest / largest pulse against it. q->gate must be current.
+static void recw_fill(const eye_state *s, eye_quality *q)
+{
+  const eye_cfg *c = &s->cfg;
+  uint32_t       bps = shown_bps(c);
+  uint64_t       lo, hi;
+
+  q->rw_state = EYE_RW_ST_COLLECT;
+  q->rw_reason = EYE_RW_R_NONE;
+  q->rw_table = EYE_RW_T_NONE;
+  q->rw_cmp = 0;
+  q->rw_n = q->rw_min_ps = q->rw_mean_ps = q->rw_max_ps = 0;
+  q->rw_lo_ns = q->rw_hi_ns = 0;
+  q->rw_ui_ps = bps ? (uint32_t)eye_div_round(1000000000000ll, bps) : 0;
+
+  if(c->probe != EYE_PROBE_DIFF)
+  {
+    q->rw_state  = EYE_RW_ST_NA;
+    q->rw_reason = EYE_RW_R_SINGLE;
+    return;
+  }
+
+  q->rw_n = s->rw_n;
+
+  if(s->rw_n)
+  {
+    q->rw_min_ps  = s->rw_min;
+    q->rw_max_ps  = s->rw_max;
+    q->rw_mean_ps = (uint32_t)((s->rw_sum + s->rw_n / 2) / s->rw_n);
+  }
+
+  if((bps >= 2000000 - 2000000 / 100 * EYE_RW_TOL_PCT) && (bps <= 2000000 + 2000000 / 100 * EYE_RW_TOL_PCT))
+  {
+    q->rw_table = EYE_RW_T_13;
+    q->rw_lo_ns = 435;
+    q->rw_hi_ns = 530;
+  }
+  else if((bps >= 5000000 - 5000000 / 100 * EYE_RW_TOL_PCT) && (bps <= 5000000 + 5000000 / 100 * EYE_RW_TOL_PCT))
+  {
+    q->rw_table = EYE_RW_T_14;
+    q->rw_lo_ns = 155;
+    q->rw_hi_ns = 210;
+  }
+
+  if(q->rw_table && s->rw_n)
+  {
+    lo = (uint64_t)q->rw_lo_ns * 1000;
+    hi = (uint64_t)q->rw_hi_ns * 1000;
+
+    if((q->rw_mean_ps >= lo) && (q->rw_mean_ps <= hi))
+      q->rw_cmp |= EYE_RW_C_MEAN;
+
+    if((q->rw_min_ps >= lo) && (q->rw_max_ps <= hi))
+      q->rw_cmp |= EYE_RW_C_RANGE;
+  }
+
+  if(q->gate != EYE_QG_OK)
+  {
+    q->rw_state  = ((q->gate == EYE_QG_FEW) || (q->gate == EYE_QG_AUTO) || (q->gate == EYE_QG_COOL)) ? EYE_RW_ST_COLLECT : EYE_RW_ST_NA;
+    q->rw_reason = EYE_RW_R_GATE;
+  }
+  else if(s->rw_n < EYE_RW_MIN_N)
+    q->rw_reason = EYE_RW_R_FEW;
+  else
+    q->rw_state = EYE_RW_ST_OK;
+}
+
 //fw 0.4.16: the reference margins (never graded): horizontal (per mille of the UI), vertical (mV), and the mask scale at which 0.1 % of the
 //folded samples hit (% of the mask; bins of 1 %, the upper edge of the first bin where the hits reach a thousandth, +100 when they do not
 //reach it below twice the mask; needs EYE_Q_RATE01_MIN_N samples)
@@ -2671,6 +2829,7 @@ void eye_quality_update(eye_state *s)
   q->filter     = s->ack_filter;
   q->ack_edges  = s->ack_edges;
   q->ack_hits   = s->ack_hits;
+  recw_fill(s, q);                                //fw 0.4.17: information only
 
   if(q->gate != EYE_QG_OK)
   {
@@ -2911,6 +3070,7 @@ void eye_quality_get(const eye_state *s, eye_quality *q, eye_refl *r)
   for(m = 0; m < EYE_QM_N; m++)                    //the criteria in force, also before the first waveform and after a change
     eye_qcrit_get(s, m, &q->good[m], &q->warn[m]);
 
+  recw_fill(s, q);                                 //fw 0.4.17: live as well (the probe or the rate may have changed since the last capture)
   eye_refl_read(s, r);
 }
 
@@ -2978,6 +3138,18 @@ void eye_quality_pack(const eye_state *s, uint8_t *p)
   p[117] = q.filter;
   put32(p + 120, q.ack_edges);
   put32(p + 124, q.ack_hits);
+
+  p[128] = q.rw_state;                            //fw 0.4.17 (protocol 1.41): the recessive bit width, information only
+  p[129] = q.rw_reason;
+  p[130] = q.rw_table;
+  p[131] = q.rw_cmp;
+  put32(p + 132, q.rw_n);
+  put32(p + 136, q.rw_min_ps);
+  put32(p + 140, q.rw_mean_ps);
+  put32(p + 144, q.rw_max_ps);
+  put32(p + 148, q.rw_ui_ps);
+  put16(p + 152, q.rw_lo_ns);
+  put16(p + 154, q.rw_hi_ns);
 }
 
 //----------------------------------------------------------------------------------------------------------------------------------

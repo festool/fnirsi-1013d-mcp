@@ -3416,6 +3416,336 @@ static void test_ref_margins(void)
   T_EQ(q.ref, 1);
 }
 
+
+//----------------------------------------------------------------------------------------------------------------------------------
+// fw 0.4.17: the ISO 11898-2 recessive bit width tBit(Bus), information only (docs/plans/canfd-eye-render.md section 22)
+
+typedef struct { double t, mv; } rw_knot;
+
+static uint32_t rw_rd32(const uint8_t *p)
+{
+  return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
+//Piecewise linear record into ch1 (ch2 at 128 = 0 mV: VDiff = ch1), 20 mV per code
+static void rw_pwl(const rw_knot *k, int nk, uint32_t n)
+{
+  uint32_t i;
+  int      j = 0;
+
+  for(i = 0; i < n; i++)
+  {
+    double t = (double)i, mv;
+    long   c;
+
+    while((j + 1 < nk) && (t > k[j + 1].t))
+      j++;
+
+    if(t <= k[0].t)
+      mv = k[0].mv;
+    else if(j + 1 >= nk)
+      mv = k[nk - 1].mv;
+    else
+      mv = k[j].mv + (k[j + 1].mv - k[j].mv) * (t - k[j].t) / (k[j + 1].t - k[j].t);
+
+    c = lround(128 + mv / 20.0);
+    ch1[i] = (uint8_t)((c < 1) ? 1 : (c > 254) ? 254 : c);
+    ch2[i] = 128;
+  }
+}
+
+//A record of recessive pulses on a 2000 mV dominant level: pulse k falls from t_f = 300 + 400 k over `rise` samples to 0 mV and rises again
+//dur[k] samples after the start of the fall: VDiff passes 500 mV at t_f + 0.75 rise and 900 mV at t_f + dur + 0.45 rise, so the width is dur - 0.3 rise
+static uint32_t rw_pulses(const double *dur, int np, double rise, double dom_mv)
+{
+  rw_knot k[64];
+  int     i, nk = 0;
+
+  k[nk].t = 0;   k[nk++].mv = dom_mv;
+
+  for(i = 0; i < np; i++)
+  {
+    double tf = 300.0 + 400.0 * i;
+
+    k[nk].t = tf;               k[nk++].mv = dom_mv;
+    k[nk].t = tf + rise;        k[nk++].mv = 0;
+    k[nk].t = tf + dur[i];      k[nk++].mv = 0;
+    k[nk].t = tf + dur[i] + rise; k[nk++].mv = dom_mv;
+  }
+
+  rw_pwl(k, nk, 400 * (uint32_t)np + 600);
+  return 400 * (uint32_t)np + 600;
+}
+
+static void rw_start(uint32_t bps, uint8_t probe)
+{
+  eye_cfg c;
+
+  lut_init();
+  eye_cfg_defaults(&c, probe);
+  c.nominal_bps = 500000;
+  c.data_bps    = bps;
+  c.phase       = (bps > 500000) ? EYE_PHASE_DATA : EYE_PHASE_NOMINAL;
+  c.auto_status = EYE_AUTO_PRESET | EYE_AUTO_LEVELS;
+  c.flags      |= EYE_FLAG_AUTO_OFF;
+  start(&c);
+  st.ack_filter = 0;
+}
+
+static int rw_near(uint32_t ps, double ns, double tol)
+{
+  return fabs((double)ps / 1000.0 - ns) <= tol;
+}
+
+static void test_recw(void)
+{
+  static const double d1[8] = { 100, 200, 300, 148, 153, 53, 50, 100 };
+  eye_quality q;
+  eye_refl    rf;
+  uint8_t     pk[EYE_QUALITY_LEN];
+  uint32_t    i, k, n_off = 0, n_on = 0;
+  int         tf;
+
+  T_EQ(EYE_QUALITY_LEN, 160);
+  T_EQ(EYE_RW_MIN_N, 20);
+
+  //Nothing yet: collecting, 20 pulses wanted, the table of the shown 2 Mb/s, nothing counted
+  rw_start(2000000, EYE_PROBE_DIFF);
+  eye_quality_get(&st, &q, &rf);
+  T_EQ(q.rw_state, EYE_RW_ST_COLLECT); T_EQ(q.rw_reason, EYE_RW_R_FEW); T_EQ(q.rw_n, 0);
+  T_EQ(q.rw_table, EYE_RW_T_13); T_EQ(q.rw_lo_ns, 435); T_EQ(q.rw_hi_ns, 530); T_EQ(q.rw_ui_ps, 500000);
+
+  //(a) widths: single-bit pulses only (UI 100 samples = 500 ns at 5 ns; 0.5 <= width / UI < 1.5), rise 6 samples: width = dur - 1.8
+  rw_start(2000000, EYE_PROBE_DIFF);
+  eye_add_capture(&st, ch1, ch2, rw_pulses(d1, 8, 6.0, 2000.0), 5000, lut, lut);
+  T_EQ(st.rw_n, 4);                                                        //100, 148, 53, 100 count; 200, 300 (multi-bit), 153 (1.51 UI), 50 (0.48 UI) do not
+  T_TRUE(rw_near(st.rw_min, 256.0, 2.0));                                  //dur 53 -> 51.2 samples
+  T_TRUE(rw_near(st.rw_max, 731.0, 2.0));                                  //dur 148 -> 146.2 samples
+  T_TRUE(rw_near((uint32_t)(st.rw_sum / st.rw_n), (491.0 * 2 + 256.0 + 731.0) / 4.0, 2.0));
+  eye_clear_counts(&st);                                                   //the counters take it back
+  T_EQ(st.rw_n, 0); T_EQ(st.rw_sum, 0); T_EQ(st.rw_max, 0); T_EQ(st.rw_min, 0xFFFFFFFFu);
+
+  //(b) ISO Table 13 at 2 Mb/s: 20 pulses of 491 ns; the mean and min .. max inside 435 .. 530; the quality body
+  {
+    double d[20];
+
+    for(i = 0; i < 20; i++)
+      d[i] = 100;
+
+    rw_start(2000000, EYE_PROBE_DIFF);
+    for(i = 0; i < 2; i++)
+    {
+      eye_add_capture(&st, ch1, ch2, rw_pulses(d, 10, 6.0, 2000.0), 5000, lut, lut);
+    }
+
+    T_EQ(st.rw_n, 20);
+    eye_quality_get(&st, &q, &rf);
+    T_EQ(q.rw_n, 20); T_EQ(q.rw_table, EYE_RW_T_13);
+    T_TRUE(rw_near(q.rw_mean_ps, 491.0, 1.0)); T_EQ(q.rw_cmp, EYE_RW_C_MEAN | EYE_RW_C_RANGE);
+    T_EQ(q.rw_state, EYE_RW_ST_COLLECT);                                   //the validity gate: 2 waveforms of pulses without a clock run
+    st.wfm_tested = 12; st.tie_n = 30;                                     //a gate that is open
+    eye_quality_update(&st);
+    eye_quality_get(&st, &q, &rf);
+    T_EQ(q.gate, EYE_QG_OK); T_EQ(q.rw_state, EYE_RW_ST_OK); T_EQ(q.rw_reason, EYE_RW_R_NONE);
+
+    eye_quality_pack(&st, pk);
+    T_EQ(pk[128], EYE_RW_ST_OK); T_EQ(pk[129], 0); T_EQ(pk[130], EYE_RW_T_13); T_EQ(pk[131], 3);
+    T_EQ(rw_rd32(pk + 132), 20); T_EQ(rw_rd32(pk + 136), q.rw_min_ps); T_EQ(rw_rd32(pk + 140), q.rw_mean_ps);
+    T_EQ(rw_rd32(pk + 144), q.rw_max_ps); T_EQ(rw_rd32(pk + 148), 500000);
+    T_EQ(pk[152] | (pk[153] << 8), 435); T_EQ(pk[154] | (pk[155] << 8), 530);
+    T_EQ(pk[156] | pk[157] | pk[158] | pk[159], 0);
+
+    //The same pulses never touch a counter, the map, the verdict or a grade: the golden numbers are in the other tests; here the quality block
+    //before the recessive bit width bytes is the same with and without pulses folded (the bytes 0..127 come from eye_quality, not from it)
+    T_EQ(pk[0], q.grade);
+  }
+
+  //(c) the table by the shown rate: 2 Mb/s +-2 %, 5 Mb/s +-2 %, none elsewhere (1 Mb/s and below, 8 Mb/s: not defined)
+  {
+    static const struct { uint32_t bps; uint8_t table; uint16_t lo, hi; } tab[] =
+    {
+      { 500000, 0, 0, 0 }, { 1000000, 0, 0, 0 }, { 1959999, 0, 0, 0 }, { 1960000, 1, 435, 530 }, { 2000000, 1, 435, 530 },
+      { 2040000, 1, 435, 530 }, { 2040001, 0, 0, 0 }, { 4900000, 2, 155, 210 }, { 5000000, 2, 155, 210 }, { 5100000, 2, 155, 210 },
+      { 4899999, 0, 0, 0 }, { 5100001, 0, 0, 0 }, { 8000000, 0, 0, 0 }
+    };
+
+    for(i = 0; i < sizeof(tab) / sizeof(tab[0]); i++)
+    {
+      eye_cfg c;
+
+      rw_start(2000000, EYE_PROBE_DIFF);
+      c = st.cfg;
+      c.data_bps = tab[i].bps;
+      c.phase    = EYE_PHASE_DATA;
+      if(tab[i].bps <= c.nominal_bps)
+      {
+        c.nominal_bps = 125000;
+        c.data_bps    = tab[i].bps;
+      }
+      st.cfg = c;                                                          //(not through the merge: the rate table is what is looked at)
+      eye_quality_get(&st, &q, &rf);
+      T_EQ(q.rw_table, tab[i].table); T_EQ(q.rw_lo_ns, tab[i].lo); T_EQ(q.rw_hi_ns, tab[i].hi);
+    }
+  }
+
+  //(d) mean and min .. max against the range: set the accumulator by hand, the way eye_quality_get reads it
+  rw_start(2000000, EYE_PROBE_DIFF);
+  st.rw_n = 40;
+  st.rw_sum = 40ull * 480000; st.rw_min = 436000; st.rw_max = 529000;      //inside
+  eye_quality_get(&st, &q, &rf); T_EQ(q.rw_cmp, 3); T_EQ(q.rw_mean_ps, 480000);
+  st.rw_min = 434999;                                                      //the mean inside, one pulse below: not the range
+  eye_quality_get(&st, &q, &rf); T_EQ(q.rw_cmp, EYE_RW_C_MEAN);
+  st.rw_min = 435000; st.rw_max = 530000;                                  //the limits themselves are inside
+  eye_quality_get(&st, &q, &rf); T_EQ(q.rw_cmp, 3);
+  st.rw_max = 530001;
+  eye_quality_get(&st, &q, &rf); T_EQ(q.rw_cmp, EYE_RW_C_MEAN);
+  st.rw_sum = 40ull * 434999;                                              //the mean below
+  eye_quality_get(&st, &q, &rf); T_EQ(q.rw_cmp, 0);
+  st.rw_sum = 40ull * 530001;                                              //... above
+  eye_quality_get(&st, &q, &rf); T_EQ(q.rw_cmp, 0);
+
+  //(e) fewer than 20 pulses: collecting; from 20: ok (gate open). The gate shut: collecting (FEW, AUTO, COOL) / n/a (RATE, NODATA, CLIP)
+  rw_start(5000000, EYE_PROBE_DIFF);
+  st.wfm_tested = 50; st.tie_n = 50; st.rw_n = 19; st.rw_sum = 19ull * 187000; st.rw_min = 185000; st.rw_max = 189000;
+  eye_quality_update(&st);
+  eye_quality_get(&st, &q, &rf);
+  T_EQ(q.gate, EYE_QG_OK); T_EQ(q.rw_state, EYE_RW_ST_COLLECT); T_EQ(q.rw_reason, EYE_RW_R_FEW); T_EQ(q.rw_table, EYE_RW_T_14);
+  st.rw_n = 20; st.rw_sum = 20ull * 187000;
+  eye_quality_update(&st);
+  eye_quality_get(&st, &q, &rf);
+  T_EQ(q.rw_state, EYE_RW_ST_OK); T_EQ(q.rw_reason, EYE_RW_R_NONE); T_EQ(q.rw_cmp, 3); T_EQ(q.rw_mean_ps, 187000);
+  st.q_hold[0] = EYE_Q_GATE_HOLD;                                          //clipped: n/a
+  eye_quality_update(&st);
+  eye_quality_get(&st, &q, &rf);
+  T_EQ(q.gate, EYE_QG_CLIP); T_EQ(q.rw_state, EYE_RW_ST_NA); T_EQ(q.rw_reason, EYE_RW_R_GATE); T_EQ(q.rw_n, 20);
+  st.q_hold[0] = 0; st.watch_cool = 2;                                     //just re-measured: collecting
+  eye_quality_update(&st);
+  eye_quality_get(&st, &q, &rf);
+  T_EQ(q.gate, EYE_QG_COOL); T_EQ(q.rw_state, EYE_RW_ST_COLLECT); T_EQ(q.rw_reason, EYE_RW_R_GATE);
+  st.watch_cool = 0;
+  st.cfg.auto_status = EYE_AUTO_PRESET | EYE_AUTO_MEASURING;               //Auto setup measuring: collecting
+  eye_quality_update(&st);
+  eye_quality_get(&st, &q, &rf);
+  T_EQ(q.gate, EYE_QG_AUTO); T_EQ(q.rw_state, EYE_RW_ST_COLLECT);
+
+  //(f) frames: the pulses of whole synthetic frames (ideal trapezoids, noise 0), ACK filter off: the count is the single recessive data bits
+  //of the bit list (both neighbours dominant, one data bit long) that lie inside the record, the width is the bit minus 0.3 x the rise
+  for(tf = 0; tf < 2; tf++)
+  {
+    double   td = tf ? 40.0 : 100.0, rise = tf ? 5.0 : 6.0, want_ns = (td - 0.3 * rise) * 5.0;
+    uint32_t expect = 0, bps = tf ? 5000000 : 2000000;
+
+    rw_start(bps, EYE_PROBE_DIFF);
+
+    for(k = 0; k < 14; k++)
+    {
+      double t = 0, t0 = 3000.0;
+      int    j;
+
+      memset(&bl, 0, sizeof(bl));
+      bl_frame(&bl, 400.0, td, 10, tf ? 120 : 60, 6, 11 + k);
+      render(&bl, t0, 16382, rise, 0.0, 70 + k);
+
+      for(j = 0; j < bl.nbits; j++)
+      {
+        double a = t - t0, b = t + bl.dur[j] - t0;
+
+        if((j > 0) && (j + 1 < bl.nbits) && !bl.bit[j] && bl.bit[j - 1] && bl.bit[j + 1] && (bl.dur[j] == td) &&
+           (a >= 4.0) && (b + rise < 16382.0 - 4.0))
+          expect++;
+
+        t += bl.dur[j];
+      }
+
+      eye_add_capture(&st, ch1, ch2, 16382, 5000, lut, lut);
+    }
+
+    T_TRUE(expect > 100);
+    T_EQ(st.rw_n, expect);
+    T_TRUE(rw_near(st.rw_min, want_ns, 2.0));
+    T_TRUE(rw_near(st.rw_max, want_ns, 2.0));
+    T_TRUE(rw_near((uint32_t)((st.rw_sum + st.rw_n / 2) / st.rw_n), want_ns, 1.5));
+
+    eye_quality_get(&st, &q, &rf);
+    T_EQ(q.gate, EYE_QG_OK); T_EQ(q.rw_state, EYE_RW_ST_OK); T_EQ(q.rw_table, tf ? EYE_RW_T_14 : EYE_RW_T_13); T_EQ(q.rw_cmp, 3);
+  }
+
+  //(g) arming: a fall through 0.5 V that did not come from the dominant level (a 0.7 V shelf that never reached 0.9 V) is not a pulse; one that did is
+  {
+    rw_knot k2[] = { { 0, 700 }, { 300, 700 }, { 306, 0 }, { 400, 0 }, { 406, 2000 }, { 500, 2000 }, { 506, 0 }, { 600, 0 }, { 606, 2000 }, { 900, 2000 } };
+
+    rw_start(2000000, EYE_PROBE_DIFF);
+    rw_pwl(k2, 10, 1000);
+    eye_add_capture(&st, ch1, ch2, 1000, 5000, lut, lut);
+    T_EQ(st.rw_n, 1);                                                      //the 2000 mV fall at 500 only; the first fall started at 700 mV
+    T_TRUE(rw_near(st.rw_max, (100 - 0.3 * 6) * 5.0, 2.0));
+  }
+
+  //(h) a pulse the record ends in is not counted; a record whose first two samples (the guard) hold the fall is not counted either, 0 guard counts it
+  for(tf = 0; tf < 2; tf++)
+  {
+    rw_knot k3[] = { { 0, 2000 }, { 1, 2000 }, { 2, 0 }, { 102, 0 }, { 108, 2000 }, { 400, 2000 } };
+
+    rw_start(2000000, EYE_PROBE_DIFF);
+    st.rec_guard = (uint8_t)(tf ? 0 : EYE_REC_GUARD);
+    rw_pwl(k3, 6, 500);
+    eye_add_capture(&st, ch1, ch2, 500, 5000, lut, lut);
+    T_EQ(st.rw_n, tf ? 1 : 0);
+  }
+  {
+    rw_knot k4[] = { { 0, 2000 }, { 300, 2000 }, { 306, 0 }, { 700, 0 } };
+
+    rw_start(2000000, EYE_PROBE_DIFF);
+    rw_pwl(k4, 4, 700);
+    eye_add_capture(&st, ch1, ch2, 700, 5000, lut, lut);
+    T_EQ(st.rw_n, 0);
+  }
+
+  //(i) single-ended: n/a, nothing counted, whatever the pulses are
+  for(tf = 1; tf <= 2; tf++)
+  {
+    rw_start(2000000, (uint8_t)tf);
+    for(i = 0; i < 2; i++)
+    {
+      eye_add_capture(&st, ch1, ch1, rw_pulses(d1, 8, 6.0, 2000.0), 5000, lut, lut);
+    }
+    T_EQ(st.rw_n, 0);
+    eye_quality_get(&st, &q, &rf);
+    T_EQ(q.rw_state, EYE_RW_ST_NA); T_EQ(q.rw_reason, EYE_RW_R_SINGLE); T_EQ(q.rw_n, 0); T_EQ(q.rw_mean_ps, 0);
+  }
+
+  //(j) the ACK edge filter: a recessive pulse that ends in the ACK edge the filter dropped is not counted (it sits off the data grid by the loop
+  //delay); the filter off counts it. The frames of test_ack_filter (8 Mb/s data, 25 samples a bit): the CRC delimiter 3 samples early, 22 samples
+  //long: width 20.2 samples = 101 ns, the regular single bit 23.2 samples = 116 ns
+  for(tf = 0; tf < 2; tf++)
+  {
+    ack_start(tf);
+    ack_feed(-3.0, 0);
+    if(tf)
+      T_TRUE(st.ack_edges > 0);
+    else
+      T_EQ(st.ack_edges, 0);
+    T_TRUE(st.rw_n > 100);
+
+    if(tf)
+      n_on = st.rw_n;
+    else
+      n_off = st.rw_n;
+
+    if(!tf)
+      T_TRUE(rw_near(st.rw_min, 101.0, 2.5));
+    else
+      T_TRUE(st.rw_min > 112000);                                          //the early delimiters are gone; only regular pulses are left
+  }
+  T_TRUE(n_off > n_on);
+  T_TRUE(n_off - n_on <= 24);                                              //(at most one pulse per dropped edge: two frames in each of 12 records)
+
+  //(k) wire layout of the old bytes is unchanged by the new ones (offsets 0..127 are the 0.4.16 body): a body with no pulses is zero from 129 on
+  rw_start(2000000, EYE_PROBE_DIFF);
+  eye_quality_pack(&st, pk);
+  T_EQ(pk[128], EYE_RW_ST_COLLECT); T_EQ(pk[130], EYE_RW_T_13); T_EQ(rw_rd32(pk + 132), 0); T_EQ(rw_rd32(pk + 148), 500000);
+}
+
 int main(void)
 {
   printf("test_eye: map %u B, work %u B, edges %u B, cols %u B, state %u B\n", (unsigned)EYE_MEM_MAP,
@@ -3459,6 +3789,7 @@ int main(void)
   test_ack_filter();
   test_quality_gate();
   test_rec_guard();
+  test_recw();
 
   return t_report("test_eye");
 }

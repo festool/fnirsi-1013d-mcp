@@ -698,7 +698,7 @@ static void ev_draw_q_overlay(const eye_quality *q, const eye_refl *rf)
 
   ly = y + 6;
   ev_text(tx, ly, ev_q_color((uint8_t)ui_eye_q_title(q, t)), t);
-  ly += UI_EYE_Q_LINE + 4;
+  ly += UI_EYE_Q_TITLE_H;
 
   for(m = 0; m < EYE_QM_N; m++)
   {
@@ -717,10 +717,9 @@ static void ev_draw_q_overlay(const eye_quality *q, const eye_refl *rf)
       ev_text(x + UI_EYE_Q_WORD_X, ly, ev_q_color(r.tone), gw[r.tone & 3]);
 
     ev_text(tx + 6, ly + UI_EYE_Q_LINE - 2, 0x00909090, r.crit);
-    ly += 2 * UI_EYE_Q_LINE;
+    ly += UI_EYE_Q_ROW_H;                         //fw 0.4.17: 30 px a metric (was 32) so the recessive bit width line fits the panel
   }
 
-  ly += 2;
   ev_text(tx, ly, ev_q_color((uint8_t)ui_eye_q_levels(q, t)), t);
   ly += UI_EYE_Q_LINE;
 
@@ -736,7 +735,20 @@ static void ev_draw_q_overlay(const eye_quality *q, const eye_refl *rf)
 
   k = ui_eye_q_excluded(q, t);                    //fw 0.4.14
   ev_text(tx, ly, (k == EYE_Q_WARN) ? EV_Q_WARN : 0x00C0C0C0, t);
-  ly += UI_EYE_Q_LINE + 2;
+  ly += UI_EYE_Q_LINE;
+
+  //fw 0.4.17: the ISO 11898-2 recessive bit width, information only: grey text, only the small OK / OUT marker has a colour
+  {
+    char mk[16];
+
+    k = ui_eye_q_recw(q, t, mk);
+    ev_text(tx, ly, 0x00C0C0C0, t);
+
+    if(mk[0])
+      ev_text(tx + ui_text_width(&font_2, t), ly, ev_q_color((uint8_t)k), mk);
+
+    ly += UI_EYE_Q_LINE + 2;
+  }
 
   for(k = 0; k < 2; k++)
   {

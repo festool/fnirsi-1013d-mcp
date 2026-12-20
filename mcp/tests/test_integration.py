@@ -31,7 +31,7 @@ def fw_text(name: str) -> str:
 
 
 def test_numbering_constants():
-    assert P.REBOOT_MINOR == 36 and P.PROTO_MINOR == P.MASK_MODE_MINOR == 40 and P.ACK_FILTER_MINOR == 39 and P.QUALITY_MINOR == 38 and P.SAVE_PICTURE_MINOR == 37 and P.DISPLAY_MINOR == 34 and P.VIEW_MINOR == 33
+    assert P.REBOOT_MINOR == 36 and P.PROTO_MINOR == P.RECWIDTH_MINOR == 41 and P.MASK_MODE_MINOR == 40 and P.ACK_FILTER_MINOR == 39 and P.QUALITY_MINOR == 38 and P.SAVE_PICTURE_MINOR == 37 and P.DISPLAY_MINOR == 34 and P.VIEW_MINOR == 33
     for bit, cap in CAP_BITS.items():
         assert cap == 1 << bit
     assert P.Caps.CANFD_EYE == 1 << 30 and P.EYE_FIRST_MINOR == 36  # canfd-p4: detected by the bit only
@@ -58,7 +58,7 @@ def test_firmware_sources_agree():
     ts, td = fw_text("host_tests/test_session.c"), fw_text("host_tests/test_diag.c")
     assert set(re.findall(r"proto=1\.(\d+)", ts)) == {str(P.PROTO_MINOR)}
     assert set(re.findall(r"protocol 1\.(\d+), git", td)) == {str(P.PROTO_MINOR)}
-    minors = {int(n) for n in re.findall(r"T_EQ\(r\.p\[1\], (\d+)\)", ts) if 30 <= int(n) <= 40}  # GET_INFO byte 1
+    minors = {int(n) for n in re.findall(r"T_EQ\(r\.p\[1\], (\d+)\)", ts) if 30 <= int(n) <= 41}  # GET_INFO byte 1
     assert minors == {P.PROTO_MINOR}
 
 

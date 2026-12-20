@@ -965,3 +965,62 @@ the mask that follows the levels, which now only exists in that mode; run under 
 **Not benched / honest limits.** Horizontal mask coordinates and the 0.66 c are unverified (above); the mask is vendor practice, not a standard; ISO 11898-2:2024 and Keysight 5992-0437 were not read.
 Not checked on hardware: that removing a termination moves the verdict / margin the way the offline numbers say; the 8M margin; the wording of the overlay and the badge; the Mask row cycle and its note line; the scale's
 readability and the label positions on the panel (fonts, touch layer). One 8M long-wire line is the only FAIL case; no ground truth for "bad" besides the tape measure.
+
+
+## 22. Recessive bit width tBit(Bus) of ISO 11898-2:2016: a reference metric (fw 0.4.17, protocol 1.41; information only; not benched)
+
+**Why.** The mask margin says how far samples stay from the receive-threshold window; it does not say what the transceiver's own timing is. ISO 11898-2:2016 defines one number that the scope can read from the same VDiff trace the eye
+already holds: the width of one transmitted recessive bit. It is cheap to measure and useful next to the grade. It is **not graded**: it does not enter
+GOOD / WARN / BAD, the margin, the mask, the verdict, the counters or any value that existed before 0.4.17.
+
+**Primary source (read from the PDF, `ISO 11898-2:2016(E)`, clause 5.6, PDF pages 16 / 17, printed pages 10 / 11; a third-party copy, the 2024 edition was not read).**
+- 5.6: "The timing is defined under consideration of the test circuit that is shown in Figure 2. The parameters are given in Tables 12, 13 and 14 and shall be measured at the RXD output and TXD input of the HS-PMA implementation as well as on the differential voltage between CAN_H and CAN_L."
+- **Figure 5** (HS-PMA implementation timing diagram; the picture, not in the text layer): TXD falls, stays low for "5x tBit(TXD)", rises for one `tBit(TXD)` and falls again; the VDiff trace drops through the level marked **500 mV**, stays low, and rises through the level marked **900 mV**; the interval between those two crossings is `tBit(Bus)`. The key: `tBit(TXD)` = 1 000 ns up to 1 Mbit/s, 500 ns up to 2 Mbit/s, 200 ns up to 5 Mbit/s.
+- **Table 13** (optional, "bit rates above 1 Mbit/s and up to 2 Mbit/s"): "Transmitted recessive bit width at 2 Mbit/s", `tBit(Bus)`, min **435** ns, max **530** ns.
+- **Table 14** (optional, "above 2 Mbit/s and up to 5 Mbit/s"): "Transmitted recessive bit width at 5 Mbit/s, intended", `tBit(Bus)`, min **155** ns, max **210** ns.
+- Conditions printed under Tables 12 / 13 / 14: measurement setup according to Figure 2: "RL = 60 Ω (tolerance ≤ ±1 %)", "C1 = 0 pF (not present)", "C2 = 100 pF (tolerance ≤ ±1 %)", "CRXD = 15 pF"; "The input signal on TXD shall have rise and fall times (10 %/90 %) of less than 10 ns."; "NOTE Limits for tBit(Bus) and tBit(RXD) are not defined for intended use with bit rates up to 1 Mbit/s."
+- Nothing is defined for 8 Mbit/s (Tables 13 / 14 stop at 5 Mbit/s; whether other parts of the standard family define more was not checked). The 8M line therefore has **no ISO limit**; the screen shows the nominal 1 / rate instead.
+
+**Caveat (shown on the screen as "(info)", in `quality.recessive_width.note`, here).** The limits belong to the transceiver test circuit above: a 60 ohm load, 100 pF at the output, a TXD input with edges under 10 ns, and the pattern of
+Figure 5 (5 dominant bits, then 1 recessive). On a real bus the cable, the termination, the other nodes and the frame content change the edges, so the number is only a
+reference; being inside or outside the limit says nothing about the compliance of the transceiver. The pattern on a bus is arbitrary: the measurement keeps every single-bit recessive pulse that follows an armed dominant state, not only the 5 + 1 pattern.
+
+**Algorithm (`recw_add` in `eye_core.c`, mirrored in `canfd_eye.py` `_recw_add`).** Per capture, on `s->work[]` = VDiff in integer mV, starting at sample `g` = `rec_guard` (2: the first 2 samples of a record are not the signal's, section 20):
+1. State **armed** when a sample is at or above `EYE_RW_HI_MV` (900 mV). The falling crossing of `EYE_RW_LO_MV` (500 mV) counts only when armed; it disarms.
+2. Falling time `f` by linear interpolation between the two samples that bracket 500 mV; then the first sample at or above 900 mV, and the rising time `r` by linear interpolation. Times are Q16 samples on the record's axis; unsigned 32-bit integer arithmetic only (C and Python agree bit for bit).
+3. Width `w = (r - f) * sample_ps` (rounded to ps). Single-bit test with `ui_ps` = 1 / shown bit rate: keep when `0.5 UI <= w < 1.5 UI` (`2w >= ui` and `2w < 3 ui`); longer recessive runs (2, 3, ... bits) and glitches are ignored, not an error. A pulse that is still open at the record's end is not counted.
+4. A pulse that touches an edge the ACK filter dropped (section 19; `run_fold` records its time per capture, up to 16) is not counted: it is in `[f - 20 ns, r + 20 ns]` of such an edge. Its rising edge is the ACK start edge the receivers drive on their own sample point (section 19), not an edge of the transmitter.
+5. Accumulate `n`, `sum` (u64), `min`, `max` since the last reset (`eye_clear_counts`, the call that resets all the other counters).
+Absolute thresholds: no mask mode (ISO Fixed or Auto-Track), level watch, Auto setup, rate change or hand-set mask moves them. Differential probe only: CH1 or CH2 alone gives state n/a (a single-ended trace has no VDiff).
+**Every capture accumulates; the validity gate only decides what is shown** (an earlier variant that skipped captures while the gate was CLIP dropped 28 of 120 captures at 2M and cut the count from 985 to 769 pulses; the gate is about the mask verdict, not about the width of a pulse in an unclipped part of the record).
+
+**Display rule.** `rw_state`: collecting (0) while `n < 20` (`EYE_RW_MIN_N`; reason 1) or while the gate says FEW / AUTO / COOL (reason 3); n/a (2) for a single-ended probe (reason 2) or the gate RATE / NODATA / CLIP (reason 3); ok (1) otherwise. The mean is compared, not the median (the engine keeps no samples; the mean of a tight distribution differs from the median by under 0.1 ns here), and `in_range = min >= lo and max <= hi` is reported next to it:
+the screen marker is **OK** when the mean and the whole range are inside, **OK, some out** when the mean is inside and a pulse is outside, **OUT** when the mean is outside, neutral when the eye is in Auto-Track (reference) mode. The tier is chosen from the **shown** bit rate and applies only within +-2 %
+of 2 Mbit/s (1 960 000 .. 2 040 000: Table 13, 435..530 ns) or of 5 Mbit/s (4 900 000 .. 5 100 000: Table 14, 155..210 ns); elsewhere (including 1 Mbit/s, 4 Mbit/s and 8 Mbit/s) `rw_table` is 0 and the screen reads `no ISO limit, nominal N ns`.
+
+**Wire** (protocol 1.41, row 84 of `docs/protocol.md`): EYE_GET_QUALITY grows from 128 to 160 bytes, earlier offsets unchanged: 128 state, 129 reason, 130 table, 131 cmp bits, 132 n, 136 / 140 / 144 min / mean / max in ps, 148 `ui_ps`, 152 / 154 lo / hi ns, 156..159 zero.
+MCP `scope_canfd_eye_result` `quality.recessive_width` = {state ok | collecting | n/a, reason, n, min_ns, mean_ns, max_ns, ui_ns, iso {table, lo_ns, hi_ns, mean_in_range, in_range} or null, note}. A firmware before 1.41 (128-byte body) gives state n/a with the reason naming the firmware. No request field was added, so no request is refused.
+
+**Overlay** (`ev_draw_q_overlay`, `ui_eye_q_recw`; the panel stays x300 y104 w427 h278). One grey (neutral) line after the ACK-edge line, with a small marker:
+`Rec width 489 ns (info)  ISO 435-530 ns  n=985  OK` (2M), `Rec width 187 ns (info)  ISO 155-210 ns  n=2575  OK` (5M), `Rec width 111 ns (info)  no ISO limit, nominal 125 ns  n=4084` (8M);
+before 20 pulses `Rec width (info): collecting, 7 of 20 pulses`; `Rec width (info): n/a, single-ended probe`; gate states `... see the badge`. The panel was full: the row pitch went from 32 to 30 px (`UI_EYE_Q_ROW_H`), the title gap from 4 to 3 px, and the two 2 px gaps after the metrics and the counter lines became one after the new line; nothing was removed
+(test: the last line ends inside the 278 px panel). Rendered with `eye_shot` on the real captures at 2M / 5M / 8M / 8M 6.30 m and opened: no text overlaps another, nothing reaches the button row (y >= 435); the pictures are `docs/plans/quality-shots/recw_0.4.17_overlay_{2M_152cm,5M_152cm,8M_152cm,8M_630cm}.png`
+(12 captures each, so n = 96 / 240 / 461 / 258).
+
+**Offline value table** (the 120 captures per rate of the 152 cm line, `glowdata/short1m_2026-12-20/{2M,5M,8M}/raw`, differential, the engine with `bench_cfg`, 5 ns / sample, record guard and ACK filter on; the prototype is the floating point script on the same files):
+
+| rate | C (= Python bit for bit) n, min / mean / max | table | prototype (float volts) n, median, min..max |
+|---|---|---|---|
+| 2M | 985, 487.277 / 488.649 / 490.471 ns | 13 (435..530): mean and range inside | 986, 488.6, 487.0..490.1 |
+| 5M | 2575, 184.826 / 187.364 / 189.098 ns | 14 (155..210): mean and range inside | 2575, 187.3, 185.4..189.3 |
+| 8M | 4084, 109.055 / 111.204 / 113.347 ns | none (nominal 125 ns) | 4084, 111.2, 109.3..113.1 |
+
+The engine differs from the prototype by at most 0.3 ns (integer-mV code table against float volts); the 2M count is one pulse lower (an ACK-filter exclusion). Arming changed nothing on these data. All three are inside the transceiver's limits on this line (2M 489 ns is within 435..530; 5M 187 ns within 155..210).
+The 8M 6.30 m line (12 captures): mean 182.6 ns, 177.7 .. 186.2 ns, n = 258: the plateau of the first reflection (section 21) stretches the 0.5 V .. 0.9 V interval of a 125 ns bit to about 1.46 UI, **just under the 1.5 UI single-bit window** (187.5 ns); a slightly worse line would drop its single-bit pulses from the statistics. At 8M there is no limit to compare with anyway.
+
+**Tests.** C: `test_eye.c` `test_recw` (widths, 2- and 3-bit pulses ignored, window edges, arming, record start and end, Table 13 / 14 bodies, the +-2 % tier boundaries, mean / range compare, collecting / n/a, single-ended CH1 / CH2, ACK exclusion on / off, wire bytes 128..159, synthetic frames at 2M and 5M with the count taken from the bit list), `test_ui.c` (strings, markers, widths, panel layout), `test_session.c` / `test_diag.c` (160 bytes, protocol 1.41, version); Python `mcp/tests/test_canfd_eye_recwidth.py` (27 cases: C = Python through `eye_cli` on
+the real-capture fixture `fixtures/eye_recw_caps.npz` [12 of the 120 captures per rate, ~300 KB], on synthetic traffic and single-ended; the frozen numbers; the float cross-check; constructed trapezoids; tiers; states; wire; old 128-byte body; the quality object and its note; simulator and tools); the 120-capture comparison against the prototype runs only where the glowdata exists. Four new vectors `host_resp_eye_get_quality_recwidth_*` in `docs/protocol-vectors.json`; the older quality vectors are unchanged (128-byte bodies).
+**Classic golden hash 0x3B7C80A1 is unchanged.**
+
+**Not benched / honest limits.** Not run on the scope or against the panel; the overlay line was only rendered on the host (fonts and layout on the panel unchecked). The limits are a transceiver test-circuit specification (caveat above), not a bus requirement. Table 13 / 14 are marked optional in the standard. ISO 11898-2:2024 was not read; the 2016 text was
+read from a third-party copy. No limit exists for 8 Mbit/s, so nothing is claimed there. The mean is compared instead of the median. The prototype uses float volts. The Figure 5 levels (500 mV, 900 mV) were read from the figure image, they are not in the text layer. The single-bit window drops pulses near 1.5 UI on long lines (above).

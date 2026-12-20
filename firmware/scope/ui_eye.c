@@ -1327,6 +1327,65 @@ int ui_eye_q_excluded(const eye_quality *q, char *buf)
   return EYE_Q_NONE;
 }
 
+//fw 0.4.17: the recessive bit width tBit(Bus) of ISO 11898-2:2016 (Figure 5, Tables 13 / 14), information only: the text is in the neutral grey, never
+//graded. mark ("OK", "OK, some out", "OUT"; "" without a limit table or a value) is drawn after the text by the caller in a small marker colour; the
+//returned tone is the marker's (EYE_Q_NONE without one; in Auto-Track also NONE: that mode shows no grade colours). The limits are those of the
+//transceiver test circuit: a bus value is only read against them.
+int ui_eye_q_recw(const eye_quality *q, char *buf, char *mark)
+{
+  char *p = put(buf, "Rec width ");
+
+  mark[0] = 0;
+
+  if(q->rw_reason == EYE_RW_R_SINGLE)
+  {
+    put(p, "(info): n/a, single-ended probe");
+    return EYE_Q_NONE;
+  }
+
+  if(q->rw_reason == EYE_RW_R_GATE)
+  {
+    put(p, (q->rw_state == EYE_RW_ST_NA) ? "(info): n/a, see the badge" : "(info): collecting, see the badge");
+    return EYE_Q_NONE;
+  }
+
+  if(q->rw_state != EYE_RW_ST_OK)
+  {
+    p = put(p, "(info): collecting, ");
+    p = putu(p, q->rw_n);
+    p = put(p, " of ");
+    p = putu(p, EYE_RW_MIN_N);
+    put(p, " pulses");
+    return EYE_Q_NONE;
+  }
+
+  p = putu(p, (q->rw_mean_ps + 500) / 1000);
+  p = put(p, " ns (info)  ");
+
+  if(q->rw_table)
+  {
+    p = put(p, "ISO ");
+    p = putu(p, q->rw_lo_ns);
+    p = put(p, "-");
+    p = putu(p, q->rw_hi_ns);
+    p = put(p, " ns  n=");
+    p = putu(p, q->rw_n);
+    put(p, "  ");
+    put(mark, (q->rw_cmp & EYE_RW_C_RANGE) ? "OK" : (q->rw_cmp & EYE_RW_C_MEAN) ? "OK, some out" : "OUT");
+
+    if(q->ref)
+      return EYE_Q_NONE;
+
+    return (q->rw_cmp & EYE_RW_C_RANGE) ? EYE_Q_GOOD : (q->rw_cmp & EYE_RW_C_MEAN) ? EYE_Q_WARN : EYE_Q_BAD;
+  }
+
+  p = put(p, "no ISO limit, nominal ");
+  p = putu(p, (q->rw_ui_ps + 500) / 1000);
+  p = put(p, " ns  n=");
+  putu(p, q->rw_n);
+  return EYE_Q_NONE;
+}
+
 int ui_eye_q_refl(const eye_refl *r, int k, char *buf)
 {
   //fw 0.4.16: Rec>Dom is the representative edge; Dom>Rec (aux) carries the transceiver's active-to-passive release knee and overestimates

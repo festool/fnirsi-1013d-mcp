@@ -219,6 +219,9 @@ void ui_eye_label_ys(const uint32 line_y[3], int mask, uint32 y_top, uint32 y_bo
 #define UI_EYE_Q_W            427
 #define UI_EYE_Q_H            278     //ends at y 381, above the sample point labels (y 390) and the numbers line
 #define UI_EYE_Q_LINE         16
+#define UI_EYE_Q_TITLE_H      (UI_EYE_Q_LINE + 3)           //the title line and the gap to the first metric (fw 0.4.17: 3, was 4)
+#define UI_EYE_Q_ROW_H        (2 * UI_EYE_Q_LINE - 2)       //a metric: the value line and its criteria line (fw 0.4.17: 30, was 32)
+#define UI_EYE_Q_TAIL_LINES   8                             //levels, dominant range, waveforms, ACK edges, recessive bit width (fw 0.4.17), Rec>Dom, Dom>Rec, note
 #define UI_EYE_Q_VAL_X       92       //a metric line: the value starts here (from the panel's left edge), the bar after it, then the grade word
 #define UI_EYE_Q_BAR_X       222
 #define UI_EYE_Q_BAR_W       140
@@ -250,6 +253,7 @@ int ui_eye_q_levels(const eye_quality *q, char *buf);     //"Levels  Dom 2.37 V 
 int ui_eye_q_range(const eye_quality *q, char *buf);      //the dominant level against 1.5 .. 3.0 V (a label, never a grade): WARN outside
 int ui_eye_q_count(const eye_quality *q, char *buf);      //"Waveforms 292, mask failed 0 (0.0 %)"
 int ui_eye_q_excluded(const eye_quality *q, char *buf);   //fw 0.4.14: "ACK edges left out: 12 edges, 3 hits (not graded)", or the filter off (WARN)
+int ui_eye_q_recw(const eye_quality *q, char *buf, char *mark);   //fw 0.4.17: the ISO 11898-2 recessive bit width, INFORMATION ONLY: "Rec width 489 ns (info)  ISO 435-530 ns  n=985  " + mark
 int ui_eye_q_refl(const eye_refl *r, int k, char *buf);   //k 0 Rec > Dom, 1 Dom > Rec: WARN with a reflection step, GOOD clean, NONE none yet
 int ui_eye_q_refl_note(const eye_refl *r, char *buf);     //"est. reflection distance ~6.0 m (5 ns/m, round trip), not the bus length"; NONE when none
 

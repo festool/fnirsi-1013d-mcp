@@ -3108,6 +3108,9 @@ static void test_eye_quality_ui(void)
   T_TRUE(UI_EYE_Q_Y + UI_EYE_Q_H <= 390);
   T_TRUE(UI_EYE_Q_Y + UI_EYE_Q_H <= UI_EYE_NUMBERS_Y);
   T_TRUE(UI_EYE_Q_Y + UI_EYE_Q_H <= UI_EYE_BTN_Y);
+  //fw 0.4.17: the lines in the panel (eye_view.c ev_draw_q_overlay): top margin 6, title, four metrics, the tail lines (the two small gaps of 2 px
+  //after the ACK line and the recessive bit width line), the last line's text ends 2 px above the frame at the latest
+  T_TRUE(6 + UI_EYE_Q_TITLE_H + EYE_QM_N * UI_EYE_Q_ROW_H + UI_EYE_Q_TAIL_LINES * UI_EYE_Q_LINE + 2 <= UI_EYE_Q_H - 2);
   T_TRUE(ui_eye_q_inside(UI_EYE_Q_X, UI_EYE_Q_Y));
   T_TRUE(ui_eye_q_inside(UI_EYE_Q_X + UI_EYE_Q_W - 1, UI_EYE_Q_Y + UI_EYE_Q_H - 1));
   T_FALSE(ui_eye_q_inside(UI_EYE_Q_X - 1, UI_EYE_Q_Y));
@@ -3241,6 +3244,51 @@ static void test_eye_quality_ui(void)
     q.dom_range = (uint8)(k & 3);
     f[k](&q, t);
     T_TRUE(strlen(t) <= UI_EYE_Q_MAX);
+    T_TRUE(ui_text_width(&font_2, t) <= UI_EYE_Q_W - 20);
+  }
+
+  //fw 0.4.17: the recessive bit width line (ISO 11898-2 tBit(Bus), information only): grey text, a small OK / OUT marker, never a grade word
+  {
+    char mk[16];
+
+    q = q_make(EYE_Q_GOOD, 0, EYE_QM_MARGIN);
+    q.gate = EYE_QG_OK; q.rw_state = EYE_RW_ST_OK; q.rw_reason = EYE_RW_R_NONE; q.rw_n = 985; q.rw_ui_ps = 500000;
+    q.rw_min_ps = 487277; q.rw_mean_ps = 488649; q.rw_max_ps = 490471;
+    q.rw_table = EYE_RW_T_13; q.rw_lo_ns = 435; q.rw_hi_ns = 530; q.rw_cmp = EYE_RW_C_MEAN | EYE_RW_C_RANGE;
+    T_EQ(ui_eye_q_recw(&q, t, mk), EYE_Q_GOOD);
+    T_STR(t, "Rec width 489 ns (info)  ISO 435-530 ns  n=985  "); T_STR(mk, "OK");
+    q.rw_cmp = EYE_RW_C_MEAN;                                            //the mean inside, a pulse outside
+    T_EQ(ui_eye_q_recw(&q, t, mk), EYE_Q_WARN); T_STR(mk, "OK, some out");
+    q.rw_cmp = 0;                                                        //the mean outside
+    T_EQ(ui_eye_q_recw(&q, t, mk), EYE_Q_BAD); T_STR(mk, "OUT");
+    q.ref = 1;                                                           //Auto-Track: no grade colours
+    T_EQ(ui_eye_q_recw(&q, t, mk), EYE_Q_NONE); T_STR(mk, "OUT");
+    q.ref = 0;
+    q.rw_table = EYE_RW_T_NONE; q.rw_lo_ns = q.rw_hi_ns = 0; q.rw_cmp = 0; q.rw_ui_ps = 125000; q.rw_mean_ps = 111204; q.rw_n = 4084;
+    T_EQ(ui_eye_q_recw(&q, t, mk), EYE_Q_NONE);
+    T_STR(t, "Rec width 111 ns (info)  no ISO limit, nominal 125 ns  n=4084"); T_STR(mk, "");
+    q.rw_state = EYE_RW_ST_COLLECT; q.rw_reason = EYE_RW_R_FEW; q.rw_n = 7;
+    T_EQ(ui_eye_q_recw(&q, t, mk), EYE_Q_NONE); T_STR(t, "Rec width (info): collecting, 7 of 20 pulses"); T_STR(mk, "");
+    q.rw_state = EYE_RW_ST_NA; q.rw_reason = EYE_RW_R_SINGLE;
+    ui_eye_q_recw(&q, t, mk); T_STR(t, "Rec width (info): n/a, single-ended probe");
+    q.rw_reason = EYE_RW_R_GATE;
+    ui_eye_q_recw(&q, t, mk); T_STR(t, "Rec width (info): n/a, see the badge");
+    q.rw_state = EYE_RW_ST_COLLECT;
+    ui_eye_q_recw(&q, t, mk); T_STR(t, "Rec width (info): collecting, see the badge");
+
+    //The widest (physically possible: a pulse is under 1.5 UI of 125 kb/s = 12 us, the UI at most 8 us; n a full u32): 88 characters and the
+    //panel's width, text and marker together
+    q.rw_state = EYE_RW_ST_OK; q.rw_reason = EYE_RW_R_NONE; q.rw_n = 0xFFFFFFFFu; q.rw_mean_ps = 999499u; q.rw_ui_ps = 500000u;
+    q.rw_table = EYE_RW_T_13; q.rw_lo_ns = 435; q.rw_hi_ns = 530; q.rw_cmp = EYE_RW_C_MEAN;
+    ui_eye_q_recw(&q, t, mk);
+    T_TRUE(strlen(t) + strlen(mk) <= UI_EYE_Q_MAX);
+    T_TRUE(ui_text_width(&font_2, t) + ui_text_width(&font_2, mk) <= UI_EYE_Q_W - 20);
+    q.rw_table = EYE_RW_T_NONE; q.rw_lo_ns = q.rw_hi_ns = 0; q.rw_cmp = 0; q.rw_mean_ps = 11999499u; q.rw_ui_ps = 8000000u;
+    ui_eye_q_recw(&q, t, mk);
+    T_TRUE(strlen(t) <= UI_EYE_Q_MAX);
+    T_TRUE(ui_text_width(&font_2, t) <= UI_EYE_Q_W - 20);
+    q.rw_state = EYE_RW_ST_COLLECT; q.rw_reason = EYE_RW_R_FEW; q.rw_n = 19;
+    ui_eye_q_recw(&q, t, mk);
     T_TRUE(ui_text_width(&font_2, t) <= UI_EYE_Q_W - 20);
   }
 

@@ -244,7 +244,8 @@ def test_pack_unpack_and_label_vectors():
                      dom_mv=2350, rec_mv=60, wfm_tested=292, good=[20, 800, 700, 200], warn=[0, 600, 500, 350])
     q.refl[0] = E.EyeRefl(1, 1, 1, 3, 40, 78000, 625, 828, 60000, 60)
     b = q.pack()
-    assert len(b) == E.QUALITY_LEN == 128 and E.EyeQuality.unpack(b) == q and b[116:] == bytes([0, 1, 0, 0]) + bytes(8)   # gate OK, filter on (default), no counters
+    assert len(b) == E.QUALITY_LEN == 160 and E.EyeQuality.unpack(b) == q and b[116:128] == bytes([0, 1, 0, 0]) + bytes(8)   # gate OK, filter on (default), no counters
+    assert b[128:] == bytes(32) and E.EyeQuality.unpack(b[:E.QUALITY_LEN_OLD]).rw_state == 0   # 1.41: the recessive bit width block (state 0 = collecting, all zero)
     assert E.quality_label(q) == "GOOD - Margin +35%"
     L = E.quality_label
     q.grade, q.provisional, q.decider, q.width_pm = E.Q_WARN, 1, E.QM_WIDTH, 620
@@ -292,7 +293,7 @@ def test_describe_object():
 def test_constants_and_tables():
     C = P.Cmd
     assert (int(C.EYE_GET_QUALITY), int(C.EYE_SET_QUALITY)) == (0x0605, 0x0606)
-    assert P.QUALITY_MINOR == 38 and P.ACK_FILTER_MINOR == 39 and P.MASK_MODE_MINOR == P.PROTO_MINOR == 40
+    assert P.QUALITY_MINOR == 38 and P.ACK_FILTER_MINOR == 39 and P.MASK_MODE_MINOR == 40 and P.RECWIDTH_MINOR == P.PROTO_MINOR == 41
     for c in (C.EYE_GET_QUALITY, C.EYE_SET_QUALITY):
         assert P.CMD_CAP[c] == P.Caps.CANFD_EYE
     assert P.REQUEST_SIZES[C.EYE_GET_QUALITY] == 0 and P.REQUEST_SIZES[C.EYE_SET_QUALITY] == 16 == E.QSET.size

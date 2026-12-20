@@ -3346,15 +3346,17 @@ class Device:
         return self._ok(req, self.eye.result().pack())
 
     def _cmd_eye_get_quality(self, req: P.Frame) -> P.Frame:
-        """EYE_GET_QUALITY (1.38, row 81): the 128-byte signal quality body (the UI loop folds while it runs)."""
+        """EYE_GET_QUALITY (1.38, row 81): the signal quality body (160 bytes from 1.41) (the UI loop folds while it runs)."""
         self.eye_fold(self.cfg.eye_per_poll)
         return self._ok(req, self._quality_body())
 
     def _quality_body(self) -> bytes:
-        """The GET body; a 1.38 firmware (``proto_minor`` 38) has nothing at bytes 116..127."""
+        """The GET body; a 1.38 firmware (``proto_minor`` 38) has nothing at bytes 116..127, a firmware before 1.41 stops at byte 127."""
         body = self.eye.quality().pack()
         if self.cfg.proto_minor is not None and self.cfg.proto_minor < P.ACK_FILTER_MINOR:
-            body = body[:116] + bytes(EYE.QUALITY_LEN - 116)
+            body = body[:116] + bytes(EYE.QUALITY_LEN_OLD - 116)
+        elif self.cfg.proto_minor is not None and self.cfg.proto_minor < P.RECWIDTH_MINOR:
+            body = body[:EYE.QUALITY_LEN_OLD]
         return body
 
     def _cmd_eye_set_quality(self, req: P.Frame) -> P.Frame:

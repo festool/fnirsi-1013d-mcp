@@ -866,10 +866,16 @@ class Scope:
         before 1.40 have the mask mode or the reference margins)."""
         q.ack_known = int(self.has_eye_ack_filter)
         q.mask_known = int(self.has_eye_mask_mode)
+        q.rw_known = int(self.has_eye_recwidth)   # before 1.41 the body is 128 bytes: the recessive bit width is not there
         if not q.mask_known:   # before 1.40: byte 22 of the reflection blocks is 0 and means nothing; the distance is always read
             for r in q.refl:
                 r.dist_ok = 1
         return q
+
+    @property
+    def has_eye_recwidth(self) -> bool:
+        """Protocol 1.41 (fw 0.4.17): the quality body carries the ISO 11898-2 recessive bit width tBit(Bus) (information only; bytes 128..159)."""
+        return self.has_eye and self.info.proto_minor >= P.RECWIDTH_MINOR
 
     @property
     def has_eye_mask_mode(self) -> bool:

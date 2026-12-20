@@ -90,13 +90,17 @@ PROTO_MAJOR = 1
 #: ISO Fixed, 1 = Auto-Track reference mask; a firmware before 1.40 refuses it with E_BAD_ARG detail 53), EYE_GET_QUALITY bytes 12 (mode),
 #: 13 (the margin at the 0.1 % hit rate point), 14..15 (vertical margin), 118..119 (horizontal margin), valid bits 5..7, and byte 22 of each
 #: reflection block (distance valid: the shown bit rate is at most 2 Mb/s)
-PROTO_MINOR = 40
+#: 1.41 (canfd-render, fw 0.4.17): EYE_GET_QUALITY / EYE_SET_QUALITY answer 160 bytes (128 before): bytes 128..159 are the ISO 11898-2 recessive bit
+#: width tBit(Bus) (``canfd_eye.EyeQuality.rw_*``), information only, never graded; no request field changed
+PROTO_MINOR = 41
 #: 1.38: the first protocol minor with EYE_GET_QUALITY / EYE_SET_QUALITY (the CANFD_EYE bit says the eye is there; this the quality)
 QUALITY_MINOR = 38
 #: 1.39: the first protocol minor with the ACK edge filter and the quality's validity gate
 ACK_FILTER_MINOR = 39
 #: 1.40: the first protocol minor with the mask mode (ISO Fixed / Auto-Track) and the reference margins of the quality body
 MASK_MODE_MINOR = 40
+#: 1.41: the first protocol minor with the recessive bit width tBit(Bus) in the quality body (a 1.40 body is 128 bytes)
+RECWIDTH_MINOR = 41
 #: 1.30: the first protocol minor with the kept host capture
 KEPT_MINOR = 30
 #: 1.32: the first protocol minor with GET_MEASURES / SET_MEASURES

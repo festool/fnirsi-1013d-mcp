@@ -199,6 +199,19 @@ share one version from the first tag on. A release tag `vX.Y.Z` requires both to
   (54 hits, 44 of 293 waveforms, margin -12 %, BAD) while Auto-Track reads REF FAIL (32 hits, 1 waveform, -9 %); 2M one termination ISO +16 % WARN.
   Classic golden hash 0x3B7C80A1 unchanged. Not benched: termination change against ISO FAIL / margin, the 8M margin, the overlay and badge wording, the
   setup page's mode cycle, the scale on the panel (`docs/plans/canfd-eye-render.md` section 21).
+- CAN FD eye recessive bit width tBit(Bus) of ISO 11898-2:2016, an information-only reference metric (branch canfd-render, fw 0.4.17, protocol 1.41 / row 84): the width of a
+  single recessive bit on VDiff, from the falling edge through 500 mV to the next rising edge through 900 mV (Figure 5), against Table 13 (435..530 ns, above 1 up to 2 Mbit/s) and
+  Table 14 (155..210 ns, above 2 up to 5 Mbit/s); no limit up to 1 Mbit/s or at 8 Mbit/s (the screen shows the nominal 1 / rate). One neutral line in the quality overlay with a small
+  OK / OUT marker, labelled `(info)`; it does **not** enter the GOOD / WARN / BAD grade, the margin, the mask or any earlier value. Armed pulses only (VDiff was at or above 0.9 V),
+  single bits only (0.5 .. 1.5 UI), absolute thresholds (no mask mode, level watch or Auto setup moves them), differential probe only, the first 2 samples of a record ignored,
+  pulses at an ACK-filtered edge left out; n / min / mean / max since reset; shown from 20 pulses, mean compared with the limits (and min / max reported), the tier only within
+  +-2 % of 2 or 5 Mbit/s. **Caveat**: the limits belong to the transceiver test circuit (RL 60 ohm, C2 100 pF, TXD edges under 10 ns, 5 dominant + 1 recessive), so on a bus the value is only a reference.
+  Wire: EYE_GET_QUALITY 128 -> 160 bytes (bytes 128..159), earlier offsets unchanged; MCP `scope_canfd_eye_result` `quality.recessive_width` {state, reason, n, min_ns, mean_ns,
+  max_ns, ui_ns, iso, note}; a firmware before 1.41 reads `n/a`. C = Python bit for bit. Offline on the 152 cm line (120 captures per rate): 2M 489 ns (n 985, inside 435..530),
+  5M 187 ns (n 2575, inside 155..210), 8M 111 ns (n 4084, no limit, nominal 125); the floating-point prototype agrees within 0.3 ns. The 8M 6.30 m line reads 183 ns, close to the
+  1.5 UI single-bit window. Overlay row pitch 32 -> 30 px so the panel keeps its size. Classic golden hash 0x3B7C80A1 unchanged. Not benched; ISO 11898-2:2024 not read
+  (`docs/plans/canfd-eye-render.md` section 22).
+- Firmware version 0.4.17 (`PC_FW_VERSION`; proto 1.41).
 - Firmware version 0.4.16 (`PC_FW_VERSION`; proto 1.40).
 - Firmware version 0.4.15 (`PC_FW_VERSION`; proto stays 1.39).
 - Firmware version 0.4.14 (`PC_FW_VERSION`; proto 1.39).

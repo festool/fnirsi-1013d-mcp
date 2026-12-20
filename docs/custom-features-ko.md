@@ -90,6 +90,7 @@ claude mcp add --scope user fnirsi1013d -- fnirsi1013d-mcp --port auto
 | CAN FD 아이: 신호 품질(배지·상세 창, `quality` 결과, 기준 설정) | `scope_canfd_eye_result` / `scope_canfd_eye_config` | 0 / 1 | 1.38, bit 30 | `canfd-render` |
 | CAN FD 아이: ACK 에지 필터·유효성 게이트(`excluded`, `quality.gate`, `ack_filter`) | `scope_canfd_eye_result` / `scope_canfd_eye_config` | 0 / 1 | 1.39, bit 30 | `canfd-render` |
 | CAN FD 아이: 마스크 모드 ISO Fixed(기본)/Auto-Track(참고), 참고 여유값, 세로 전압 눈금(`mask_mode`, `quality.reference_values`) | `scope_canfd_eye_result` / `scope_canfd_eye_config` | 0 / 1 | 1.40, bit 30 | `canfd-render` |
+| CAN FD 아이: 열성(recessive) 비트 폭 tBit(Bus), ISO 11898-2:2016 참고 지표(등급에 쓰지 않음) (`quality.recessive_width`) | `scope_canfd_eye_result` | 0 | 1.41, bit 30 | `canfd-render` |
 | 스코프 재시작(재부팅) | `scope_reboot` | 3 | 1.36, bit 31 `REBOOT` | `reboot-cmd` |
 | 화면을 스코프 SD 카드에 그림으로 저장 | `scope_save_picture` | 1 | 1.37 (cap 비트 없음) | `canfd-render` |
 
@@ -587,6 +588,18 @@ scope_canfd_eye_result {}
   맞지 않았다(10-90, 20-80, CH1만, 에지별 모두 시도). 원인을 못 찾았으므로 등급에 쓰지 않는다.
 - **실기 확인 필요**: 배지 위치(범례 `N hits` 글자와 안 겹치는지), Quality 버튼과 상세 창의 글자 크기·읽기 쉬움, 버튼 줄과 SP 라벨을 가리지 않는지, 실제 버스에서
   GOOD/WARN/BAD가 직관과 맞는지(특히 기준값), 터치로 열고 닫기, 1 kHz 사각파 같은 비CAN 신호에서의 표시.
+
+#### 열성(recessive) 비트 폭 tBit(Bus): ISO 11898-2:2016 참고 지표 (펌웨어 0.4.17, 프로토콜 1.41)
+
+- **무엇**: 차동 전압(VDiff)에서 열성 비트 하나의 폭. 하강 에지가 500 mV를 지나는 시점부터 다음 상승 에지가 900 mV를 지나는 시점까지(ISO 11898-2:2016 Figure 5). 기준: Table 13(1 초과~2 Mbit/s) 435~530 ns, Table 14(2 초과~5 Mbit/s) 155~210 ns. 1 Mbit/s 이하는 정의되지 않았고 8 Mbit/s는 이 표에 없다(그래서 "no ISO limit"과 공칭값 1/속도만 보인다).
+- **등급과 무관(정보 전용)**: GOOD/WARN/BAD, 마진, 마스크, 판정, 기존 값 어느 것에도 들어가지 않는다. Quality 창에 회색 한 줄과 작은 OK / OK, some out / OUT 표시, 글자는 `(info)`.
+- **주의(반드시)**: 이 한계값은 표준의 트랜시버 시험 회로(RL 60 옴, C2 100 pF, TXD 에지 10 ns 미만, 지배 5비트 + 열성 1비트) 기준이다. 실제 버스에서 잰 값은 참고일 뿐이며 범위 안/밖이 트랜시버 적합 여부를 뜻하지 않는다. 같은 문구가 MCP `note`와 `caveats`에 있다.
+- **측정 방식**: 차동 프로브만(단일 채널은 n/a). 전압이 0.9 V 이상이었다가(무장) 500 mV 아래로 내려간 경우만 센다. 폭이 0.5 UI 이상 1.5 UI 미만인 단일 비트 펄스만 센다(2비트 이상 연속은 무시). 임계값은 절대값이라 마스크 모드, 레벨 감시, Auto setup이 움직이지 않는다. 레코드 앞 2샘플은 보지 않고, ACK 필터가 뺀 에지에 닿은 펄스는 뺀다. 리셋 이후 n / 최소 / 평균 / 최대를 누적하며 20개 이상일 때만 값을 보이고 그 전에는 `collecting`. 평균을 한계와 비교하고 `in_range`(최소 >= 하한, 최대 <= 상한)를 함께 알린다. 구간은 표시 속도가 2 또는 5 Mbit/s의 ±2 % 안일 때만 적용한다.
+- **유효성 게이트**: 모든 캡처를 누적하고 게이트는 표시만 결정한다(CLIP 보류 때 캡처를 건너뛰는 방식은 2M에서 985개를 769개로 줄여 버렸다).
+- **와이어/MCP**: EYE_GET_QUALITY 128 -> 160바이트(기존 오프셋 그대로, 128..159 추가). `scope_canfd_eye_result`의 `quality.recessive_width` = {state, reason, n, min_ns, mean_ns, max_ns, ui_ns, iso, note}. 1.41 미만 펌웨어는 `n/a`(요청을 거부하지 않는다). C와 Python은 비트 단위로 일치.
+- **오프라인 값(152 cm 선, 속도별 120개 캡처)**: 2M n 985, 487.3 / 488.6 / 490.5 ns(표 13 안), 5M n 2575, 184.8 / 187.4 / 189.1 ns(표 14 안), 8M n 4084, 109.1 / 111.2 / 113.3 ns(한계 없음, 공칭 125 ns). 부동소수점 프로토타입과 0.3 ns 이내. 8M 6.30 m 선은 평균 183 ns로 단일 비트 창 상한(1.5 UI = 187.5 ns)에 가까워, 더 나쁜 선에서는 펄스가 통계에서 빠질 수 있다.
+- **화면**: 패널 크기는 그대로(278 px), 줄 간격 32 -> 30 px로 줄여 한 줄을 넣었다. 호스트 렌더 그림: `docs/plans/quality-shots/recw_0.4.17_overlay_*.png`.
+- **실기 확인 필요**: 패널에서의 글자 모양과 위치, 실제 버스의 값, 표시 OK/OUT. 실기 미확인, ISO 11898-2:2024판은 읽지 않았다. 근거 문서: `docs/plans/canfd-eye-render.md` 22장.
 
 #### 마스크 모드: ISO Fixed(기본)와 Auto-Track(참고) (펌웨어 0.4.16, 프로토콜 1.40)
 
