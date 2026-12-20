@@ -360,7 +360,13 @@ nothing). With it on, `canfd_eye_control(start)` from off sets the acquisition (
 GET_TRIGGER / GET_TIMEBASE / GET_DECIM / GET_STATUS around the start), plus a caveat listing them; the captures after
 it set threshold, hysteresis, band, range and the trigger level from the measured levels. Every eye result carries
 `config.threshold_mv`, `hysteresis_mv`, `auto_setup` and `auto_status`, with caveats for "no signal" and "the mask does
-not fit the levels". A firmware before 0.4.5 has no preset: a caveat says so when the status stays 0.
+not fit the levels". A firmware before 0.4.5 has no preset: a caveat says so when the status stays 0. Data rate (fw 0.4.6): after the levels, Auto setup reads the data rate from the data-phase edges and writes it into
+`data_bps` when it differs (map and counters cleared; `auto_setup` and results report `config.data_rate` `{bps, state}`
+with state measuring / ok / set_by_hand / failed, and `auto_status` bit 0x80 with its reason); a `data_bps` set by hand is
+checked, not replaced (caveat), and `scope_canfd_eye_config(data_bps=...)` notes that Auto setup then only checks it. Rate presets (fw 0.4.6): `data_bps` / `nominal_bps` alone also set the sample points, sample-point tolerance and mask width
+for those rates, except values set by hand (different from the preset); the answer's `preset` has `values`, `applied`
+([before, after]) and `by_hand`; `restore_preset=[...|'all']` gives items back to the preset; `defaults=true` keeps the
+rates and sets the dependent values to their preset; a start from off begins a new test (map and counters cleared).
 
 **`acquisition_control`** (tier 1). Low-level control for agents that want to arm, do something else (e.g.
 fire the detector, or let the person cause the event), then wait. From protocol 1.30 the armed single, once done,

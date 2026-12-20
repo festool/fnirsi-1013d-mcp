@@ -439,7 +439,7 @@ scope_canfd_eye_config {"defaults": true, "probe": "diff", "nominal_bps": 500000
 ```
 
 응답의 `suggested_sample_rate`에 권장 샘플링 속도와 비트당 샘플 수가 나온다. 이 값으로 `scope_set_timebase`를 맞춘다.
-**Auto setup**(기본 켜짐, 펌웨어 0.4.5부터)이 켜져 있으면 이 단계와 1단계의 `scope_set_trigger`는 생략해도 된다(아래 "Auto setup").
+**Auto setup**(기본 켜짐, 펌웨어 0.4.5부터; 데이터 속도 자동 인식은 0.4.6부터)이 켜져 있으면 이 단계와 1단계의 `scope_set_trigger`는 생략해도 된다(아래 "Auto setup").
 
 3단계. 시작. 스코프가 RUN 상태여야 아이가 쌓인다.
 
@@ -470,13 +470,39 @@ scope_canfd_eye_control {"action": "exit"}
 
 `action` 값: `"status"`(읽기만), `"start"`, `"resume"`, `"pause"`, `"reset"`(지도·카운터 초기화), `"exit"`(Scope 화면으로).
 
+#### 속도 프리셋 (속도에 따라 같이 바뀌는 값, 펌웨어 0.4.6)
+
+데이터·nominal 속도를 고르면 그 속도에 맞는 값이 한꺼번에 적용된다. 따로 바꾸지 않으면 그대로 깨끗한 아이가 나오도록 한 시작값이다.
+아래 값은 **엔지니어링 시작값이며 ISO 11898·CiA 601 원문과 대조하지 않았다**([미검증]). 신호가 들어온 뒤에는 결과의 사용 가능 구간·권장 샘플 포인트(`sp_rec`)가 기준이다.
+전압 값(임계값, 히스테리시스, 밴드, 범위, 마스크 중심·높이)은 속도가 아니라 프로브와 Auto setup이 잰 레벨로 정해지므로 프리셋에 없다. 수집 필터는 Auto setup이 끈다. 눈 폭 판정 한계라는 별도 설정은 없고 마스크가 그 역할이다.
+
+| 데이터 속도 | 1 UI (200 MS/s) | 데이터 샘플 포인트 | 구간 허용 비율 | 마스크 반폭 | 마스크 모서리 |
+|---|---|---|---|---|---|
+| 1 Mb/s 이하 (nominal만이면 nominal 기준) | 200 샘플 | 80 % | 1000 ppm | 15 % | 5 % |
+| 2 Mb/s | 100 | 75 % (예전 고정 기본값) | 1000 ppm | 15 % | 5 % |
+| 4 Mb/s | 50 | 70 % | 1500 ppm | 13 % | 4.5 % |
+| 5 Mb/s | 40 | 70 % | 2000 ppm | 12 % | 4 % |
+| 8 Mb/s | 25 | 65 % | 3000 ppm | 10 % | 3 % |
+
+nominal 샘플 포인트는 125k~1M 모두 80 %다. 사이 값(예: 2.5 Mb/s, 3.2 Mb/s)은 가장 가까운 칸(1.5 / 3 / 4.5 / 6.5 Mb/s 경계)을 쓴다.
+근거(모두 [미검증]): 송수신 지연은 시간으로 고정이라 UI가 짧을수록 비트의 더 큰 부분을 차지하므로 샘플 포인트를 앞당긴다. 30 MHz 프런트엔드의 상승 시간(약 12 ns)은 1 Mb/s UI의 1 %지만 8 Mb/s UI의 10 %라서 에지에 걸리는 샘플이 늘어 허용 비율을 키우고 마스크를 좁힌다.
+
+- **직접 바꾼 값은 지켜진다**: 프리셋과 다른 값(수동)은 속도를 바꿔도 그대로 두고, 프리셋과 같은 값만 새 속도의 프리셋을 따라간다. 별도의 플래그는 없다(프리셋과 다른가가 곧 수동). 설정 화면은 수동인 줄 값 뒤에 `(hand)`를 붙인다(Sample point 줄, Mask 줄). MCP는 응답의 `preset.by_hand`에 값과 프리셋 값을 낸다.
+- **미리보기**: 설정 화면에서 Nominal / Data rate 줄을 -/+ 하면 먼저 확인 창이 뜬다(`Preset for 500 kb/s / 8 Mb/s`: 샘플 포인트 / 허용 비율 / 마스크 폭 / 수동이라 그대로 둘 항목). Apply를 누르면 속도와 값이 한 번에 적용되고 지도·카운터가 지워진다. Cancel이면 아무것도 바뀌지 않는다. 바뀌는 값이 없으면(125k -> 250k 등) 창 없이 바로 적용한다.
+- **Eye defaults**: 지금 고른 속도(nominal/data)는 그대로 두고 나머지를 프로브 모드의 기본값과 그 속도의 프리셋으로 되돌린다(수동 표시 모두 해제, 지도·카운터 지움, 확인 창 유지). 데이터 속도의 "직접 정함" 표시도 풀려 다음 시작에서 Auto setup이 버스 속도를 다시 맞춘다. (예전에는 속도도 2M으로 돌아가 8M 버스에서 불일치가 다시 생겼다.) 속도까지 바꾸려면 속도 줄을 직접 고른다.
+- **Auto setup의 데이터 속도 추정**도 같은 경로로 프리셋을 적용한다: 추정 -> 표준 속도에 맞춤 -> 속도와 프리셋 일괄 적용 -> 지도·카운터 지움(수동 값은 그대로).
+- **MCP**: `scope_canfd_eye_config {"data_bps": 8000000}`만 보내도 의존 값이 프리셋으로 채워진다. 응답의 `preset`에 `values`(지금 값), `applied`(이번 호출이 바꾼 값 `[전, 후]`), `by_hand`가 나온다. 항목별 복원: `restore_preset: ["sample_point_data_pm", ...]` 또는 `["all"]`(다른 설정은 그대로). 항목 이름: `sample_point_nominal_pm`, `sample_point_data_pm`, `sp_tolerance_ppm`, `mask_half_width_pm`, `mask_corner_pm`. 설정 화면에는 항목별 복원 버튼이 없다(자리가 없음): 화면은 전체 Eye defaults, 항목별은 MCP.
+
 #### Auto setup (자동 설정)
 
 꺼진 상태에서 아이를 **시작**하면(MCP `start`, 터치 CTRL > Display > CAN FD eye 모두) 스코프가 알아서 맞춘다. 일시정지 후 다시 시작(resume)할 때는 하지 않는다.
 
 1. 수집 설정: 필터 끔, 기록 16,382 샘플(트리거 앞 1,500), 트리거 **Auto** 모드(신호가 없어도 화면이 계속 갱신됨), 트리거 채널은 프로브 채널(차동·CH1은 CH1 상승, CH2는 CH2 하강 = 우성으로 바뀌는 에지), 500 ns/div(200 MS/s), RUN.
 2. 그다음 들어오는 파형에서 열성(recessive)·우성(dominant) 두 레벨을 잰다. 임계값 = 두 레벨의 가운데(진폭 50 %), 히스테리시스와 밴드 = 진폭의 10 %, 표시 범위 = 레벨 바깥으로 진폭 절반, 트리거 레벨 = 트리거 채널 두 레벨의 가운데. 레벨을 찾은 순간 지도와 카운터를 새로 시작한다.
-3. 마스크는 바꾸지 않는다(사용자가 정한 금지 영역). 레벨에 맞지 않으면 경고만 한다.
+3. **데이터 속도**(펌웨어 0.4.6부터): 레벨을 찾은 뒤 다음 캡처들의 데이터 구간 에지 간격으로 버스의 데이터 속도를 재서 1·2·4·5·8 Mbit/s 중 가장 가까운 값(오차 5 % 이내)에 맞춘다. 설정된 `data_bps`와 다르면 바꾸고 지도·카운터를 새로 시작한다(nominal 속도는 건드리지 않는다). 간격이 최소 64개 모여야 판단하며 보통 1~5번 캡처면 된다. 스코프를 껐다 켜면 설정이 기본 2M으로 돌아가는데(설정은 RAM에만 있다), 8M 버스에서도 시작만 하면 8M으로 자동으로 맞춰진다.
+   - **직접 정한 데이터 속도는 존중한다**: 기본값에서 `data_bps`를 직접 바꾼 적이 있으면(MCP, 설정 화면 프리셋) 자동 설정은 값을 바꾸지 않고 확인만 한다. 버스와 다르면 주황 경고 `bus rate differs, kept`. 기본값(Eye defaults)을 누르면 다시 자동으로 따라간다. 레벨 측정 중에 속도를 직접 바꾸면 속도 측정이 멈춘다(`data rate set by hand`).
+   - 표준 속도가 아니거나(예: 3·10 Mbit/s, 오차 5 % 초과) 데이터 구간 에지가 너무 적으면(classic CAN만 흐르거나 트래픽이 드문 버스, 128번 캡처) 포기하고 속도를 그대로 둔다(상태 비트 0x80, `data rate unusual` / `no data phase seen`).
+4. 마스크는 바꾸지 않는다(사용자가 정한 금지 영역). 레벨에 맞지 않으면 경고만 한다.
 
 아이 화면 카운터 아래에 한 줄로 결과가 나온다.
 
@@ -488,6 +514,11 @@ scope_canfd_eye_control {"action": "exit"}
 | `Auto setup: no signal yet: two bus levels not found` (주황) | 8번 잡아도 두 레벨이 안 보임(트래픽·프로브·V/div 확인). 64번까지 계속 찾음 |
 | `Auto setup: no signal found; levels left as set` (주황) | 64번 동안 못 찾아 포기, 레벨은 그대로 |
 | `Auto setup: levels set by hand` (회색) | 측정 중 임계값·범위·프로브·기본값을 직접 바꿔서 멈춤 |
+| `Auto setup: Th 1.05 V, hyst 0.21 V, trigger set, measuring rate...` (회색) | 레벨은 맞췄고 데이터 속도를 재는 중 |
+| `...trigger set, data 8M (auto)` (회색) | 버스에서 읽은 데이터 속도로 바꿈(또는 `(checked)`: 직접 정한 값이 버스와 같음) |
+| `...; bus rate differs, kept 2M` (주황) | 직접 정한 데이터 속도가 버스와 달라 그대로 둠: 버스를 확인하거나 기본값으로 되돌리기 |
+| `...; data rate unusual, kept 2M` / `no data phase seen, kept 2M` (주황) | 표준 속도가 아니거나 데이터 구간 에지가 없어 읽지 못함 |
+| `...trigger set, data rate set by hand` (회색) | 속도 측정 중 데이터 속도를 직접 바꿔서 멈춤 |
 
 끄기: 설정 화면 **Auto setup** 줄을 눌러 `On (at start)` / `Off`, 또는
 
@@ -496,7 +527,7 @@ scope_canfd_eye_config {"auto_setup": false}
 ```
 
 MCP `scope_canfd_eye_control {"action": "start"}` 응답의 `auto_setup.changed`에 바뀐 설정이 `[전, 후]`로 나온다(예: `"total_samples": [4000, 16382]`).
-결과(`scope_canfd_eye_result`)의 `config.auto_status`에 지금 상태가 있다. 실제 CAN 버스에서는 아직 시험하지 않았다(6장).
+결과(`scope_canfd_eye_result`)의 `config.auto_status`에 지금 상태가 있다. 데이터 속도는 `config.data_rate` `{bps, state}`(state: `measuring` / `ok` / `set_by_hand` / `failed`)로 나오고, 읽지 못했거나 직접 정한 값이 버스와 다르면 caveats에 이유가 붙는다. `scope_canfd_eye_config`로 `data_bps`를 직접 바꾸면 "자동 설정은 이 값을 확인만 한다"는 안내가 붙는다(펌웨어 0.4.6 이상). 실제 CAN 버스에서는 아직 시험하지 않았다(6장).
 
 아이 화면이 RUN 중일 때 `scope_capture`를 하면, 끝난 뒤 스코프를 다시 RUN으로 돌려놓는다(아이는 RUN일 때만 쌓이기 때문). 응답 caveat에 그렇게 적힌다.
 
@@ -532,10 +563,10 @@ MCP `scope_canfd_eye_control {"action": "start"}` 응답의 `auto_setup.changed`
 
 | 버튼 | 하는 일 | MCP의 같은 동작 |
 |---|---|---|
-| Pause / Resume | 쌓기 멈춤 / 다시 쌓기. 시험 길이를 다 채우면 Done(회색, 눌러도 아무 일 없음) | `pause` / `resume` |
+| Pause / Resume | 쌓기 멈춤 / 다시 쌓기(카운터 유지). 시험 길이를 다 채우면 Done(회색, 눌러도 아무 일 없음) | `pause` / `resume` |
 | Reset | 지도와 카운터 지우기 (Done이면 다시 쌓기 시작) | `reset` |
 | Setup | 설정 화면 열기 | `scope_canfd_eye_config` |
-| Exit | Scope 화면으로 (데이터는 남는다) | `exit` |
+| Exit | Scope 화면으로 (데이터는 남는다. 다시 시작하면 새 시험이라 지도·카운터가 지워진다, 펌웨어 0.4.6부터) | `exit` |
 
 그래프의 다른 곳을 누르면 아무 일도 없다(Scope의 탭 줌·드래그는 아이 화면에서 꺼진다). 시간축·V/div는 위쪽 ACQ·채널 메뉴로 바꾼다.
 CTRL 페이지 두 번째 칸도 아이 화면에서는 **Eye setup**(값 줄: 보고 있는 구간의 속도, 예 `500k`)이 되어 같은 설정 화면을 연다.
@@ -547,21 +578,21 @@ Display -> Normal 또는 X-Y를 고르면 아이에서 나온다. 메뉴의 모�
 
 | 줄 | 터치 | 값 |
 |---|---|---|
-| Nominal rate | - / + | 125k, 250k, 500k, 1M (MCP가 다른 값을 넣었으면 가까운 단계로 이동) |
-| Data rate | - / + | Off (CAN), 1M, 2M, 4M, 5M, 8M. nominal보다 낮은 값은 건너뜀 |
+| Nominal rate | - / + | 125k, 250k, 500k, 1M (MCP가 다른 값을 넣었으면 가까운 단계로 이동). 값이 바뀌면 프리셋 미리보기 창 |
+| Data rate | - / + | Off (CAN), 1M, 2M, 4M, 5M, 8M. nominal보다 낮은 값은 건너뜀. 프리셋 미리보기 창 |
 | Phase shown | 누르기 | Nominal / Data. 데이터 구간이 없으면 회색 |
 | Probe | 누르기 | CH1 - CH2 -> CH1 (CANH) -> CH2 (CANL). 레벨·표시 범위·마스크 중심/높이가 그 프로브의 기본값으로 바뀜 |
 | Clock | 누르기 | Recovered / Fixed |
 | Threshold | - / + | 50 mV 단위, 표시 범위 안 |
-| Sample point | - / + | 보고 있는 구간의 값, 2.5 % 단위, 10 ~ 95 % |
-| Mask | 누르기 | Off -> Rectangle -> Hexagon |
+| Sample point | - / + | 보고 있는 구간의 값, 2.5 % 단위, 10 ~ 95 %. 속도의 프리셋과 다르면 값 뒤에 `(hand)` |
+| Mask | 누르기 | Off -> Rectangle -> Hexagon. 마스크 폭·모서리가 속도의 프리셋과 다르면 `(hand)` |
 | Mask margin | - / + | 10 % 단위, -50 ~ +100 %. 마스크가 Off면 회색 |
 | Display | 누르기 | Graded heat -> Graded green -> Graded teal -> Classic (브랜치 canfd-render). 결과·카운터는 같다 |
 | Guides | 누르기 | On / Off: Graded의 판정 기준선(Dom / Th / Rec, 마스크 범위, SP). Classic에서는 회색(자기 선을 그림) |
 | Trace | 누르기 | Dots -> Glow (기본) -> Lines. Glow는 측정 샘플마다 주변 3x3에 부드러운 번짐을 칠한다(표시 전용, 샘플 사이는 그리지 않음). Dots는 측정 셀만. Lines는 연속 샘플 사이를 그린 선으로 잇는다(측정값 아님, 판정에는 안 들어감). Lines로/에서 바꾸면 지도만 지운다. Classic에서는 회색 |
 | Auto setup | 누르기 | (오른쪽 아래, Eye defaults 옆) On (at start) (기본) / Off. 시작할 때 자동 설정을 할지. 바꿔도 지도·카운터는 안 지워짐 |
 
-아래 **Eye defaults**는 확인 창을 거쳐 지금 프로브 모드의 기본값으로 모두 되돌린다(MCP `defaults: true`와 같음).
+아래 **Eye defaults**는 확인 창을 거쳐 지금 프로브 모드의 기본값으로 되돌린다. 고른 속도는 유지하고 속도에 따라 정해지는 값은 그 속도의 프리셋으로 간다(MCP `defaults: true`와 같음, "속도 프리셋" 참고).
 마스크가 비트 밖으로 나가는 값(예: 샘플 포인트 87.5 %에 육각형 마스크)은 적용하지 않고 주황색 한 줄로 이유를 보여 준다. MCP에서 같은 값을 보내면 같은 이유로 `E_BAD_ARG`(detail 38)가 난다.
 **Graded**(기본): 측정 샘플만 쓰고(Classic과 같은 지도) 각 샘플 주변을 부드럽게 번지게(Glow) 칠하며, 히트 수를 로그 눈금 32단계 색으로 칠한다(1~2회 히트는 아주 흐리게, 많이 겹친 곳은 밝게). 그리드와 판정 기준선(Dom / Th / Rec 레벨, 마스크 범위, SP 선, 쓸 수 있는 SP 구간)은 점선으로 파형 아래에 깔리고, 라벨은 오른쪽 여백에 모인다. 오른쪽 위에 농도 범례가 있다. 마스크는 주황색, 마스크 안 히트는 자홍색. 샘플 사이 선(Trace = Lines)은 선택이고 기본은 꺼져 있다. **Classic**: 이전 화면 그대로. MCP `scope_canfd_eye_config`의 `render`, `palette`, `intensity`, `interp`(glow / dots / lines), `guides`로도 바꾼다. 설정은 RAM에만 있어 켤 때마다 Graded·Glow로 시작한다.
 파형이 쌓이는 중에는 "No edges" 대신 회색 "Accumulating..."이 보인다("No edges"는 아직 시험한 파형이 없거나 32번 연속 에지가 없을 때만).
@@ -902,6 +933,8 @@ sudo python3 firmware/tools/make_sd_image.py write --device /dev/disk4 --scope <
   Exit 직후 측정 카드·슬라이더 줄이 다시 그려지는지는 스코프에서 확인해야 한다. 화면 사진은 아직 없다.
 - `[미검증]` Auto setup(브랜치 `canfd-render`, 펌웨어 0.4.5): 호스트 테스트·시뮬레이터만 통과. 실제 FPGA에서 200 MS/s·16,382 샘플·Auto 트리거 조합,
   실제 버스에서 두 레벨 찾기(차동·CANH·CANL, 트래픽 없음), 트리거 레벨 쓰기, 화면 한 줄 위치는 스코프에서 확인해야 한다.
+- `[미검증]` 데이터 속도 자동 인식(브랜치 `canfd-render`, 펌웨어 0.4.6): 호스트 테스트·시뮬레이터(1/2/4/5/8M, 링잉·지터·노이즈·속도 오차 2 %, 잘못된 설정값에서 시작)만 통과. 실제 CAN FD 버스(8M)에서 몇 번 캡처에 맞춰지는지, 표시 줄 길이, 직접 정한 값과 버스가 다를 때의 경고는 스코프에서 확인해야 한다. 설정 영속화(재부팅 후에도 data_bps 유지)는 구현하지 않았다: 후보는 설정 섹터 709의 비어 있는 워드(204~206 추정)이며 조사 결과는 `docs/plans/canfd-eye-render.md` 10장.
+- `[미검증]` 속도 프리셋(펌웨어 0.4.6): 표의 값은 엔지니어링 시작값이고 호스트 테스트·시뮬레이터만 통과했다. 실제 4/5/8 Mb/s 버스에서 이 값이 적절한지(샘플 포인트, 허용 비율, 마스크 폭), 미리보기 창의 글자 크기·버튼 위치, 속도 줄을 한 단계씩 올릴 때마다 창이 뜨는 번거로움, `(hand)` 표시 길이는 스코프에서 확인해야 한다.
 - `[미검증]` 전압 기본값(임계값, 밴드, 마스크)과 관례적인 샘플 포인트(nominal 80 %, data 75 %)는
   ISO 11898-2 원문과 대조하지 않았다. 출처 미확인 기본값이다. 마스크는 사용자가 정하는 금지 영역이지 표준 적합성 마스크가 아니다.
 - 하드웨어 한계: 8비트 ADC, 약 30 MHz 대역폭, 채널당 200 MSa/s, 한 캡처 16,382 샘플, 시리얼 트리거 없음.

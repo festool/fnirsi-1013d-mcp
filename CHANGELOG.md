@@ -66,8 +66,27 @@ share one version from the first tag on. A release tag `vX.Y.Z` requires both to
   signal" (measuring ends after 64); levels set by hand meanwhile end it. On by default, off on the setup page's new
   Auto setup row or with CFG flags bit 1; byte 63 reports what it did, and the eye screen shows it in one line.
   Host tests only; not benched on a CAN bus (`docs/plans/canfd-eye-render.md` section 10).
+- CAN FD eye Auto setup reads the data rate (branch canfd-render, fw 0.4.6, owner request; no protocol minor: CFG byte 63
+  gets bit 7 RATE_FAIL, 0x02 MEASURING now stays set with LEVELS while the rate is read, no existing bit changes meaning):
+  after the levels, the data-phase edge intervals of the next captures give the bus's data rate, snapped to 1 / 2 / 4 /
+  5 / 8 Mb/s (within 5 %); a rate different from the configured one is written (the nominal rate is left alone), the map
+  and the counters are cleared and the eye screen reads "data 8M (auto)". A data rate set by hand (a RATES change that
+  moved it, until the defaults) is only checked: a different bus rate keeps it and shows "bus rate differs, kept". No
+  standard rate, or too few data edges (classic CAN, idle bus; 128 captures), sets 0x80 and keeps the rate. Fixes the
+  scope falling back to 2 Mb/s after a reboot on an 8 Mb/s bus (RAM-only configuration). C and Python mirror bit-exact
+  (`eye_rate_add` / `eye_rate_pick`). Host tests only; not benched (`docs/plans/canfd-eye-render.md` section 10).
 - Firmware version 0.4.5 (`PC_FW_VERSION`) for the canfd-render builds, so a build with SAVE_PICTURE, the graded eye
   and Auto setup is told apart from the 0.4.4 release (`#VER`, GET_INFO, the Diagnostics page).
+- CAN FD eye rate presets (branch canfd-render, fw 0.4.6, owner request; no protocol minor, no new CFG byte): the settings
+  that depend on the bit rates (sample points, sample-point tolerance, mask half width and corner) have a preset per rate
+  pair (`eye_preset_for`; 500 kb/s / 2 Mb/s = the old fixed defaults, 8 Mb/s: data sample point 65 %, tolerance 3000 ppm,
+  mask 10 % / 3 %; values unverified). A rate change from EYE_SET_CFG, the touch rows or Auto setup's estimate moves every
+  setting that still equals the old preset to the new one and leaves one that differs (set by hand: no flag, "differs
+  from the preset"). The setup page asks before a rate step ("Preset for ... Apply / Cancel"), marks a hand-set Sample
+  point / Mask row with `(hand)`; Eye defaults (and CFG mask bit 12, MCP `defaults=true`) now keep the rates in force and
+  set everything that depends on them to the preset, instead of putting the rates back to 500 kb/s / 2 Mb/s. Fixed: a
+  start from off after Exit kept the old map and counters (a resume still does); it is a new test now.
+- Firmware version 0.4.6 (`PC_FW_VERSION`; proto stays 1.37) for the data-rate estimate and the rate presets.
 - Changed (bug fix, so also for the MENU > Save picture button): when the card is full and the BMP comes out short
   (`f_write` answers OK with fewer bytes), the scope now says "Failed to write to file", where it said "saved" for a
   truncated picture (the size check after the write in `scope_save_view_item_file`, added with SAVE_PICTURE 1.37).
@@ -98,6 +117,15 @@ share one version from the first tag on. A release tag `vX.Y.Z` requires both to
   caveat; eye results carry `auto_status`, the threshold and hysteresis, and caveats for no signal and a mask that
   does not fit. `canfd_eye.two_levels` / `auto_levels` mirror the firmware (C = Python tests on five bus cases); the
   simulator applies the preset and writes the measured trigger level.
+- CAN FD eye Auto setup data rate: `scope_canfd_eye_config` / `scope_canfd_eye_control` / results carry `config.data_rate`
+  (`bps`, `state`: measuring, ok, set_by_hand, failed) and `auto_status` decodes bit 7 with a reason; caveats for a rate
+  that could not be read or differs from the hand-set one, and for a hand-changed `data_bps` ("Auto setup keeps it").
+  A firmware before 0.4.6 reports no rate state. `canfd_eye.rate_add` / `rate_pick` mirror the firmware (C = Python
+  test); the simulator reads the rate from its synthetic bus.
+- CAN FD eye rate presets: `scope_canfd_eye_config` answers `preset` (`values`, `applied` as [before, after], `by_hand`) and a
+  caveat, `restore_preset` gives items (or `all`) back to the preset, `defaults=true` keeps the rates; results carry
+  `config.preset_by_hand`. `canfd_eye.preset_for` / `preset_follow` / `preset_hand` mirror the firmware; the simulator
+  clears the eye at a start from off.
 - `scope_capture` while the CAN FD eye view shows in RUN puts the scope back in RUN after its single (the eye folds
   only in RUN) and says so, instead of leaving it in STOP.
 
