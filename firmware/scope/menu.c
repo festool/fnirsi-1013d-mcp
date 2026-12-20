@@ -507,32 +507,74 @@ void scope_setup_bottom_file_menu(int mode)
 // Right side bar functions
 //----------------------------------------------------------------------------------------------------------------------------------
 
-//Skin v2: a right-column key's two label lines, centred in the key (x 739, 51 wide; y = the key's top, 47 face rows), broken at
-//word boundaries; font_3, or the 13 px font when a line is wider than 45 px
 #define MIN_(a, b) (((a) < (b)) ? (a) : (b))
-static void sk2_key_text(uint32 ky, const char *l1, const char *l2)
+//Skin v2: the right column's keys (pickle's final mock): a raised slate key with a faint group tint, a 16 x 12 functional icon (a bitmap drawn
+//as runs of display_draw_horz_line, event-drawn: the column is outside the 728 x 432 copy rectangle) or an LED dot in its socket at the top,
+//the label under it (16 px, optional 13 px second line). Footprint and hit area are the stock key's: x 739, 51 x 50.
+static const uint16 sk2_ic_ctrl[12] = { 0x0000, 0x1C00, 0x1C00, 0xFFFF, 0x1C00, 0x1C00, 0x0038, 0x0038, 0xFFFF, 0x0038, 0x0038, 0x0000 };
+static const uint16 sk2_ic_wave[12] = { 0xFFFF, 0x8001, 0x8319, 0x84A5, 0x8843, 0x9001, 0xA001, 0x8001, 0x8001, 0x8001, 0xFFFF, 0x0000 };
+static const uint16 sk2_ic_tcur[12] = { 0x0000, 0x1008, 0x1008, 0x1248, 0x1668, 0x17E8, 0x17E8, 0x1668, 0x1248, 0x1008, 0x1008, 0x0000 };
+static const uint16 sk2_ic_vcur[12] = { 0x0000, 0xFFFF, 0x0000, 0x0000, 0x0240, 0x0FE0, 0x0FE0, 0x0240, 0x0000, 0x0000, 0xFFFF, 0x0000 };
+static const uint16 sk2_ic_meas[12] = { 0x0000, 0x0000, 0xFFFF, 0x9249, 0x9249, 0xAAAB, 0x8001, 0x8001, 0x8001, 0xFFFF, 0x0000, 0x0000 };
+static const uint16 sk2_ic_pic[12] = { 0x0000, 0x07C0, 0xFFFF, 0x8001, 0x87E1, 0x8811, 0x8811, 0x8811, 0x87E1, 0x8001, 0xFFFF, 0x0000 };
+
+static void sk2_icon(uint32 x, uint32 y, const uint16 *rows, uint32 colour)
 {
-  const FONTDATA *f = &font_3;
-  uint32          y0;
+  uint32 r, c, c0;
 
-  if((ui_text_width(&font_3, l1) > 46) || (l2 && (ui_text_width(&font_3, l2) > 46)))
-    f = &font_2;
+  display_set_fg_color(colour);
 
-  display_set_font((FONTDATA *)f);
-
-  if(!l2)
+  for(r = 0; r < 12; r++)
   {
-    display_text(739 + (51 - MIN_(ui_text_width(f, l1), 51)) / 2, ky + (47 - f->height) / 2, (int8 *)l1);
-    return;
-  }
+    for(c = 0; c < 16; c++)
+    {
+      if(!(rows[r] & (0x8000 >> c)))
+        continue;
 
-  y0 = ky + (47 - (2 * f->height + 1)) / 2;
-  display_text(739 + (51 - MIN_(ui_text_width(f, l1), 51)) / 2, y0, (int8 *)l1);
-  display_text(739 + (51 - MIN_(ui_text_width(f, l2), 51)) / 2, y0 + f->height + 1, (int8 *)l2);
+      for(c0 = c; (c < 16) && (rows[r] & (0x8000 >> c)); c++);
+
+      display_draw_horz_line(y + r, x + c0, x + c - 1);
+    }
+  }
+}
+
+#define SK2_TONE_CTRL   0x008FB8F0
+#define SK2_TONE_MEAS   0x007FD4E6
+#define SK2_TONE_SAVE   0x00E6C27A
+
+//ky: the key's top; icon (or 0) in `icol`, an LED dot of colour `led` (or 0) instead; l1 / l2 the label lines (l2 may be 0)
+static void sk2_right_key(uint32 ky, int mode, const uint16 *icon, uint32 icol, uint32 tint, uint32 led, const char *l1, const char *l2)
+{
+  uint32 tc = ui_skin_key(739, ky, 51, 50, 9, 3, mode, tint);
+  uint32 w1, w2;
+
+  if(icon)
+    sk2_icon(755, ky + (l2 ? 6 : 8), icon, mode ? BLACK_COLOR : icol);
+  else if(led)
+    ui_skin_dot(764, ky + (l2 ? 12 : 14), led);
+
+  display_set_font(&font_3);
+  display_set_fg_color(tc);
+  w1 = ui_text_width(&font_3, l1);
+  display_text(739 + (48 - MIN_(w1, 48)) / 2, ky + (l2 ? 19 : 25), (int8 *)l1);
+
+  if(l2)
+  {
+    display_set_font(&font_2);
+    display_set_fg_color(mode ? BLACK_COLOR : SK_LABEL);
+    w2 = ui_text_width(&font_2, l2);
+    display_text(739 + (48 - MIN_(w2, 48)) / 2, ky + 31, (int8 *)l2);
+  }
 }
 
 void scope_control_button(int mode)
 {
+  if(ui_skin_on == 2)
+  {
+    sk2_right_key(5, mode, sk2_ic_ctrl, SK2_TONE_CTRL, SK2_TONE_CTRL, 0, "CTRL", 0);
+    return;
+  }
+
   //Check if inactive or active mode
   if(mode == 0)
   {
@@ -596,6 +638,13 @@ void scope_run_stop_button(int mode)
   int         act = (view != UI_RUN_STOP) ? 1 : 0;
   const char *s = ui_run_action[act];
 
+  if(ui_skin_on == 2)
+  {
+    sk2_right_key(65, mode, 0, 0, act ? 0x00FF6060 : 0x0050E090, act ? RED_COLOR : GREEN_COLOR, s, 0);
+    scope_run_button_shown = (uint8)view;
+    return;
+  }
+
   display_set_fg_color(mode ? ITEM_ACTIVE_COLOR : act ? RED_COLOR : GREEN_COLOR);
 
   //Draw the body of the button
@@ -619,6 +668,15 @@ void scope_run_stop_button(int mode)
 
 void scope_auto_set_button(int mode)
 {
+  if(ui_skin_on == 2)
+  {
+    if(PC_AUTOSET_RUNNING())
+      sk2_right_key(425, mode, 0, 0, SK2_TONE_CTRL, 0x0045A0FF, "Auto...", 0);
+    else
+      sk2_right_key(425, mode, 0, 0, SK2_TONE_CTRL, 0x0045A0FF, "AUTO", "SET");
+    return;
+  }
+
   //Check if inactive or active mode
   if(mode == 0)
   {
@@ -664,10 +722,8 @@ void scope_auto_set_button(int mode)
 
   if(ui_skin_on) display_set_fg_color(sk_tc);
   display_set_font(&font_3);
-  if(ui_skin_on == 2) sk2_key_text(425, "AUTO", "SET"); else {
-    display_text(746, 435, "AUTO");
-    display_text(753, 450, "SET");
-  }
+  display_text(746, 435, "AUTO");
+  display_text(753, 450, "SET");
 }
 
 //----------------------------------------------------------------------------------------------------------------------------------
@@ -764,6 +820,12 @@ void scope_previous_wave_button(int mode)
 
 void scope_t_cursor_button(int mode)
 {
+  if(ui_skin_on == 2)
+  {
+    sk2_right_key(185, mode, sk2_ic_tcur, SK2_TONE_MEAS, SK2_TONE_MEAS, 0, "T CUR", 0);
+    return;
+  }
+
   //Check if inactive or active mode
   if(mode == 0)
   {
@@ -801,11 +863,9 @@ void scope_t_cursor_button(int mode)
   //Display the text
   if(ui_skin_on) display_set_fg_color(sk_tc);
   display_set_font(&font_3);
-  if(ui_skin_on == 2) sk2_key_text(185, "T", "CURSOR"); else {
-    display_text(746, 195, "T");
-    display_text(765, 195, "CU");
-    display_text(746, 210, "RSOR");
-  }
+  display_text(746, 195, "T");
+  display_text(765, 195, "CU");
+  display_text(746, 210, "RSOR");
 
 }
 
@@ -813,6 +873,12 @@ void scope_t_cursor_button(int mode)
 
 void scope_v_cursor_button(int mode)
 {
+  if(ui_skin_on == 2)
+  {
+    sk2_right_key(245, mode, sk2_ic_vcur, SK2_TONE_MEAS, SK2_TONE_MEAS, 0, "V CUR", 0);
+    return;
+  }
+
   //Check if inactive or active mode
   if(mode == 0)
   {
@@ -850,11 +916,9 @@ void scope_v_cursor_button(int mode)
   //Display the text
   if(ui_skin_on) display_set_fg_color(sk_tc);
   display_set_font(&font_3);
-  if(ui_skin_on == 2) sk2_key_text(245, "V", "CURSOR"); else {
-    display_text(746, 255, "V");
-    display_text(765, 255, "CU");
-    display_text(746, 270, "RSOR");
-  }
+  display_text(746, 255, "V");
+  display_text(765, 255, "CU");
+  display_text(746, 270, "RSOR");
   
 }
 
@@ -862,6 +926,12 @@ void scope_v_cursor_button(int mode)
 
 void scope_measures_button(int mode)
 {
+  if(ui_skin_on == 2)
+  {
+    sk2_right_key(305, mode, sk2_ic_meas, SK2_TONE_MEAS, SK2_TONE_MEAS, 0, "MEAS", 0);
+    return;
+  }
+
   //Check if inactive or active mode
   if(mode == 0)
   {
@@ -899,16 +969,20 @@ void scope_measures_button(int mode)
   //Display the text
   if(ui_skin_on) display_set_fg_color(sk_tc);
   display_set_font(&font_3);
-  if(ui_skin_on == 2) sk2_key_text(305, "MEAS-", "URES"); else {
-    display_text(746, 315, "MEAS");
-    display_text(746, 330, "URES");
-  }
+  display_text(746, 315, "MEAS");
+  display_text(746, 330, "URES");
 }
 
 //----------------------------------------------------------------------------------------------------------------------------------
 
 void scope_save_picture_button(int mode)
 {
+  if(ui_skin_on == 2)
+  {
+    sk2_right_key(365, mode, sk2_ic_pic, SK2_TONE_SAVE, SK2_TONE_SAVE, 0, "SAVE", "PIC");
+    return;
+  }
+
   //Check if inactive or active mode
   if(mode == 0)
   {
@@ -946,16 +1020,20 @@ void scope_save_picture_button(int mode)
   //Display the text
   if(ui_skin_on) display_set_fg_color(sk_tc);
   display_set_font(&font_3);
-  if(ui_skin_on == 2) sk2_key_text(365, "SAVE", "PIC"); else {
-    display_text(746, 375, "SAVE");
-    display_text(753, 390, "PIC");
-  }
+  display_text(746, 375, "SAVE");
+  display_text(753, 390, "PIC");
 }
 
 //----------------------------------------------------------------------------------------------------------------------------------
 
 void scope_save_wave_button(int mode)
 {
+  if(ui_skin_on == 2)
+  {
+    sk2_right_key(125, mode, sk2_ic_wave, SK2_TONE_SAVE, SK2_TONE_SAVE, 0, "SAVE", "WAVE");
+    return;
+  }
+
   //Check if inactive or active mode
   if(mode == 0)
   {
@@ -993,10 +1071,8 @@ void scope_save_wave_button(int mode)
   //Display the text
   if(ui_skin_on) display_set_fg_color(sk_tc);
   display_set_font(&font_3);
-  if(ui_skin_on == 2) sk2_key_text(125, "SAVE", "WAVE"); else {
-    display_text(746, 135, "SAVE");
-    display_text(746, 150, "WAVE");
-  }
+  display_text(746, 135, "SAVE");
+  display_text(746, 150, "WAVE");
 }
 
 //----------------------------------------------------------------------------------------------------------------------------------

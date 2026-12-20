@@ -38,6 +38,7 @@
 #include "PC_interface.h"
 
 #include "variables.h"
+#include "ui_skin.h"
 #include "trig_ui.h"
 
 //----------------------------------------------------------------------------------------------------------------------------------
@@ -1238,7 +1239,7 @@ void handle_main_menu_touch(void)
             scope_system_settings_year_item_value(); 
           } else       
               {//Clear TIME on display
-                display_set_fg_color(BLACK_COLOR);
+                display_set_fg_color(ui_skin_ground());
                 //display_fill_rect(647, 5, 50, 13);
                 display_fill_rect(TIME_TEXT_XPOS, TIME_TEXT_YPOS, TIME_TEXT_WIDTH, TIME_TEXT_HEIGHT);
               }

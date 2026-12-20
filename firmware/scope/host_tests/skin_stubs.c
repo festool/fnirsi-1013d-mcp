@@ -81,7 +81,7 @@ long pc_glue_scope_warning(void) { return 0; }
 long pc_glue_settings_defaults(void) { return 0; }
 long pc_glue_settings_saved(void) { return 0; }
 long pc_glue_settings_store(void) { return 0; }
-long pc_glue_spectrum_display(void) { return 0; }
+__attribute__((weak)) long pc_glue_spectrum_display(void) { return 0; }
 long pc_glue_spectrum_setting_word(void) { return 0; }
 long pc_glue_sys_menu_height(void) { return 0; }
 long pc_glue_topbar_drawn(void) { return 0; }
@@ -129,8 +129,8 @@ long srec_check(void) { return 0; }
 long timer0_delay(void) { return 0; }
 long touch_cards_top(void) { return 0; }
 long touch_tap_zone(void) { return 0; }
-long tp_i2c_read_status(void) { return 0; }
-long tp_i2c_wait_for_touch_release(void) { return 0; }
+__attribute__((weak)) long tp_i2c_read_status(void) { return 0; }
+__attribute__((weak)) long tp_i2c_wait_for_touch_release(void) { return 0; }
 long usb_CDC_in_ep_callback(void) { return 0; }
 long usb_device_disable(void) { return 0; }
 long usb_device_enable(void) { return 0; }

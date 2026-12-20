@@ -14,6 +14,19 @@
 extern DISPLAYDATA displaydata;
 
 uint8 ui_skin_on = UI_SKIN_DEFAULT;
+uint8 ui_skin_epoch = 0;
+
+int ui_skin_set(int neumorphic)
+{
+  uint8 want = neumorphic ? 2 : 0;
+
+  if(ui_skin_on == want)
+    return 0;
+
+  ui_skin_on = want;
+  ui_skin_epoch++;
+  return 1;
+}
 uint8 ui_skin_chip_noled = 0;
 
 uint32 ui_skin_ground(void)
@@ -294,7 +307,7 @@ void ui_skin_cache_raised(ui_skin_cache *c, uint16 *store, uint32 w, uint32 h, u
   DISPLAYDATA save = displaydata;
   uint32      i;
 
-  if(c->ready && (c->tag == tag))
+  if(c->ready && (c->tag == tag) && (c->epoch == ui_skin_epoch))
     return;
 
   for(i = 0; i < w * h; i++)
@@ -314,6 +327,7 @@ void ui_skin_cache_raised(ui_skin_cache *c, uint16 *store, uint32 w, uint32 h, u
   c->w = (uint16)w;
   c->h = (uint16)h;
   c->tag = tag;
+  c->epoch = ui_skin_epoch;
   c->ready = 1;
 }
 
@@ -553,4 +567,14 @@ void ui_skin_value_well(uint32 x, uint32 y, uint32 w, uint32 h, int active)
     ui_skin_inset(x, y, w, h, 4, 0x008E98A4, 0x00A6B0BB);
   else
     ui_skin_inset(x, y, w, h, 4, SK2_WELL_T, SK2_WELL_B);
+}
+
+//A right-column key with a faint group tint (v2): raised, or pushed in (ui_skin_btn's pressed look). Returns the label colour
+uint32 ui_skin_key(uint32 x, uint32 y, uint32 w, uint32 h, uint32 r, uint32 d, int mode, uint32 tint)
+{
+  if(mode)
+    return ui_skin_btn(x, y, w, h, r, d, mode, 0, 0);
+
+  ui_skin_raised(x, y, w, h, r, d, ui_skin_mix(SK2_FACE_T, tint, 26), ui_skin_mix(SK2_FACE_B, tint, 26), SK2_GROUND);
+  return (tint == 0x00FF6060) ? SK2_STOP_TXT : (tint == 0x0050E090) ? SK2_RUN_TXT : SK_TXT;
 }

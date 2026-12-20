@@ -1,7 +1,7 @@
 // page_shot.c - the full-screen pages (Settings, the eye's Setup, the eye's Study) rendered on the host by the panel's own page
 // code (ui_settings_ui.c, eye_setup.c, eye_study_ui.c), with the UI skin on or off. UI restyle PROTOTYPE; not part of "all".
 //
-// args:   settings | setup | study [page]    [skin0 | skin1]
+// args:   settings | setup | study [page]    [skin0 | skin1 | skin2]
 // stdout: the 800 x 480 RGB565 screen
 // ui_settings_ui.c and eye_setup.c are included, not linked, to reach their static page drawers.
 
@@ -31,6 +31,7 @@ int main(int argc, char **argv)
     else if(!strcmp(argv[i], "study")) mode = 2;
     else if(!strcmp(argv[i], "skin0")) ui_skin_on = 0;
     else if(!strcmp(argv[i], "skin1")) ui_skin_on = 1;
+    else if(!strcmp(argv[i], "skin2")) ui_skin_on = 2;
     else if(argv[i][0] >= '1' && argv[i][0] <= '9') page = atoi(argv[i]) - 1;
   }
 

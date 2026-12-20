@@ -149,8 +149,7 @@ the stock-style clear (`memset` of 728 x 432) the tray rows can be written from 
 **Memory** (static `.bss`, reasoned): card cache 5.2 KB, eye button caches 22 KB, corner table 121 B: about 28 KB. Not checked against the image's
 `.bss` budget.
 
-**Not measured**: every time and size in this section. No ARM build was made (no cross compiler in the container; the firmware flags and
-`-std` were not tried on `ui_skin.c`); the host builds use gcc `-std=gnu99`.
+**Not measured**: every time in this section (host only, no device). Sizes: section 13.3 has the ARM build (`make gcc10`); the figures above were reasoned before it.
 
 ## 8. What the prototype changes in the code
 
@@ -281,3 +280,62 @@ bezel is drawn only in margins the stock screen leaves: rows 44..47 above the pl
 no margin below the plot, so it has no bottom rim. The bottom measurements are muse-style pill chips in the stock 118 x 22 card footprint: a raised pill (cached
 frame), a round LED socket in the channel colour, the label, and the value in its own recessed well. MEASURES is shown as MEAS- / URES (no smaller font exists:
 the 13 px font gives 60 px for the word, the key face is about 47 px).
+
+## 13. Runtime switch: Settings > Interface > "UI style" (Stock / Neumorphic)
+
+Branch `ui-restyle-proto`; nothing pushed, installed or merged. Default is **Stock**; the user choice is only 0 (stock) or 2 (v4 skin + icons). Level 1 (the first
+prototype) stays reachable only through `UI_SKIN_DEFAULT` / the host tools.
+
+### 13.1 What it does
+- Row "UI style" (tap toggles, value text Stock / Neumorphic) in a new group "Interface" on the Settings page (`ui_settings.c` rows / groups, `ui_settings_ui.c`). BACK and
+  RESTORE move from 10 / 11 to 11 / 12 in the row table; the page layout did not move (the left column had room).
+- `ui_skin_set(n)` sets `ui_skin_on` (2 or 0) and bumps `ui_skin_epoch`; every cached frame (`ui_skin_cache`: cards, eye buttons) carries the epoch it was built under and
+  rebuilds on its next use when it differs, so no frame survives a switch in either direction.
+- The page redraws at once in the new style. On leaving Settings with a changed style the screen behind it is rebuilt: both 800 x 480 buffers (`displaybuffertmp`,
+  `maindisplaybuffer`) are cleared in full to the new ground (the loop writes the last row and column too: `display_fill_rect(0, 0, 800, 480)` stops at 799 x 479 because
+  `display_set_dimensions` stores width - 1 / height - 1, so the stock screens never write them, and the old style's pixels would stay there), then
+  `scope_setup_main_screen()` + `scope_display_trace_data()` draw the chrome and whichever view is on (scope, X-Y, spectrum, eye, Bode). "Restore default settings" resets the style to the default
+  and takes the same path. The RTC clear and the MCP chip clear use `ui_skin_ground()` (black in Stock).
+- Right column in Neumorphic (pickle's final mock): small vector icons (CTRL sliders, SAVE WAVE waveform, T CURSOR / V CURSOR cursor lines, MEAS ruler ticks, SAVE PIC camera) drawn
+  with the existing horizontal-line primitive on each key, per-group tone differences (acquisition / cursors / files), an LED socket per group (STOP red, AUTO SET blue), label under the
+  icon. Event-drawn outside the 728 x 432 copy rectangle; hit areas unchanged.
+- Verified on the host through the real path (`scope_shot toggle`, `toggleeye`: the real `ui_settings_run()` driven by scripted touches): Stock -> Neumorphic -> Stock for the
+  scope screen and the eye screen; whole 800 x 480 screen after the round trip is **identical, 0 pixels** to the stock render before it. Settings, eye setup and Study pages rendered in both styles (`page_shot ... skin0 | skin2`).
+  Renders: `ui-restyle-shots/settings_uistyle_stock.png`, `settings_uistyle_neumorphic.png`, `scope_toggle_stock.png`, `scope_toggle_neumorphic.png`.
+
+### 13.2 Persistence (a risk, stated plainly)
+The style is saved in the settings record (sector 709, 256 little-endian words, words 0-1 checksum, words 2-3 version 0x0100 / 0x0015) in **word 108**, a spare word inside the
+reserved block 80..119 (`firmware/README.md`: spare words 108..119 are the place for new UI values). Value `0x5A00 | style` (marker 0x5A00, bit 0 = Neumorphic). Layout and version are unchanged;
+the checksum covers it as it does every word.
+- Older images: do not read word 108. They load the record into the 256-word work buffer and write their own fields back into it (`scope_load_configuration_data` / `scope_save_config_data`), so an unknown word is carried through and the style survives a round trip through an old image. If the old image rejects the record (checksum / limits) it loads defaults and the next save writes a record with word 108 at whatever the work buffer holds (the read data, or 0): the new image then boots Stock. Not harmful. (From the code only; not run with an old image.)
+- Newer image on an older record: word 108 is 0 (or anything without the marker) -> Stock. A word with another marker is ignored, never taken as a style.
+- `settings_check.c` does not list word 108 (it checks listed fields only), so a record with the word at any value passes (`test_settings.c: test_style_word`).
+- Residual risks: (1) the word is only written by the power-off save, as every setting; a crash before it loses the choice. (2) Another feature picking word 108 later would collide: it is documented
+  here and in the code (`UI_STYLE_WORD`). (3) Not exercised on a card: the host test covers the codec and the checker, not the SD write.
+If either of these is not acceptable, the fallback is to persist nothing: remove the save / restore lines (3 lines in `scope_functions.c`, `pc_hal_scope.c`) and the scope boots Stock.
+
+### 13.3 Size (ARM, `make gcc10`, GCC 10.3.1, same `PC_FW_BUILD` / `SOURCE_DATE_EPOCH` for both)
+| | stock `7854eb1` | this branch | delta |
+|---|---|---|---|
+| `.text` | 799,784 B | 839,352 B | **+39,568 B** |
+| `.data` | 126,492 B | 126,668 B | +176 B |
+| `.bss` (ELF section) | 8,391,088 B | 8,413,432 B | **+22,344 B** |
+| image `.bin` | 970,240 B | 1,010,176 B | +39,936 B |
+By object: `ui_skin.o` 31.6 KB text, `menu.o` +3.6 KB, `scope_functions.o` +4.3 KB (rest: settings, eye_view). Static data added (symbols, `nm -S`): eye button caches 22,176 B (3 x 84 x 44 x 2), card cache
+5,192 B, icons / tables about 0.4 KB: 27.5 KB by symbol, the ELF `.bss` section grows by 22.3 KB (the rest is layout / alignment of the linked image; not investigated). Two build
+facts: the code and the caches are in the image **also with Stock selected** (a build option to drop them was not made), and the image limit of the loader was not checked (`+39.9 KB`, 4 %).
+
+### 13.4 Per-pass cost and memory
+- **Stock: zero added drawing.** Every v2 branch is `if(ui_skin_on == 2)` around the stock call; the scope pass, the eye pass and the cards run the stock code; one compare per drawn item (a few
+  per pass), no cache read. Stock renders are pixel-identical to the previous prototype stage on scope, eye, eye setup and Study (`cmp`), the Classic eye golden `0x3B7C80A1` is unchanged.
+- **Neumorphic**, per pass (reasoned from section 7, not measured): plot clear the same 728 x 432 as stock; the 6 pill chips are 6 cached blits (118 x 22) + the value text in its well (+25 % pixels over stock cards,
+  about +5k px); the bezel and margins are event-drawn (bars, strip). The right column icons and the top bar are drawn on events only.
+- Memory: section 13.3.
+
+### 13.5 Must be checked on the device (no hardware was available)
+1. **Tearing / frame rate**: the scope pass writes `displaybuffertmp` and copies once; Neumorphic adds about 5k pixel writes in the rectangle. Compare the frame rate by eye and with the existing pass counter, Stock vs Neumorphic, at 1 ms/div and with eye / spectrum on.
+2. **Touch hit areas vs drawn keys**: hit tables are untouched; the drawn face is 3 px smaller than the hit rectangle on keys and the top-bar keys are 41 px high (y 3..43) inside a hit band that is unchanged. Touch the face edges, the pill chips, the right keys and the Settings row with a finger.
+3. **Brightness / legibility on the real LCD**: the slate ground (#2D333C) and the 13 px bitmap fonts with no anti-aliasing at 4.5:1 and below; STOP / RUN, channel colours and the value wells at the panel's own gamma and at the screen-brightness extremes.
+4. **Pages that do not redraw on a switch**: Diagnostics and the mismatch page, calibration, file views, dropdown menus, the CTRL page: they draw their own screens from scratch on entry (so they pick the style up on the next opening) but they are not restyled and were not checked in both states; a switch happens only inside Settings, so they are not open at that moment.
+5. **Persistence** (13.2) on a real card: switch, power off, power on; and an old image reading the record afterwards.
+6. **Switching with the eye view / spectrum on**: host-checked for the eye; spectrum and Bode go through the same `scope_display_trace_data` call but were not run in the toggle harness.

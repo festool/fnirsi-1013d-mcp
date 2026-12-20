@@ -19,7 +19,13 @@
 #define UI_SKIN_DEFAULT       0
 #endif
 
-extern uint8 ui_skin_on;        //0 stock, 1 skin v1 (slate chrome, coloured block chips), 2 skin v2 (slate ground, LED chips, inset plot and cards)
+extern uint8 ui_skin_on;
+extern uint8 ui_skin_epoch;     //bumped by ui_skin_set: every cached frame built under another style is rebuilt on its next use
+
+//The runtime switch (Settings > UI style): 0 = stock, anything else = the neumorphic skin (level 2). Level 1 is the prototype's
+//earlier look and is reachable only through the UI_SKIN_DEFAULT build option / the host tools. Returns 1 when the style changed
+//(the caller redraws the screen it is on).
+int  ui_skin_set(int neumorphic);        //0 stock, 1 skin v1 (slate chrome, coloured block chips), 2 skin v2 (slate ground, LED chips, inset plot and cards)
 
 //Palette (docs/plans/ui-restyle-prototype.md section 2)
 #define SK_BG          0x00171B21      //ground of the top bar, right bar and full-screen pages
@@ -65,6 +71,7 @@ extern uint8 ui_skin_on;        //0 stock, 1 skin v1 (slate chrome, coloured blo
 void ui_skin_led(uint32 x, uint32 y, uint32 w, uint32 colour);
 extern uint8 ui_skin_chip_noled;                                                    //1: the next chip draws no LED bar (a second label line sits where it goes)
 void ui_skin_value_well(uint32 x, uint32 y, uint32 w, uint32 h, int active);
+uint32 ui_skin_key(uint32 x, uint32 y, uint32 w, uint32 h, uint32 r, uint32 d, int mode, uint32 tint);
 void ui_skin_led_v(uint32 x, uint32 y, uint32 h, uint32 colour);                    //3 px wide bar of height h                      //3 px high bar of width w
 uint32 ui_skin_led_text(uint32 block);
 uint32 ui_skin_state_text(uint32 led);                                              //text colour for a state word on a slate key (red lifted to 4.5:1)                                              //the colour a chip's name takes for a block colour
@@ -107,6 +114,7 @@ typedef struct
   uint16 *px;
   uint16  w, h;
   uint8   ready;
+  uint8   epoch;                 //ui_skin_epoch it was built under: another style rebuilds it
   uint32  tag;                   //what it was built for: a changed tag rebuilds it
 } ui_skin_cache;
 

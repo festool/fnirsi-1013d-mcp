@@ -31,6 +31,7 @@
 #include "acq_view.h"
 
 #include "arm32.h"
+#include "ui_skin.h"
 
 #include "variables.h"
 
@@ -388,7 +389,7 @@ int main(void)
       //Reading time and date of DS3231
       readtime(); 
       //Set color the background
-      display_set_fg_color(BLACK_COLOR);
+      display_set_fg_color(ui_skin_ground());
       //Fill the time background //x , y , sirka, vyska
       display_fill_rect(TIME_TEXT_XPOS, TIME_TEXT_YPOS, TIME_TEXT_WIDTH, TIME_TEXT_HEIGHT);
       //Show time on the screen

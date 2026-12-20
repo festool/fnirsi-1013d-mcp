@@ -3610,33 +3610,31 @@ void scope_draw_card(uint32 x, uint32 y, uint32 color, const char *name, const c
 {
   uint32 cw = ui_card_chip_w(&font_2, name);
 
-  if(ui_skin_on == 2)
-  {
-    //Skin v2 (muse's pill chip): a raised pill (cached frame, copied), a round LED socket in the source colour at its left, the label, and the
-    //value in its own recessed well at its right. 118 x 22, the stock card footprint
-    static uint16        store2[UI_CARD_W * UI_CARD_H];
-    static ui_skin_cache cache2;
-    uint32               nw = ui_text_width(&font_2, name), wx = x + 19 + nw + 4;
-
-    ui_skin_cache_raised(&cache2, store2, UI_CARD_W, UI_CARD_H, 9, 2, SK2_FACE_T, SK2_FACE_B, SK2_PLOT, 0, 3);
-    ui_skin_blit(&cache2, x, y);
-    ui_skin_dot(x + 11, y + 10, color);
-    ui_skin_value_well(wx, y + 2, x + UI_CARD_W - 5 - wx, 16, 0);
-
-    display_set_font(&font_2);
-    display_set_fg_color(0x00E3E8EE);
-    display_text(x + 19, y + 3, (int8 *)name);
-    display_set_fg_color(ui_card_no_value(value) ? UI_CARD_DIM_COLOR : WHITE_COLOR);
-    display_text(wx + 3, y + 3, (int8 *)value);
-    return;
-  }
-  else
   if(ui_skin_on)
   {
-    //The cards are redrawn on every scope pass (inside the 728 x 432 copy rectangle): the frame is a cached bitmap, copied; the
-    //name block is two small gradient fills
+    //The cards are redrawn on every scope pass (inside the 728 x 432 copy rectangle): the frame is one cached bitmap (one array for both
+    //skin levels: the tag and ui_skin_epoch rebuild it when the style changes), copied; the rest is small fills
     static uint16        store[UI_CARD_W * UI_CARD_H];
     static ui_skin_cache cache;
+
+    if(ui_skin_on == 2)
+    {
+      //Skin v2 (muse's pill chip): a raised pill, a round LED socket in the source colour at its left, the label, and the value in
+      //its own recessed well at its right. 118 x 22, the stock card footprint
+      uint32 nw = ui_text_width(&font_2, name), wx = x + 19 + nw + 4;
+
+      ui_skin_cache_raised(&cache, store, UI_CARD_W, UI_CARD_H, 9, 2, SK2_FACE_T, SK2_FACE_B, SK2_PLOT, 0, 3);
+      ui_skin_blit(&cache, x, y);
+      ui_skin_dot(x + 11, y + 10, color);
+      ui_skin_value_well(wx, y + 2, x + UI_CARD_W - 5 - wx, 16, 0);
+
+      display_set_font(&font_2);
+      display_set_fg_color(0x00E3E8EE);
+      display_text(x + 19, y + 3, (int8 *)name);
+      display_set_fg_color(ui_card_no_value(value) ? UI_CARD_DIM_COLOR : WHITE_COLOR);
+      display_text(wx + 3, y + 3, (int8 *)value);
+      return;
+    }
 
     ui_skin_cache_raised(&cache, store, UI_CARD_W, UI_CARD_H, 4, 2, SK_FACE_T, SK_FACE_B, BLACK_COLOR, 0, 1);
     ui_skin_blit(&cache, x, y);
@@ -6567,6 +6565,13 @@ void scope_save_input_calibration_data(void)
 
 void scope_reset_config_data(void)
 {
+  //ui-restyle: the UI style back to the build's default (Stock)
+  if(ui_skin_on != UI_SKIN_DEFAULT)
+  {
+    ui_skin_on = UI_SKIN_DEFAULT;
+    ui_skin_epoch++;
+  }
+
   
   //Load a default configuration in case of settings in flash being corrupted
    
@@ -6893,6 +6898,8 @@ void scope_save_config_data(void)
   settingsworkbuffer[PC_SETTING_WORD_PHOS] = pc_glue_phosphor_setting_word();
   //Grid and the spectrum's Display variant (fw 0.2.56)
   settingsworkbuffer[PC_SETTING_WORD_UI] = pc_glue_ui_setting_word();
+  //The UI style (ui-restyle, word 108: the spare tail of the OTHER block, marker 0x5A00; ui_settings.h)
+  settingsworkbuffer[UI_STYLE_WORD] = ui_word_style(ui_skin_on == 2);
   //The CAN FD eye's core settings (fw 0.4.8, words 204..206; not in the record check: a bad one defaults only itself)
   pc_glue_eye_setting_words(&settingsworkbuffer[PC_SETTING_WORD_EYE]);
   //The spectrum's MEASURES list (fw 0.2.65, words 221..223)

@@ -382,6 +382,23 @@ static void test_cal_1104(void)
 }
 
 //fw-genlimit: the 11-08 record (a host's 12.5 MHz generator) loads now, unchanged
+//The UI style word (108, 0x5A00 + bit 0): the check does not list it, so a record with the word set, cleared or left at any value
+//(an older image's zero or stale content) passes; and sealing with it set changes nothing else
+static void test_style_word(void)
+{
+  uint16_t w[256], bad = 0xFFFF;
+  static const uint16_t vals[] = { 0x0000, 0x5A00, 0x5A01, 0xFFFF, 0x1234 };
+  int i;
+
+  for(i=0;i<5;i++)
+  {
+    load(rec_1108, w);
+    w[108] = vals[i];
+    seal(w);
+    T_EQ(check(w, &bad), SREC_OK);
+  }
+}
+
 static void test_1108(void)
 {
   uint16_t w[256], copy[256], bad = 0xFFFF;
@@ -553,6 +570,7 @@ int main(void)
 {
   test_1104();
   test_1108();
+  test_style_word();
   test_host_extremes();
   test_good();
   test_zero_body();

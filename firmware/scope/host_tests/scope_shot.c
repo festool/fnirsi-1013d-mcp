@@ -2,7 +2,8 @@
 // on the host by the firmware's own drawing code, with the UI skin (ui_skin.c) switched on or off. UI restyle PROTOTYPE; not part
 // of "all". Nothing here runs on the device.
 //
-// args:   scope | eye | eyeov   [skin0 | skin1 | skin2]   (default skin1)
+// args:   scope | eye | eyeov | toggle | toggleeye   [skin0 | skin1 | skin2]   (default skin1)
+//         toggle / toggleeye: the REAL Settings > UI style path (ui_settings_run driven by scripted touches), see main()
 // stdin:  for eye / eyeov: the eye_cli input blob ("EYE1", ...), as eye_shot.c reads it
 // stdout: the 800 x 480 RGB565 screen (little-endian u16), row-major
 //
@@ -25,6 +26,7 @@
 #include "menu.h"
 #include "eye_view.h"
 #include "eye_core.h"
+#include "ui_settings.h"
 
 
 void scope_draw_grid(void);
@@ -74,6 +76,96 @@ static void defaults(void)
   scopesettings.screenbrightness = 100;
 }
 
+
+//----------------------------------------------------------------------------------------------------------------------------------
+// toggle / toggleeye: Settings > UI style through the real code. ui_settings_run() runs its own touch loop; tp_i2c_read_status() is
+// replaced here by a script (first definition wins at link: --allow-multiple-definition): each call clears the last touch, then
+// plays the next step: a snapshot of the screen, or a tap. The screens are the real ones (scope_setup_main_screen +
+// scope_display_trace_data, or the eye view through scope_display_trace_data's spectrum hook).
+
+static const char *tg_prefix;
+static int         tg_step, tg_eye;
+static uint16_t    tg_saved[800 * 480];
+
+long pc_glue_spectrum_display(void) { return tg_eye ? eye_view_display() : 0; }
+
+static void tg_snap(const char *name)
+{
+  char  path[256];
+  FILE *f;
+
+  snprintf(path, sizeof(path), "%s_%s.raw", tg_prefix, name);
+  f = fopen(path, "wb");
+  fwrite(maindisplaybuffer, 2, 800 * 480, f);
+  fclose(f);
+}
+
+long tp_i2c_read_status(void)
+{
+  havetouch = 0;
+
+  switch(tg_step++)
+  {
+    case 0: tg_snap(tg_eye ? "eye_settings_stock" : "settings_stock"); xtouch = 120; ytouch = 390; havetouch = 1; break;   //tap UI style row (C0 x 12..394, y 376..423)
+    case 1: tg_snap(tg_eye ? "eye_settings_neu" : "settings_neu");  xtouch = 740; ytouch = 20; havetouch = 1; break;       //Back
+    case 2: xtouch = 120; ytouch = 390; havetouch = 1; break;                                                               //second visit: UI style again
+    case 3: tg_snap(tg_eye ? "eye_settings_back_stock" : "settings_back_stock"); xtouch = 740; ytouch = 20; havetouch = 1; break;
+  }
+
+  return 0;
+}
+
+static void tg_fill_traces(void)
+{
+  uint8 *c1 = (uint8 *)channel1tracebuffer, *c2 = (uint8 *)channel2tracebuffer;
+  int    i;
+
+  for(i = 0; i < 12000; i++)
+  {
+    double t = fmod(i / 1000.0, 1.0), v = (t < 0.5) ? (1.0 - exp(-t * 14.0)) : exp(-(t - 0.5) * 14.0);
+
+    c1[i] = (uint8)(160 - 60 * v + ((i * 7919) % 5));
+    c2[i] = (uint8)(140 - 50 * v + ((i * 104729) % 5));
+  }
+}
+
+static void tg_screen(void)
+{
+  scope_setup_main_screen();
+  scope_display_trace_data();
+}
+
+static int tg_run(const char *prefix, int eye)
+{
+  int      diff = 0, i, first = 1;
+  uint16_t *m = (uint16_t *)maindisplaybuffer;
+
+  tg_prefix = prefix;
+  tg_eye    = eye;
+  tg_step   = 0;
+  tg_screen();
+  tg_snap(eye ? "eye_scope_stock" : "scope_stock");
+  memcpy(tg_saved, m, sizeof(tg_saved));
+
+  ui_settings_run();                       //steps 0..1: toggles to Neumorphic, Back
+  tg_snap(eye ? "eye_scope_neu" : "scope_neu");
+  fprintf(stderr, "style after first visit: %d (want 2)\n", ui_skin_on);
+
+  ui_settings_run();                       //steps 2..3: toggles back to Stock, Back
+  tg_snap(eye ? "eye_scope_stock2" : "scope_stock2");
+  fprintf(stderr, "style after second visit: %d (want 0)\n", ui_skin_on);
+
+  for(i = 0; i < 800 * 480; i++)
+    if(m[i] != tg_saved[i])
+    {
+      diff++;
+      if(first) { fprintf(stderr, "first differing pixel: x %d y %d\n", i % 800, i / 800); first = 0; }
+    }
+
+  fprintf(stderr, "stale check (stock -> neumorphic -> stock, whole screen): %d differing pixels\n", diff);
+  return diff != 0;
+}
+
 int main(int argc, char **argv)
 {
   int  mode = 0, i;
@@ -86,13 +178,34 @@ int main(int argc, char **argv)
     else if(!strcmp(argv[i], "skin0")) ui_skin_on = 0;
     else if(!strcmp(argv[i], "skin1")) ui_skin_on = 1;
     else if(!strcmp(argv[i], "skin2")) ui_skin_on = 2;
+    else if(!strcmp(argv[i], "toggle")) mode = 3;
+    else if(!strcmp(argv[i], "toggleeye")) mode = 4;
+    else if(!strncmp(argv[i], "out=", 4)) tg_prefix = argv[i] + 4;
   }
+
+  if(mode >= 3)
+    ui_skin_on = 0;
 
   display_set_dimensions(SCREEN_WIDTH, SCREEN_HEIGHT);
   display_set_screen_buffer((uint16 *)maindisplaybuffer);
   display_set_bg_color(BLACK_COLOR);
   defaults();
   memset(maindisplaybuffer, 0, sizeof(maindisplaybuffer));
+
+  if(mode == 3)
+  {
+    tg_fill_traces();
+    scopesettings.channel1.tracebuffer = (uint8 *)channel1tracebuffer;
+    scopesettings.channel2.tracebuffer = (uint8 *)channel2tracebuffer;
+    scopesettings.channel1.tracepoints = channel1pointsbuffer;
+    scopesettings.channel2.tracepoints = channel2pointsbuffer;
+    scopesettings.channel1.dc_shift_size = 220; scopesettings.channel2.dc_shift_size = 220;
+    { int k; for(k = 0; k < 7; k++) { scopesettings.channel1.input_calibration[k] = scopesettings.channel2.input_calibration[k] = 1 << (VOLTAGE_SHIFTER - 3); } }
+    scopesettings.channel1.traceposition = 300; scopesettings.channel2.traceposition = 180;
+    scopesettings.samplecount = 12000; scopesettings.nofsamples = 6000;
+    fpgasettings.totalsamples = 12000; fpgasettings.settriggerpoint = 1500;
+    return tg_run(tg_prefix ? tg_prefix : "/tmp/hb/tg", 0);
+  }
 
   if(mode == 0)
   {
@@ -160,6 +273,8 @@ int main(int argc, char **argv)
       eye_add_capture(e, ch1, ch2, n, ps, lut1, lut2);
     }
     e->q_overlay = (mode == 2);
+    if(mode == 4)
+      return tg_run(tg_prefix ? tg_prefix : "/tmp/hb/tg", 1);
     eye_view_display();
     scope_setup_main_screen();
   }
