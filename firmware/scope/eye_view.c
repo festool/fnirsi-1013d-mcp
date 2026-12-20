@@ -724,9 +724,12 @@ static void ev_draw_q_panel(void)
     //dark one bottom-right, and a second, softer outline one pixel in. Perimeter work only
     static const uint8 ins8[8] = { 5, 3, 2, 1, 1, 0, 0, 0 };
 
-    display_set_fg_color(0x00020304);                                         //the drop shadow: a strip right of and one below the panel
-    display_fill_rect(x + UI_EYE_Q_W, y + 6, 3, UI_EYE_Q_H - 4);
-    display_fill_rect(x + 6, y + UI_EYE_Q_H, UI_EYE_Q_W - 4, 3);
+    if(ui_skin_on != 2)
+    {
+      display_set_fg_color(0x00020304);                                       //the drop shadow: a strip right of and one below the panel
+      display_fill_rect(x + UI_EYE_Q_W, y + 6, 3, UI_EYE_Q_H - 4);
+      display_fill_rect(x + 6, y + UI_EYE_Q_H, UI_EYE_Q_W - 4, 3);
+    }
     for(py = y; py < y + UI_EYE_Q_H; py++)
     {
       uint32 i = (py - y < 8) ? ins8[py - y] : (py - y >= UI_EYE_Q_H - 8) ? ins8[UI_EYE_Q_H - 1 - (py - y)] : 0;
@@ -743,8 +746,19 @@ static void ev_draw_q_panel(void)
         *c = (uint16)(((*c >> 4) & EV_Q_DIM_MASK) + tint);                                //dimmed to a sixteenth, then lifted onto the face (no overflow: the dimmed channels are at most 1 / 3 / 1)
       }
     }
-    ui_skin_outline(x, y, UI_EYE_Q_W, UI_EYE_Q_H, 8, 0x007F8DA0, 0x00060809);
-    ui_skin_outline(x + 1, y + 1, UI_EYE_Q_W - 2, UI_EYE_Q_H - 2, 7, 0x00323C48, 0x001B222A);
+    if(ui_skin_on == 2)
+    {
+      //ui-restyle v6: a complete frame. The v5 bevel (lit top-left, near-black bottom-right, a near-black drop shadow) lost its dark
+      //sides against the dimmed plot, so only the top and left read as a line. Now the outer ring is a light slate on all four
+      //sides, brighter on the lit top-left, the inner ring a softer slate on all four (no drop shadow: it was black on black)
+      ui_skin_outline(x, y, UI_EYE_Q_W, UI_EYE_Q_H, 8, 0x0098A8BC, 0x00667789);
+      ui_skin_outline(x + 1, y + 1, UI_EYE_Q_W - 2, UI_EYE_Q_H - 2, 7, 0x00465263, 0x0038424F);
+    }
+    else
+    {
+      ui_skin_outline(x, y, UI_EYE_Q_W, UI_EYE_Q_H, 8, 0x007F8DA0, 0x00060809);
+      ui_skin_outline(x + 1, y + 1, UI_EYE_Q_W - 2, UI_EYE_Q_H - 2, 7, 0x00323C48, 0x001B222A);
+    }
   }
   else
   {

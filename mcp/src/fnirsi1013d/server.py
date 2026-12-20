@@ -3846,8 +3846,8 @@ def build_server(cfg: ServerConfig | None = None) -> tuple[FastMCP, Session]:
                         "lines = consecutive samples of a bit run joined by drawn 1-cell lines (not measured). "
                         "Changing to or from lines clears the map only")] = None,
         guides: Annotated[bool | None, Field(
-            description="graded: draw the decision guides (Dom / Th / Rec levels, mask extent, sample point; on by "
-                        "default)")] = None,
+            description="graded: draw the decision guides (Dom / Th / Rec levels, mask extent, sample point; off by "
+                        "default, also after Eye defaults)")] = None,
         auto_setup: Annotated[bool | None, Field(
             description="Auto setup at the next start from off (on by default; CFG flags bit 1 = off): the "
                         "acquisition preset (filter off, 16,382-sample record, pretrigger 1,500, Auto trigger on "

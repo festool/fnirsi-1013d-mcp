@@ -81,6 +81,7 @@ void eye_cfg_defaults(eye_cfg *c, uint8_t probe)
   c->limit_lo_mv    = EYE_LIMIT_LO_OFF;
   c->criterion      = EYE_CRIT_HITS;
   c->sp_tol_ppm     = 1000;
+  c->display        = EYE_DISP_NOGUIDES;      //ui-restyle v6 (owner): the decision guides (Dom / Th / Rec, mask label) are off by default; Setup > Guides turns them on
 
   if(c->probe == EYE_PROBE_DIFF)
   {

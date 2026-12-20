@@ -347,7 +347,7 @@ eye setup, Study, the two confirm dialogs). Renders in `ui-restyle-shots/`: `eye
 
 **CTRL page** (`ctrl_page.c`, `menu.c`; the keys that appear after CTRL, in the scope and in the eye view): raised slate keys, a 16 x 12 icon (`ui_skin_icon`: line runs, event-drawn),
 label, value in a recessed well (Display, Eye setup / Trace style / Analyse), Grid with a green LED bar (on) or a dark one (off), V+ / V- keys around a channel well (name in the channel colour,
-grey when off), 50 % TRIG like AUTO SET. The Display fold-out: raised bezel panel, rows as keys, the chosen row pushed in with a lit dot, values in wells. Same rectangles and hit areas; all outside the 728 x 432 copy rectangle.
+grey when off; one grouped card since v6, section 14.3), 50 % TRIG like AUTO SET. The Display fold-out: raised bezel panel, rows as keys, the chosen row pushed in with a lit dot, values in wells. Same rectangles and hit areas; all outside the 728 x 432 copy rectangle.
 
 **Eye view bottom buttons** (`eye_view.c`): slate raised keys, icon over label (pause / play, reset, quality bars, sliders, cross), Quality latched in with a green LED while the overlay shows, a pressed key pushed in with the orange
 label, an inert key grey. Still three cached frames of 84 x 44 (one set shared with skin level 1: +0 B). Per pass: the same 5 frame copies as before + 5 icons (about 12 line runs each, about 100 pixels) + one LED dot; the tray is two fills as before.
@@ -386,3 +386,29 @@ A touched chip keeps black text on the light well (unchanged). For a new screen:
   the fold-out's slide switch (Phosphor) keeps the stock green switch; Diagnostics, calibration, the file views, the Bode page's own right column and the main-menu dropdowns are still not restyled.
   Nothing here ran on the scope.
 
+### 14.3 v6 (owner decision and feedback on the v5 renders)
+Renders in `ui-restyle-shots/`: `eye_view_v6_*.png` (default look, guides on for comparison, V+ / V- pressed, Quality overlay pages 1 and 2), `scope_v6_*.png`, `scope_v6_trigger_chips.png`, `scope_v6_steppers.png`.
+`scope_shot` got the arguments `trigmode= trigedge= trigtype= trigch= trigtouch ov2 press=ch1up|ch1down|ch2up|ch2down` for these. Stock and skin level 1: `cmp` of the same 11 renders as for v5 is identical except
+the eye setup page and the two dialogs, where the Guides row now says "Off" (85 pixels: the value text; that is the default change below, not the style).
+
+1. **Eye guides are off by default** (all styles; a behaviour default, not a look). `eye_cfg_defaults` sets `display = EYE_DISP_NOGUIDES` (CFG byte 62 bit 5), so a fresh configuration and Eye defaults both give Guides "Off";
+   Setup > Guides turns them on again (the toggle is unchanged). The flag has always covered all the Graded guides, so the Dom / Th / Rec lines and labels, the Mask label **and** the sample point bracket (0 UI / SP / 1 UI) go with it.
+   Saved settings: the SD record (sector 709, eye word 205, marker 0xD) stores the display byte, and `eye_persist_restore` starts from the defaults and overwrites `display` only when that marker exists. A scope that has already saved
+   its eye settings keeps what it saved (Guides On stays On until Eye defaults or the Guides key); one that never saved any, or whose word is invalid, gets the new default (Off). No migration, no format change.
+   The MCP `EyeConfig.defaults()` (simulator, `eye_set_cfg` merges, the protocol vectors built from it) carries the same byte (0x20); the dataclass field default stays 0 (a frame without byte 62 reads as "guides on", unchanged).
+2. **Trigger chip edge glyph** (`menu.c`, Neumorphic only). The 14 x 14 glyph field sat at x + 65, y + 19 and was filled with a grey slot first: it overshot the value well's right rim by 2 px and touched its bottom rim.
+   Now the glyph's ink (13 x 12 px: Edge rise / fall, Pulse, Nth) is drawn at x + 60, y + 18 with no slot, so it sits 3 px inside the well on the right and 2 px above the bottom rim; the source text (CH1 / CH2 / EXT) moves 2 px left
+   so the gap to the glyph stays 2 px; the glyph is black while the chip is touched (the well is light then). Checked in 7 renders: rising, falling, Pulse, Nth, all three modes, all three sources, touched.
+   The 50 % / 1.0kHz chip (generator) was measured too (`scope_shot gduty= gfreq=`): 50 % and 1.0kHz sit inside the well, but the duty text ended 1 px from the right rim and "100%" went 4 px past it; the duty
+   text now starts 4 px further left in Neumorphic. Known limit: an 8-character frequency ("100.0kHz" to "999.9kHz", "10.00MHz") is about 54 px wide in font_2 and the well is 50 px inside, so those touch both rims
+   (Stock fits them in the 62 px key). 1.0kHz .. 99.9kHz and 1.00MHz .. 9.99MHz fit. Fixing that needs a wider key or another text format, so it is left as it is.
+3. **V+ / CH / V- is one grouped card** (`ctrl_page.c cp_stepper`, Neumorphic only; scope and eye views share it). One raised card (51 x 82), "V+" on its upper part, the recessed channel well in the middle (as before), "V-" on its lower part.
+   Hit areas are unchanged (`ui_ctrl.c`: V+ runs to the middle of the well, V- from there; `test_ui.c` pins them). So **tapping the CH well does step V/div today**: the upper half of the well is V+, the lower half V-; there is no
+   separate "channel name" action, and none was added. Pressed: only that half is pushed in (a darker pad over the V+ or V- part of the card, orange label), the other half and the well stay raised.
+4. **Quality overlay frame** (`eye_view.c ev_draw_q_panel`, Neumorphic only). The original intent was a raised bevel: a lit outline top-left, a dark outline bottom-right, a softer second ring, and a near-black drop shadow, so the panel
+   looks lifted off the plot. Over the dimmed (one sixteenth) near-black plot the dark outline (`#060809`) and the shadow (`#020304`) cannot be seen, so only the lit top and left sides read and the frame looks broken.
+   Now the outer ring is light slate on all four sides (`#98A8BC` lit top-left, `#667789` bottom-right), the inner ring a softer slate on all four (`#465263`, `#38424F`), and the shadow is dropped (black on black). Both pages use the
+   same function, so both are fixed. Skin level 1 keeps the old bevel (not asked, and it must stay as it was).
+- Size (ARM, `make gcc10`, same ids, v6 against the v5 commit): `.text` +624 B, `.data` 0, `.bss` 0, image +512 B.
+- Weak: with guides off by default a first-time eye view no longer shows the sample point bracket; if that should stay, the SP bracket needs its own flag (the CFG byte has no free bit: 7 of 8 are used, bit 7 is rejected by `eye_cfg_check`).
+  The pressed pad of V+ / V- is one 6 px rounded rectangle, so its inner corners are rounder than the card's. Nothing here ran on the scope.

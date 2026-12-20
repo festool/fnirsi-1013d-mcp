@@ -2567,6 +2567,8 @@ void scope_move_speed(int mode)
 
 //----------------------------------------------------------------------------------------------------------------------------------
 
+static void scope_trigger_glyph(int fx, int fy, uint32 color);
+
 void scope_trigger_settings(int mode)
 {
   int8 *modetext = 0;
@@ -2635,7 +2637,15 @@ void scope_trigger_settings(int mode)
   //Clear the area first light gray
   display_set_fg_color(LIGHTGREY_COLOR); 
   //Draw the trigger edge symbol
-  scope_trigger_symbol(TRIGGER_BUTTON_XPOS, TRIGGER_BUTTON_YPOS, ((ui_skin_on == 2) && (mode == 0)) ? SK2_V_EDGE : WHITE_COLOR);
+  if(ui_skin_on == 2)
+  {
+    //ui-restyle v6: the 14 x 14 field no longer sits at the well's edge (it stuck out of the value well by 2 px on the right and
+    //touched its bottom rim): the ink (13 x 12) goes 3 px inside the well's right side and 2 px above its bottom, no grey slot
+    //is filled (the well is the ground), black while the chip is touched (the well is light then)
+    scope_trigger_glyph(TRIGGER_BUTTON_XPOS + 60, TRIGGER_BUTTON_YPOS + 18, mode ? BLACK_COLOR : SK2_V_EDGE);
+  }
+  else
+    scope_trigger_symbol(TRIGGER_BUTTON_XPOS, TRIGGER_BUTTON_YPOS, WHITE_COLOR);
   
   //============================================================================
   //Check on which channel is used for triggering
@@ -2672,7 +2682,7 @@ void scope_trigger_settings(int mode)
 
       //Display the text
       if(ui_skin_on == 2) display_set_fg_color(mode ? BLACK_COLOR : CHANNEL1_COLOR);
-      display_text(TRIGGER_BUTTON_XPOS+39, TRIGGER_BUTTON_YPOS+19, "CH1");//598
+      display_text(TRIGGER_BUTTON_XPOS+((ui_skin_on == 2) ? 37 : 39), TRIGGER_BUTTON_YPOS+19, "CH1");//598
       break;
   //****************************************************************************
     //Channel 2
@@ -2706,7 +2716,7 @@ void scope_trigger_settings(int mode)
 
       //Display the text
       if(ui_skin_on == 2) display_set_fg_color(mode ? BLACK_COLOR : CHANNEL2_COLOR);
-      display_text(TRIGGER_BUTTON_XPOS+39, TRIGGER_BUTTON_YPOS+19, "CH2");
+      display_text(TRIGGER_BUTTON_XPOS+((ui_skin_on == 2) ? 37 : 39), TRIGGER_BUTTON_YPOS+19, "CH2");
       break;
   //****************************************************************************    
     //Channel External
@@ -2740,7 +2750,7 @@ void scope_trigger_settings(int mode)
 
       //Display the text
       if(ui_skin_on == 2) display_set_fg_color(mode ? BLACK_COLOR : ORANGE_COLOR);
-      display_text(TRIGGER_BUTTON_XPOS+40, TRIGGER_BUTTON_YPOS+19, "EXT");
+      display_text(TRIGGER_BUTTON_XPOS+((ui_skin_on == 2) ? 38 : 40), TRIGGER_BUTTON_YPOS+19, "EXT");
       break;
   }
 }
@@ -2864,7 +2874,7 @@ void scope_generator_settings(int mode)
   if((ui_skin_on == 2) && (mode == 0))
     display_set_fg_color(SK2_V_LEVEL);
 
-  display_text(GEN_BUTTON_XPOS+25, GEN_BUTTON_YPOS+2, buffer);//+30 +1
+  display_text(GEN_BUTTON_XPOS+((ui_skin_on == 2) ? 21 : 25), GEN_BUTTON_YPOS+2, buffer);//+30 +1   (v6: 4 px left in Neumorphic, "100%" ended 4 px past the well's rim)
   
   //display_text(GEN_BUTTON_XPOS+27, GEN_BUTTON_YPOS+2, "100%");//+30 +1
  //display_text(GEN_BUTTON_XPOS+27, GEN_BUTTON_YPOS+10, "100%");//+30 +1
@@ -6354,21 +6364,27 @@ void scope_always_trigger50_select(void)
 
 //==============================================================================
 
-void scope_trigger_symbol(int x, int y, uint32 color)
+//The glyph's pixels with the field's top-left at (fx, fy), in the colour the caller set (no slot fill)
+static void scope_trigger_glyph(int fx, int fy, uint32 color)
 {
   tui_rect r[TUI_GLYPH_RECTS];
   uint32   n, i;
 
-  //ui-type (ui-rows.md 2.5): the slot, 14 x 14 at x + 65, y + 19, in the colour the caller set (the chip's grey box, the
-  //menu's background), then the type's glyph (trig_ui.c, the mockups' pixels): the rising / falling edge for Edge, one
-  //full pulse of the polarity for Pulse, two short edges and one tall for Nth
-  display_fill_rect(x+65, y+19, TUI_GLYPH_SIZE, TUI_GLYPH_SIZE);
   display_set_fg_color(color);
 
   n = tui_glyph_rects(tui_glyph_kind(trig_ui.type, scopesettings.triggeredge), r);
 
   for(i = 0; i < n; i++)
-    display_fill_rect(x + 65 + r[i].x, y + 19 + r[i].y, r[i].w, r[i].h);
+    display_fill_rect(fx + r[i].x, fy + r[i].y, r[i].w, r[i].h);
+}
+
+void scope_trigger_symbol(int x, int y, uint32 color)
+{
+  //ui-type (ui-rows.md 2.5): the slot, 14 x 14 at x + 65, y + 19, in the colour the caller set (the chip's grey box, the
+  //menu's background), then the type's glyph (trig_ui.c, the mockups' pixels): the rising / falling edge for Edge, one
+  //full pulse of the polarity for Pulse, two short edges and one tall for Nth
+  display_fill_rect(x+65, y+19, TUI_GLYPH_SIZE, TUI_GLYPH_SIZE);
+  scope_trigger_glyph(x + 65, y + 19, color);
 }
 
 //----------------------------------------------------------------------------------------------------------------------------------

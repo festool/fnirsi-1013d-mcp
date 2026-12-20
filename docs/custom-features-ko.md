@@ -1020,7 +1020,7 @@ Display -> Normal 또는 X-Y를 고르면 아이에서 나온다. 메뉴의 모�
 | Mask | 누르기 | Off -> Rectangle -> Hexagon. 마스크 폭·모서리가 속도의 프리셋과 다르면 `(hand)` |
 | Mask margin | - / + | 10 % 단위, -50 ~ +100 %. 마스크가 Off면 회색 |
 | Display | 누르기 | Graded heat -> Graded green -> Graded teal -> Classic (브랜치 canfd-render). 결과·카운터는 같다 |
-| Guides | 누르기 | On / Off: Graded의 판정 기준선(Dom / Th / Rec, 마스크 범위, SP). Classic에서는 회색(자기 선을 그림) |
+| Guides | 누르기 | On / Off (기본값 Off, Eye defaults도 Off로 되돌림): Graded의 판정 기준선(Dom / Th / Rec, 마스크 범위, SP). Classic에서는 회색(자기 선을 그림) |
 | Trace | 누르기 | Dots -> Glow (기본) -> Lines. Glow는 측정 샘플마다 주변 3x3에 부드러운 번짐을 칠한다(표시 전용, 샘플 사이는 그리지 않음. 펌웨어 0.4.10부터 가로 [1 6 1]/8 × 세로 [1 2 1]/4, 반올림, 측정 셀 최소 1). Dots는 측정 셀만. Lines는 연속 샘플 사이를 그린 선으로 잇는다(측정값 아님, 판정에는 안 들어감). Lines로/에서 바꾸면 지도만 지운다. Classic에서는 회색 |
 | Auto setup | 누르기 | (오른쪽 아래, Eye defaults 옆) On (at start) (기본) / Off. 시작할 때 자동 설정을 할지. 바꿔도 지도·카운터는 안 지워짐 |
 

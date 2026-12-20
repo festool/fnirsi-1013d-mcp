@@ -240,7 +240,7 @@ def test_auto_track_is_a_reference_everywhere():
     assert iso["reference_grade"] is None and iso["metrics"]["mask_margin"]["grade"] == "GOOD"
     assert E.quality_label(E.EyeQuality(ref=1)) == "REF --"
     assert E.quality_label(E.EyeQuality(ref=1, gate=E.QG_FEW, wfm_tested=4)) == "COLLECTING 4/10"     # the gate comes first
-    labels = [t for _, _, _, t in E.panel_rgb(eng.map, eng.cfg, eng.result())[1] if t.startswith("Mask ")]
+    labels = [t for _, _, _, t in E.panel_rgb(eng.map, dataclasses.replace(eng.cfg, display=eng.cfg.display & ~E.DISP_NOGUIDES), eng.result())[1] if t.startswith("Mask ")]
     assert len(labels) == 1 and labels[0].endswith("V REL|r") and not labels[0].endswith("ISO|r")
     # the mask outline in the reference blue
     img, _ = E.panel_rgb(eng.map, eng.cfg, eng.result())
@@ -470,7 +470,7 @@ def test_vertical_scale_pixels_match_the_screen(eye_shot, lo, hi, probe):
 def test_scale_does_not_touch_overlay_badge_buttons_or_mask_label(eye_shot):
     """On a rendered screen the scale occupies x < 100 (labels) / x < 110 (the note) of the plot's left edge; the ISO mask label sits
     in the right margin; the badge and buttons keep their pixels (the scale never draws there)."""
-    cfg = dataclasses.replace(E.EyeConfig.defaults(), flags=E.FLAG_AUTO_OFF)
+    cfg = dataclasses.replace(E.EyeConfig.defaults(), flags=E.FLAG_AUTO_OFF, display=0)      # guides on (off in the defaults since ui-restyle v6): the Mask label is a guide
     scr = _shot_blank(eye_shot, cfg)
     ref = _shot_blank(eye_shot, dataclasses.replace(cfg, v_min_mv=-1000, v_max_mv=3000))
     assert np.array_equal(scr, ref)

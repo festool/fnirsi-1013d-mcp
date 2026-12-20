@@ -29,6 +29,7 @@
 #include "ui_settings.h"
 #include "ui_ctrl.h"
 #include "ctrl_page.h"
+#include "trig_ui.h"
 
 
 void scope_draw_grid(void);
@@ -54,6 +55,8 @@ static void line_trace(uint32 color, double amp, double off, double phase)
 
 static uint32_t rd32(const uint8_t *p) { return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24); }
 
+static int         opt_gduty = 50, opt_gfreq = 1000;
+
 static void defaults(void)
 {
   memset(&scopesettings, 0, sizeof(scopesettings));
@@ -64,7 +67,7 @@ static void defaults(void)
   scopesettings.channel1.magnification = 1; scopesettings.channel2.magnification = 1;
   scopesettings.triggermode = 0; scopesettings.triggeredge = 0; scopesettings.triggerchannel = 0;
   scopesettings.triggerhorizontalposition = 357; scopesettings.rightmenustate = 0;
-  fpgasettings.gen_freq = 1000; fpgasettings.gen_duty = 50; fpgasettings.gen_enable = 1;
+  fpgasettings.gen_freq = opt_gfreq; fpgasettings.gen_duty = opt_gduty; fpgasettings.gen_enable = 1;
   scopesettings.channel1.color = CHANNEL1_COLOR;  scopesettings.channel1.buttonxpos = CH1_BUTTON_XPOS;
   scopesettings.channel1.touchedcolor = CH1_TOUCHED_COLOR; scopesettings.channel1.buttontext = "CH1";
   scopesettings.channel2.color = CHANNEL2_COLOR;  scopesettings.channel2.buttonxpos = CH2_BUTTON_XPOS;
@@ -103,6 +106,21 @@ static void tg_snap(const char *name)
 }
 
 static int         ctrlpage, foldrun, fold_done, moveslow;
+static int         opt_trigmode, opt_trigedge, opt_trigtype, opt_trigch, opt_trigtouch, opt_ov2;
+static const char *opt_press;
+
+//v6: a V+ / V- tap waits here for the release: snapshot the pressed state to stdout and stop (the setting change after it needs the hardware)
+long tp_i2c_wait_for_touch_release(void)
+{
+  if(opt_press)
+  {
+    fwrite(maindisplaybuffer, 2, 800 * 480, stdout);
+    fflush(stdout);
+    exit(0);
+  }
+
+  return 0;
+}
 
 //The CTRL page's Eye setup key shows the data rate of the configuration (the host has no pc_hal)
 void pc_hal_eye_cfg_get(eye_cfg *c)
@@ -208,6 +226,15 @@ int main(int argc, char **argv)
     else if(!strcmp(argv[i], "slow")) moveslow = 1;
     else if(!strcmp(argv[i], "fold")) { ctrlpage = 1; foldrun = 1; }
     else if(!strncmp(argv[i], "out=", 4)) tg_prefix = argv[i] + 4;
+    else if(!strncmp(argv[i], "trigmode=", 9)) opt_trigmode = atoi(argv[i] + 9);       //v6: trigger chip variants (Auto / Single / Normal)
+    else if(!strncmp(argv[i], "trigedge=", 9)) opt_trigedge = atoi(argv[i] + 9);       //0 rising, 1 falling
+    else if(!strncmp(argv[i], "trigtype=", 9)) opt_trigtype = atoi(argv[i] + 9);       //0 Edge, 1 Pulse, 2 Nth
+    else if(!strncmp(argv[i], "trigch=", 7))   opt_trigch = atoi(argv[i] + 7);         //0 CH1, 1 CH2, 2 EXT
+    else if(!strncmp(argv[i], "trigtouch", 9)) opt_trigtouch = 1;                      //the chip drawn in its touched state
+    else if(!strncmp(argv[i], "gduty=", 6)) opt_gduty = atoi(argv[i] + 6);              //v6: generator chip values
+    else if(!strncmp(argv[i], "gfreq=", 6)) opt_gfreq = atoi(argv[i] + 6);
+    else if(!strcmp(argv[i], "ov2")) opt_ov2 = 1;                                      //eyeov: the Quality overlay's page 2
+    else if(!strncmp(argv[i], "press=", 6)) opt_press = argv[i] + 6;                   //v6: ch1up | ch1down | ch2up | ch2down, snapshot while pressed
   }
 
   if(mode >= 3)
@@ -217,6 +244,8 @@ int main(int argc, char **argv)
   display_set_screen_buffer((uint16 *)maindisplaybuffer);
   display_set_bg_color(BLACK_COLOR);
   defaults();
+  scopesettings.triggermode = opt_trigmode; scopesettings.triggeredge = opt_trigedge; scopesettings.triggerchannel = opt_trigch;
+  trig_ui.type = (uint8)opt_trigtype;
   if(ctrlpage) scopesettings.rightmenustate = 1;
   scopesettings.movespeed = moveslow;
   memset(maindisplaybuffer, 0, sizeof(maindisplaybuffer));
@@ -301,11 +330,23 @@ int main(int argc, char **argv)
         return 2;
       eye_add_capture(e, ch1, ch2, n, ps, lut1, lut2);
     }
-    e->q_overlay = (mode == 2);
+    e->q_overlay = (mode == 2) ? (opt_ov2 ? 2 : 1) : 0;
     if(mode == 4)
       return tg_run(tg_prefix ? tg_prefix : "/tmp/hb/tg", 1);
     eye_view_display();
     scope_setup_main_screen();
+  }
+
+  if(opt_trigtouch)
+    scope_trigger_settings(1);
+
+  if(opt_press)
+  {
+    int up = (strstr(opt_press, "up") != 0), ch2 = (strstr(opt_press, "ch2") != 0);
+
+    xtouch = 760;
+    ytouch = (ch2 ? UI_CTRL_STEP2_Y : UI_CTRL_STEP1_Y) + (up ? 10 : 70);
+    ctrl_page_touch();
   }
 
   if(foldrun)

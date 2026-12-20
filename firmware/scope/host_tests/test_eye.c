@@ -182,7 +182,7 @@ static void test_cfg(void)
   eye_cfg_pack(&c, p);
   T_EQ(p[8] | (p[9] << 8) | (p[10] << 16), 500000);
   T_EQ(p[20] | (p[21] << 8), 700);
-  T_EQ(p[62], 0);
+  T_EQ(p[62], EYE_DISP_NOGUIDES);                                      //the defaults: guides off (ui-restyle v6)
   memset(&d, 0, sizeof(d));
   eye_cfg_unpack(&d, p);
   T_MEM(&c, &d, sizeof(c));
@@ -209,7 +209,7 @@ static void test_cfg(void)
   eye_cfg_defaults(&c, 0); c.flags = 0x3F;                             T_EQ(eye_cfg_check(&c), -1);      //bit 5: Auto-Track
   eye_cfg_defaults(&c, 0); c.sp_tol_ppm = 50001;                        T_EQ(eye_cfg_check(&c), 60);
   //canfd-render: the display byte (CFG 62): palette 0..2, linear, spread, classic, no guides, lines
-  eye_cfg_defaults(&c, 0); T_EQ(c.display, 0);
+  eye_cfg_defaults(&c, 0); T_EQ(c.display, EYE_DISP_NOGUIDES);       //ui-restyle v6: the guides are off by default
   c.display = EYE_PAL_LUMA | EYE_DISP_LINEAR | EYE_DISP_SHARP | EYE_DISP_CLASSIC; T_EQ(eye_cfg_check(&c), -1);
   c.display = 3;                                                       T_EQ(eye_cfg_check(&c), 62);
   c.display = EYE_DISP_NOGUIDES;                                       T_EQ(eye_cfg_check(&c), -1);
@@ -1939,7 +1939,7 @@ static void test_persist(void)
     c.display = (uint8_t)i;
     eye_persist_pack(&c, w);
     eye_persist_restore(w, &r);
-    T_EQ(r.display, ((i & EYE_DISP_PAL) < EYE_PAL_COUNT) ? i : 0);
+    T_EQ(r.display, ((i & EYE_DISP_PAL) < EYE_PAL_COUNT) ? i : EYE_DISP_NOGUIDES);   //a palette that does not exist: the defaults (guides off)
   }
 
   //Sample points by hand (25 pm steps exact, others rounded to them), the preset's value follows the rates
@@ -2004,7 +2004,7 @@ static void test_persist(void)
 
   memcpy(v, w, sizeof(v)); v[1] = 0x0FFF;                              //marker 0, bits set
   eye_persist_restore(v, &r);
-  T_EQ(r.display, 0); T_EQ(r.persist, 0); T_EQ(r.flags, 0); T_EQ(r.probe, EYE_PROBE_CH2); T_EQ(r.data_bps, 4000000);
+  T_EQ(r.display, EYE_DISP_NOGUIDES); T_EQ(r.persist, 0); T_EQ(r.flags, 0); T_EQ(r.probe, EYE_PROBE_CH2); T_EQ(r.data_bps, 4000000);
 
   memcpy(v, w, sizeof(v)); v[2] = 0xBFFF;                              //another marker
   eye_persist_restore(v, &r);
@@ -2022,7 +2022,7 @@ static void test_persist(void)
   memcpy(v, w, sizeof(v));                                             //palette 3, the other display bits cleared
   v[1] = (uint16_t)((v[1] & ~(0x7F << 5)) | (3 << 5));
   eye_persist_restore(v, &r);
-  T_EQ(r.display, 0); T_EQ(r.flags, EYE_FLAG_AUTO_OFF); T_EQ(r.persist, 2); T_EQ(r.nominal_bps, 250000);
+  T_EQ(r.display, EYE_DISP_NOGUIDES); T_EQ(r.flags, EYE_FLAG_AUTO_OFF); T_EQ(r.persist, 2); T_EQ(r.nominal_bps, 250000);
 
   memcpy(v, w, sizeof(v)); v[0] = (uint16_t)((v[0] & ~(7 << 9)) | (5 << 9));   //nominal index 5
   eye_persist_restore(v, &r);

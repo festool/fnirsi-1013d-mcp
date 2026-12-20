@@ -236,14 +236,25 @@ static void cp_stepper(PCHANNELSETTINGS s, uint32 y, int pressed)
 {
   if(ui_skin_on == 2)
   {
-    //V+ and V- raised keys around a recessed channel well (the LED bar and the name in the channel colour, grey while the channel is off)
-    uint32 mid = y + UI_STEP_BAR_H, low = mid + UI_STEP_MID_H, tc, cc = s->enable ? s->color : SK_DIM;
+    //ui-restyle v6: ONE raised card (the three keys of v5 are now a group): "V+" on its upper part, the recessed channel well in the
+    //middle (the LED bar and the name in the channel colour, grey while the channel is off), "V-" on its lower part. The hit areas are
+    //unchanged (ui_ctrl.c: the card splits at the middle of the well, so a tap on the well's upper half is V+, its lower half V-).
+    //Pressed: only that half is pushed in (a darker pad over the bar part of the card), the other half and the well stay raised
+    uint32 mid = y + UI_STEP_BAR_H, low = mid + UI_STEP_MID_H, cc = s->enable ? s->color : SK_DIM, tc;
+    uint32 fw = UI_BAR_W - 2;                                                        //the card's face width (ui_skin_raised, d = 2)
 
     display_set_fg_color(SK2_GROUND);
     display_fill_rect(UI_BAR_X, y, UI_BAR_W, UI_STEP_H);
 
-    tc = ui_skin_key(UI_BAR_X, y, UI_BAR_W, UI_STEP_BAR_H, 8, 2, pressed == 1, CP2_TONE_DISPLAY);
+    ui_skin_raised(UI_BAR_X, y, UI_BAR_W, UI_STEP_H, 8, 2, ui_skin_mix(SK2_FACE_T, CP2_TONE_DISPLAY, 26), ui_skin_mix(SK2_FACE_B, CP2_TONE_DISPLAY, 26), SK2_GROUND);
+
+    if(pressed == 1)
+      ui_skin_inset(UI_BAR_X, y, fw, UI_STEP_BAR_H, 6, ui_skin_mix(SK2_FACE_B, 0, 110), ui_skin_mix(SK2_FACE_T, 0, 40));
+    else if(pressed == 2)
+      ui_skin_inset(UI_BAR_X, low, fw, y + UI_STEP_H - 2 - low, 6, ui_skin_mix(SK2_FACE_B, 0, 110), ui_skin_mix(SK2_FACE_T, 0, 40));
+
     display_set_font(&font_3);
+    tc = (pressed == 1) ? ITEM_ACTIVE_COLOR : SK_TXT;
     display_set_fg_color(tc);
     display_text(UI_BAR_X + (48 - ui_text_width(&font_3, "V+")) / 2, y + 6, "V+");
 
@@ -251,7 +262,7 @@ static void cp_stepper(PCHANNELSETTINGS s, uint32 y, int pressed)
     display_set_fg_color(cc);
     display_text(UI_BAR_X + 2 + (CP2_FACE_W - ui_text_width(&font_3, (const char *)s->buttontext)) / 2, mid + 5, (int8 *)s->buttontext);
 
-    tc = ui_skin_key(UI_BAR_X, low, UI_BAR_W, UI_STEP_BAR_H, 8, 2, pressed == 2, CP2_TONE_DISPLAY);
+    tc = (pressed == 2) ? ITEM_ACTIVE_COLOR : SK_TXT;
     display_set_fg_color(tc);
     display_text(UI_BAR_X + (48 - ui_text_width(&font_3, "V-")) / 2, low + 6, "V-");
     return;

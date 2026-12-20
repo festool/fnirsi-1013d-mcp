@@ -310,7 +310,7 @@ def test_palettes_and_levels():
 
 def test_display_cfg_wire_and_merge():
     c = E.EyeConfig.defaults()
-    assert c.display == 0 and c.pack()[62] == 0
+    assert c.display == E.DISP_NOGUIDES and c.pack()[62] == 0x20   # ui-restyle v6: the guides are off by default
     c.display = E.PAL_TEAL | E.DISP_CLASSIC
     b = c.pack()
     assert b[62] == 0x12 and b[63] == 0 and E.EyeConfig.unpack(b).display == 0x12
@@ -369,7 +369,8 @@ def test_panel_and_compare_png(tmp_path):
 
 def test_guides_toggle_and_follow_settings():
     """Guides (CFG 62 bit 5 off) are independent of render and palette; they move with the configured values."""
-    cfg = E.EyeConfig.defaults()
+    cfg = dataclasses.replace(E.EyeConfig.defaults(), display=0)        # guides on (the defaults have them off since ui-restyle v6)
+    assert E.EyeConfig.defaults().display & E.DISP_NOGUIDES
     m = np.zeros((E.MAP_H, E.MAP_W), np.int64)
     img_on, t_on = E.panel_rgb(m, cfg)
     img_off, t_off = E.panel_rgb(m, dataclasses.replace(cfg, display=E.DISP_NOGUIDES))
@@ -386,12 +387,12 @@ def test_guides_toggle_and_follow_settings():
 
 
 def test_guide_labels_pushed_apart_and_sp_broken_at_mask():
-    cfg = E.EyeConfig.defaults()
+    cfg = dataclasses.replace(E.EyeConfig.defaults(), display=0)   # guides on
     cfg.band_hi_mv, cfg.threshold_mv, cfg.band_lo_mv = cfg.threshold_mv + 40, cfg.threshold_mv, cfg.threshold_mv - 40
     _, texts = E.panel_rgb(np.zeros((E.MAP_H, E.MAP_W), np.int64), cfg)
     ys = sorted(y for _, y, _, t in texts if t.split()[0] in ("Dom", "Th", "Rec"))
     assert len(ys) == 3 and ys[1] - ys[0] >= 14 and ys[2] - ys[1] >= 14
-    img, _ = E.panel_rgb(np.zeros((E.MAP_H, E.MAP_W), np.int64), E.EyeConfig.defaults())
+    img, _ = E.panel_rgb(np.zeros((E.MAP_H, E.MAP_W), np.int64), dataclasses.replace(E.EyeConfig.defaults(), display=0))
     x = E._px_x(E.EyeConfig.defaults().sp_pm())
     lo = E.guide_labels(E.EyeConfig.defaults())
     mlo = next(v for k, v, _ in lo if k == "mask")
@@ -417,6 +418,7 @@ def test_right_margin_labels_clear_of_traces(bps):
     with each other or the SP / UI labels (7 px per character: font_2 measures "Mask 0.40-1.00V" 93 px, "Dom 0.90V" 60)."""
     sig = E.CanFdSignal.from_dict({"data_bps": bps, "noise_mv": 10, "jitter_ns": 1})
     cfg = E.EyeConfig.defaults()
+    cfg.display = 0                                   # guides on: the labels under test are guides (off in the defaults since ui-restyle v6)
     cfg.phase, cfg.data_bps = E.PHASE_DATA, bps
     ps = E.suggest_sample_ps(cfg)
     rng = np.random.default_rng(1)

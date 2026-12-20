@@ -220,7 +220,7 @@ PRESET_TIMEBASE, PRESET_TOTAL = 28, 16382
 PRESET_SAMPLE_HZ, PRESET_PRE_MARGIN, PRESET_PRE_MAX = 200_000_000, 16, 8192
 LIMIT_HI_OFF, LIMIT_LO_OFF = 32767, -32768
 #: canfd-render: CFG byte 62, the display style (drawing only; under M_PERSIST). Palette in bits 0-1.
-#: 0 = Graded heat, log, measured samples only painted with glow (a 3 x 3 splat), guides on.
+#: 0 = Graded heat, log, measured samples only painted with glow (a 3 x 3 splat), guides on; the DEFAULTS are DISP_NOGUIDES (guides off, firmware eye_cfg_defaults).
 #: Trace: glow 0, dots SHARP, lines LINES | SHARP (LINES alone: lines with glow).
 DISP_PAL, DISP_LINEAR, DISP_SHARP, DISP_CLASSIC, DISP_NOGUIDES, DISP_LINES = 0x03, 0x04, 0x08, 0x10, 0x20, 0x40
 DISP_ALL = 0x7F
@@ -371,6 +371,7 @@ class EyeConfig:
             c.v_min_mv = 1500 if sgn > 0 else 500
             c.v_max_mv = 4500 if sgn > 0 else 3500
         c.mask_defaults(False)   # fw 0.4.16: ISO Fixed
+        c.display = DISP_NOGUIDES   # guides off by default (owner decision, with the firmware's eye_cfg_defaults)
         return c
 
     def mask_defaults(self, rel: bool) -> None:

@@ -13,6 +13,8 @@ share one version from the first tag on. A release tag `vX.Y.Z` requires both to
 
 ### Firmware
 
+- CAN FD eye: the decision guides (Dom / Th / Rec lines, mask label) are off by default: `eye_cfg_defaults` sets the display byte to `EYE_DISP_NOGUIDES` (CFG 62 bit 5), so Eye defaults restores them to off and a boot with no saved eye words starts with them off. A record that holds the eye words (marker 0xD in word 205) keeps its saved display byte: a scope that saved the old default has Guides On until Eye defaults is used or Setup > Guides is turned Off. `EyeConfig.defaults()` and the `scope_canfd_eye_config` text follow.
+
 - Protocol 1.33: GET_VIEW 0x0108 / SET_VIEW 0x0109 (caps bit 28 UI_CONTROL) read and set the display mode (Scope,
   Spectrum, Waterfall, Density, Phosphor), X-Y, roll, the phosphor persistence and palette and the spectrum settings
   through the touch UI's own paths; SET_VIEW reports its side effects. SET_TIMEBASE mode 0 accepts the roll time

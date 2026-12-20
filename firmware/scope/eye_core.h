@@ -361,8 +361,9 @@
 #define EYE_PRESET_PRE_MARGIN   16
 #define EYE_PRESET_PRE_MAX      8192
 uint32_t eye_preset_pretrigger(uint32_t nominal_bps);        //even, 8 UI + margin, at most EYE_PRESET_PRE_MAX
-//canfd-render: display style (CFG byte 62, set under EYE_M_PERSIST; 0 = the default: Graded, heat ramp, log intensity,
-//measured samples only (one cell per sample, no lines) painted with glow, guides on). Trace: Glow 0, Dots SHARP,
+//canfd-render: display style (CFG byte 62, set under EYE_M_PERSIST; 0 = Graded, heat ramp, log intensity, guides on,
+//measured samples only (one cell per sample, no lines) painted with glow. The defaults (eye_cfg_defaults) are that plus EYE_DISP_NOGUIDES (0x20): the guides are OFF by
+//default since ui-restyle v6, Eye defaults restores that). Trace: Glow 0, Dots SHARP,
 //Lines LINES | SHARP (LINES without SHARP: lines with glow, MCP only). The counters and results do not depend
 //on it; the map does only through EYE_DISP_LINES (switching it, or CLASSIC with LINES set, clears the map).
 #define EYE_DISP_PAL       0x03       //palette: 0 heat (Keysight-like hues), 1 phosphor green, 2 teal (single family, luminance rising)

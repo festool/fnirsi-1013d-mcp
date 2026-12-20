@@ -3903,15 +3903,19 @@ static void test_eye_steps(void)
     T_EQ(eye_do(&c, UI_EYE_R_GUIDES, 1, 0), -1);  T_EQ(c.display, EYE_DISP_CLASSIC);
     T_EQ(ui_eye_value(UI_EYE_R_GUIDES, &c, t), UI_SET_T_OFF); T_STR(t, "On"); }
 
+  //Eye defaults: guides Off (ui-restyle v6 owner decision), nothing else set
+  eye_cfg_defaults(&c, EYE_PROBE_DIFF);
+  { char t[24]; T_EQ(c.display, EYE_DISP_NOGUIDES); T_EQ(ui_eye_value(UI_EYE_R_GUIDES, &c, t), UI_SET_T_OFF); T_STR(t, "Off"); }
+
   //Trace: Glow (measured, the default) -> Lines (drawn) -> Dots (measured) -> Glow; grey under Classic (dots)
   eye_cfg_defaults(&c, EYE_PROBE_DIFF);
   { char t[24];
     T_EQ(ui_eye_value(UI_EYE_R_TRACE, &c, t), UI_SET_T_ON);  T_STR(t, "Glow (measured)");
-    T_EQ(eye_do(&c, UI_EYE_R_TRACE, 1, &m), -1); T_EQ(c.display, EYE_DISP_LINES | EYE_DISP_SHARP); T_EQ(m, EYE_M_PERSIST);
+    T_EQ(eye_do(&c, UI_EYE_R_TRACE, 1, &m), -1); T_EQ(c.display, EYE_DISP_LINES | EYE_DISP_SHARP | EYE_DISP_NOGUIDES); T_EQ(m, EYE_M_PERSIST);
     T_EQ(ui_eye_value(UI_EYE_R_TRACE, &c, t), UI_SET_T_ON);  T_STR(t, "Lines (drawn)");
-    T_EQ(eye_do(&c, UI_EYE_R_TRACE, 1, 0), -1);  T_EQ(c.display, EYE_DISP_SHARP);
+    T_EQ(eye_do(&c, UI_EYE_R_TRACE, 1, 0), -1);  T_EQ(c.display, EYE_DISP_SHARP | EYE_DISP_NOGUIDES);
     T_EQ(ui_eye_value(UI_EYE_R_TRACE, &c, t), UI_SET_T_ON);  T_STR(t, "Dots (measured)");
-    T_EQ(eye_do(&c, UI_EYE_R_TRACE, 1, 0), -1);  T_EQ(c.display, 0);
+    T_EQ(eye_do(&c, UI_EYE_R_TRACE, 1, 0), -1);  T_EQ(c.display, EYE_DISP_NOGUIDES);
     c.display = EYE_DISP_CLASSIC;
     T_EQ(ui_eye_value(UI_EYE_R_TRACE, &c, t), UI_SET_T_OFF); }
 

@@ -70,7 +70,7 @@ carries the display style, so firmware from before this branch ignores it and an
 | 6 | lines between samples (Graded; off by default = dots). The map is cleared (effect MAP_CLEARED, counters kept) only when the fold changes: Graded lines on / off, or Classic with bit 6 set; Classic <-> Graded dots keep the map |
 | 7 | reserved 0 (E_BAD_ARG detail 62) |
 
-0 = Graded heat, log, Glow, guides on; saved with the core settings since fw 0.4.8 (section 13), so a boot starts as the last session ended. Trace is three values in two bits: Glow
+0 = Graded heat, log, Glow, guides on in the byte itself; **the defaults (eye_cfg_defaults, Eye defaults, EyeConfig.defaults) have bit 5 SET = guides off** (owner decision, ui-restyle v6; before it the default byte was 0). Saved with the core settings since fw 0.4.8 (section 13), so a boot starts as the last session ended. Trace is three values in two bits: Glow
 0, Dots bit 3, Lines bits 6 + 3 (bit 6 alone, lines with glow, is accepted and described as lines). Touch: setup rows
 "Display" (Graded heat / green / teal, Classic), "Guides" (On / Off) and "Trace" (Dots -> Glow -> Lines), all through
 `pc_eye_cfg_apply`; the info under the right column is one line now to make room. MCP:
