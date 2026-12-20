@@ -103,7 +103,7 @@ def test_cfg_roundtrip_and_errors(scope):
     assert out.threshold_mv == 700  # untouched groups keep their values
     for req, detail in ((E.EyeConfig(mask=1 << 15), 0), (E.EyeConfig(mask=E.M_PERSIST, effects=2), 4),
                         (E.EyeConfig(mask=E.M_LEVELS, threshold_mv=700, band_lo_mv=900, band_hi_mv=900), 26),
-                        (E.EyeConfig(mask=E.M_MASK, mask_shape=2, mask_hw_pm=150, mask_margin_pct=100,
+                        (E.EyeConfig(mask=E.M_MASK, mask_shape=2, mask_hw_pm=200, mask_margin_pct=100,
                                      mask_hh_mv=300), 38)):
         with pytest.raises(DeviceError) as e:
             scope.eye_set_cfg(req)
@@ -369,3 +369,252 @@ async def test_tools_auto_setup_and_capture_keeps_run(sim_factory, tmp_path):
         await c.call("scope_canfd_eye_control", action="exit")
         r = await c.call("scope_capture", channels=["CH1"])
         assert any("now in STOP" in x for x in r["caveats"])
+
+
+@pytest.fixture
+def scope_of(sim_factory):
+    """(simulator, Scope) for a SimConfig given as keywords."""
+    opened = []
+
+    def make(**kw):
+        srv = sim_factory(**kw)
+        s = Scope.connect(srv.url)
+        opened.append(s)
+        return srv, s
+
+    yield make
+    for s in opened:
+        s.close()
+
+
+# --- canfd-render auto setup P3: the data rate from the bus -------------------------------------------------------------
+
+LV = E.AUTO_PRESET | E.AUTO_LEVELS | E.AUTO_TRIGGER
+
+
+def start_and_poll(scope: Scope, polls: int = 12) -> E.EyeConfig:
+    """Channels on, auto setup on (the default), start from off, then a few polls (each folds two captures)."""
+    for ch in (0, 1):
+        scope.set_channel(ch, range_index=2, enable=True)
+    scope.eye_ctrl(E.A_START)
+    for _ in range(polls):
+        scope.eye_result()
+        if not scope.eye_get_cfg().auto_status & E.AUTO_MEASURING:
+            break
+    return scope.eye_get_cfg()
+
+
+@pytest.mark.parametrize("bus,expect", [(8_000_000, 8_000_000), (5_000_000, 5_000_000), (4_000_000, 4_000_000),
+                                        (2_000_000, 2_000_000), (1_000_000, 1_000_000)])
+def test_auto_rate_from_bus(scope_of, bus, expect):
+    """The scope's data_bps is the default 2 Mb/s (what a reboot leaves): Auto setup reads the bus's rate after the
+    levels and sets it; the map and counters start again with it."""
+    srv, scope = scope_of(eye_signal={"data_bps": bus, "noise_mv": 12})
+    c = start_and_poll(scope)
+    assert c.data_bps == expect, E.auto_status_describe(c.auto_status)
+    assert c.auto_status == LV and E.auto_rate_state(c.auto_status) == "ok"
+    for _ in range(4):
+        r = scope.eye_result()
+    if bus != 1_000_000:       # at 1 Mb/s over a 500 kb/s nominal rate a bit run is two nominal-grid intervals: sparse
+        assert r.wfm_tested > 0 and r.verdict == E.V_PASS
+
+
+def test_auto_rate_clears_the_wrong_grid(scope_of):
+    """Captures folded on the 2 Mb/s grid before the rate is known do not stay: the map and counters restart with the
+    capture that changes data_bps."""
+    srv, scope = scope_of(eye_signal={"data_bps": 8_000_000})
+    for ch in (0, 1):
+        scope.set_channel(ch, range_index=2, enable=True)
+    dev = srv.device
+    seen = []
+    orig = dev.eye.clear_counts
+
+    def spy():
+        seen.append((dev.eye.cfg.data_bps, dev.eye.cfg.auto_status))
+        orig()
+    dev.eye.clear_counts = spy
+    scope.eye_ctrl(E.A_START)
+    for _ in range(6):
+        scope.eye_result()
+    # the start (a new test), one clearing for the levels (data_bps still 2 Mb/s, MEASURING), one for the rate (8 Mb/s,
+    # MEASURING off)
+    assert seen[0][0] == 2_000_000 and seen[0][1] & E.AUTO_LEVELS == 0
+    assert seen[1] == (2_000_000, LV | E.AUTO_MEASURING)         # the levels found: still the default rate, rate next
+    assert seen[2] == (8_000_000, LV)                              # the rate found: 8 Mb/s, nothing measured any more
+    assert len(seen) == 3
+
+
+def test_auto_rate_hand_set_is_kept(scope_of):
+    """A data_bps set by hand is only checked: kept when it differs (RATE_FAIL, nothing cleared), fine when it is the
+    bus's; Defaults hand it back."""
+    srv, scope = scope_of(eye_signal={"data_bps": 8_000_000})
+    c = scope.eye_get_cfg()
+    scope.eye_set_cfg(dataclasses.replace(c, mask=E.M_RATES, effects=0, data_bps=4_000_000))
+    c = start_and_poll(scope)
+    assert c.data_bps == 4_000_000 and c.auto_status == LV | E.AUTO_RATE_FAIL
+    assert E.auto_rate_state(c.auto_status) == "failed" and srv.device.eye.rate_why == E.RATE_WHY_HAND
+    r = scope.eye_result()
+    assert r.captures > 3                                       # nothing was cleared by the failure
+    # a rate change by hand takes the failure back; the defaults hand the rate to Auto setup again
+    scope.eye_set_cfg(dataclasses.replace(c, mask=E.M_RATES, effects=0, data_bps=8_000_000))
+    assert scope.eye_get_cfg().auto_status == LV
+    scope.eye_ctrl(E.A_EXIT)
+    scope.eye_set_cfg(dataclasses.replace(c, mask=E.M_DEFAULTS, effects=0))
+    c = start_and_poll(scope)
+    assert c.data_bps == 8_000_000 and c.auto_status == LV
+
+
+def test_auto_rate_hand_set_equal_and_cancel(scope_of):
+    srv, scope = scope_of(eye_signal={"data_bps": 5_000_000})
+    c = scope.eye_get_cfg()
+    scope.eye_set_cfg(dataclasses.replace(c, mask=E.M_RATES, effects=0, data_bps=5_000_000))
+    c = start_and_poll(scope)
+    assert c.data_bps == 5_000_000 and c.auto_status == LV      # hand-set and the bus's: no failure
+    # a rate set by hand while it is being read ends the reading (CANCELLED, the levels stay)
+    scope.eye_ctrl(E.A_EXIT)
+    c = scope.eye_get_cfg()
+    srv.device.eye.cfg = dataclasses.replace(c, auto_status=LV | E.AUTO_MEASURING, rate_hand=0)
+    out = scope.eye_set_cfg(dataclasses.replace(c, mask=E.M_RATES, effects=0, data_bps=8_000_000))
+    assert out.auto_status == LV | E.AUTO_CANCELLED and E.auto_rate_state(out.auto_status) == "set_by_hand"
+
+
+def test_auto_rate_no_standard_rate(scope_of):
+    """3 Mb/s: no standard rate fits: data_bps stays, RATE_FAIL (no standard rate)."""
+    srv, scope = scope_of(eye_signal={"data_bps": 3_000_000})
+    c = start_and_poll(scope, polls=30)
+    assert c.data_bps == 2_000_000 and c.auto_status == LV | E.AUTO_RATE_FAIL
+    assert srv.device.eye.rate_why == E.RATE_WHY_SNAP
+
+
+@pytest.mark.anyio
+async def test_tools_auto_rate(sim_factory, tmp_path):
+    srv = sim_factory(eye_signal={"data_bps": 8_000_000})
+    async with client_for(srv, tmp_path) as c:
+        await c.call("scope_set_channel", channel="CH1", volts_per_div=1.0)
+        await c.call("scope_set_channel", channel="CH2", volts_per_div=1.0, enabled=True)
+        r = await c.call("scope_canfd_eye_control", action="start")
+        assert r["config"]["data_bps"] in (2_000_000, 8_000_000)
+        assert r["auto_setup"]["data_rate"]["state"] in ("measuring", "ok")
+        assert any("reads the data rate from the bus" in x or "reads the data rate" in x for x in r["caveats"])
+        for _ in range(4):
+            r = await c.call("scope_canfd_eye_result")
+        assert r["config"]["data_bps"] == 8_000_000
+        assert r["config"]["data_rate"] == {"bps": 8_000_000, "state": "ok"}
+        assert "levels" in r["config"]["auto_status"]["bits"] and "data rate matches the bus" in \
+            r["config"]["auto_status"]["text"]
+        # by hand: a different rate is kept, the config tool says so
+        await c.call("scope_canfd_eye_control", action="exit")
+        r = await c.call("scope_canfd_eye_config", data_bps=4_000_000)
+        assert any("set by hand: Auto setup keeps it" in x for x in r["caveats"])
+        await c.call("scope_canfd_eye_control", action="start")
+        for _ in range(4):
+            r = await c.call("scope_canfd_eye_result")
+        assert r["config"]["data_bps"] == 4_000_000 and r["config"]["data_rate"]["state"] == "failed"
+        assert any("could not be read from the bus" in x for x in r["caveats"])
+        assert "rate_fail" in r["config"]["auto_status"]["bits"]
+        # defaults hand it back
+        await c.call("scope_canfd_eye_control", action="exit")
+        await c.call("scope_canfd_eye_config", defaults=True)
+        await c.call("scope_canfd_eye_control", action="start")
+        for _ in range(4):
+            r = await c.call("scope_canfd_eye_result")
+        assert r["config"]["data_bps"] == 8_000_000 and r["config"]["data_rate"]["state"] == "ok"
+
+
+@pytest.mark.anyio
+async def test_tools_auto_rate_old_firmware(sim_factory, tmp_path):
+    """A firmware before 0.4.6 reports LEVELS without a rate stage: no data_rate, no claim in the text."""
+    srv = sim_factory(fw_version="0.4.5")
+    async with client_for(srv, tmp_path) as c:
+        await c.call("scope_set_channel", channel="CH1", volts_per_div=1.0)
+        await c.call("scope_set_channel", channel="CH2", volts_per_div=1.0, enabled=True)
+        await c.call("scope_canfd_eye_control", action="start")
+        for _ in range(3):
+            r = await c.call("scope_canfd_eye_result")
+        assert "data_rate" not in r["config"] and "data rate" not in r["config"]["auto_status"]["text"]
+        r = await c.call("scope_canfd_eye_config", data_bps=4_000_000)
+        assert not any("set by hand" in x for x in r["caveats"])
+
+
+# --- canfd-render rate presets: the settings that depend on the bit rates -----------------------------------------------
+
+@pytest.mark.anyio
+async def test_tools_rate_presets(sim_factory, tmp_path):
+    """A rate given alone fills the dependent settings from the preset; the answer lists what moved and what is by hand;
+    a hand-set value stays through rate changes; restore_preset and defaults give them back (defaults keep the rates)."""
+    srv = sim_factory()
+    async with client_for(srv, tmp_path) as c:
+        r = await c.call("scope_canfd_eye_config")
+        assert r["preset"]["by_hand"] == {} and r["preset"]["values"]["sample_point_data_pm"] == 750
+        r = await c.call("scope_canfd_eye_config", data_bps=8_000_000)
+        assert r["preset"]["applied"] == {"sample_point_data_pm": [750, 650], "sp_tolerance_ppm": [1000, 3000],
+                                          "mask_half_width_pm": [150, 100], "mask_corner_pm": [50, 30]}
+        assert r["preset"]["by_hand"] == {} and r["config"]["sample_point_pct"]["data"] == 65.0
+        assert r["config"]["mask"]["half_width_ui"] == 0.1 and r["config"]["sp_tolerance_ppm"] == 3000
+        # by hand: the sample point and the tolerance; they stay through a rate change and are listed
+        r = await c.call("scope_canfd_eye_config", phase="data", sample_point_pct=72.5, sp_tolerance_ppm=4000)
+        assert set(r["preset"]["by_hand"]) == {"sample_point_data_pm", "sp_tolerance_ppm"}
+        assert r["preset"]["by_hand"]["sample_point_data_pm"] == {"value": 725, "preset": 650}
+        assert any("set by hand" in x for x in r["caveats"])
+        r = await c.call("scope_canfd_eye_config", data_bps=4_000_000)
+        assert r["preset"]["values"]["sample_point_data_pm"] == 725 and r["preset"]["values"]["mask_half_width_pm"] == 130
+        assert r["preset"]["applied"] == {"mask_half_width_pm": [100, 130], "mask_corner_pm": [30, 45]}
+        # one item back to the preset (the 4 Mb/s sample point is 70 %); the other stays
+        r = await c.call("scope_canfd_eye_config", restore_preset=["sample_point_data_pm"])
+        assert r["preset"]["applied"] == {"sample_point_data_pm": [725, 700]}
+        assert list(r["preset"]["by_hand"]) == ["sp_tolerance_ppm"]
+        # the same call with a new rate and a restore: the preset of the NEW rate
+        r = await c.call("scope_canfd_eye_config", data_bps=5_000_000, restore_preset=["all"])
+        assert r["preset"]["by_hand"] == {} and r["preset"]["values"]["sp_tolerance_ppm"] == 2000
+        # a value given with a restore wins; the rates stay through defaults, the hand-set values do not
+        r = await c.call("scope_canfd_eye_config", restore_preset=["all"], sample_point_pct=60, phase="data")
+        assert list(r["preset"]["by_hand"]) == ["sample_point_data_pm"]
+        r = await c.call("scope_canfd_eye_config", defaults=True)
+        assert r["config"]["data_bps"] == 5_000_000 and r["config"]["nominal_bps"] == 500_000
+        assert r["preset"]["by_hand"] == {} and r["preset"]["applied"] == {"sample_point_data_pm": [600, 700]}
+        assert r["config"]["sample_point_pct"] == {"nominal": 80.0, "data": 70.0}
+
+
+@pytest.mark.anyio
+async def test_tools_rate_presets_result_lists_by_hand(sim_factory, tmp_path):
+    srv = sim_factory()
+    async with client_for(srv, tmp_path) as c:
+        await c.call("scope_canfd_eye_config", sp_tolerance_ppm=2500)
+        r = await c.call("scope_canfd_eye_result")
+        assert r["config"]["preset_by_hand"] == ["sp_tolerance_ppm"]
+
+
+def test_auto_rate_applies_the_rates_preset(scope_of):
+    """Estimate, snap, then the preset path: the sample point, tolerance and mask follow the 8 Mb/s found, the map starts
+    again; a value set by hand stays."""
+    srv, scope = scope_of(eye_signal={"data_bps": 8_000_000, "noise_mv": 12})
+    c = start_and_poll(scope)
+    assert c.data_bps == 8_000_000
+    assert (c.sp_data_pm, c.sp_tol_ppm, c.mask_hw_pm, c.mask_corner_pm) == (650, 3000, 100, 30)
+    assert E.preset_hand(c) == []
+    srv, scope = scope_of(eye_signal={"data_bps": 8_000_000, "noise_mv": 12})
+    scope.eye_set_cfg(E.EyeConfig(mask=E.M_SAMPLE_POINT, sp_nominal_pm=800, sp_data_pm=725))
+    c = start_and_poll(scope)
+    assert c.data_bps == 8_000_000 and c.sp_data_pm == 725 and c.mask_hw_pm == 100
+    assert E.preset_hand(c) == ["sp_data_pm"]
+
+
+def test_start_from_off_is_a_new_test(scope_of):
+    """Exit keeps the data readable; the next start from off clears the map and counters, a resume does not."""
+    srv, scope = scope_of()
+    scope.eye_set_cfg(E.EyeConfig(mask=E.M_PERSIST, flags=E.FLAG_AUTO_OFF))
+    dev = srv.device
+    scope.eye_ctrl(E.A_START)
+    for _ in range(3):
+        scope.eye_result()
+    big = scope.eye_result().captures
+    assert big > 0
+    scope.eye_ctrl(E.A_EXIT)
+    assert scope.eye_result().captures == big                       # readable after the exit
+    dev.eye.wfm_tested = 12345
+    scope.eye_ctrl(E.A_START)
+    assert dev.eye.wfm_tested < 12345                                # cleared by the new start
+    scope.eye_ctrl(E.A_PAUSE)
+    dev.eye.wfm_tested = 777
+    scope.eye_ctrl(E.A_START)                                        # resume
+    assert dev.eye.wfm_tested >= 777

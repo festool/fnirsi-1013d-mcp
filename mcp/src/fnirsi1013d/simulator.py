@@ -3307,6 +3307,8 @@ class Device:
                 if self.settings.long_mode:
                     self._roll_off()
                 e.state = EYE.ST_RUNNING
+                e.clear_map()       # fw 0.4.6: a start from off is a new test (a resume from paused keeps the counts)
+                e.clear_counts()
                 # canfd-render auto setup (pc_eye_ctrl): the preset and the status, unless flags bit 1 turns it off
                 if e.cfg.flags & EYE.FLAG_AUTO_OFF:
                     e.cfg.auto_status = 0

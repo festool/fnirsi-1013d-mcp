@@ -25,6 +25,7 @@ import json
 import logging
 import math
 import os
+import re
 import secrets
 import struct
 import sys
@@ -713,7 +714,15 @@ def _eye_rate_hint(cfg: Any) -> dict[str, Any]:
             "record_us_at_16000_samples": round(16000 * ps / 1e6, 1)}
 
 
-def _eye_result_dict(r: Any, cfg: Any) -> dict[str, Any]:
+def _eye_fw_rate(s: Scope) -> bool:
+    """The firmware reads the data rate from the bus after Auto setup's levels (0.4.6 and later; the simulator models the
+    current firmware): CFG byte 63 bit 7 and MEASURING with LEVELS mean that then, not before."""
+    v = s.info.fw_version_str
+    m = re.match(r"(\d+)\.(\d+)\.(\d+)", v)
+    return v.endswith("-sim") or bool(m and tuple(int(x) for x in m.groups()) >= (0, 4, 6))
+
+
+def _eye_result_dict(r: Any, cfg: Any, rate: bool = True) -> dict[str, Any]:
     d = r.describe()
     caveats = [EYE_WARN_TEXT.get(w, w) for w in d["warnings"]]
     if d["state"] == "off":
@@ -728,18 +737,36 @@ def _eye_result_dict(r: Any, cfg: Any) -> dict[str, Any]:
         caveats.append("auto setup: the keep-out mask does not fit the measured levels (with its margin it comes "
                        "within a tenth of the swing of the recessive or dominant level, so bits hit it): set "
                        "mask_centre_mv near the threshold and mask_half_height_mv with scope_canfd_eye_config")
+    cfgd = {"nominal_bps": cfg.nominal_bps, "data_bps": cfg.data_bps,
+            "phase": EYE.PHASE_NAMES[cfg.phase] if cfg.phase < 2 else cfg.phase,
+            "probe": EYE.PROBE_NAMES[cfg.probe] if cfg.probe < 3 else cfg.probe,
+            "display": EYE.display_describe(cfg.display),
+            "threshold_mv": cfg.threshold_mv, "hysteresis_mv": cfg.hysteresis_mv,
+            "auto_setup": "off" if cfg.flags & EYE.FLAG_AUTO_OFF else "on",
+            "auto_status": EYE.auto_status_describe(cfg.auto_status, rate=rate)}
+    if rate:
+        cfgd["preset_by_hand"] = list(EYE.preset_describe(cfg)["by_hand"])
+    if rate and st & EYE.AUTO_LEVELS:
+        # the data rate Auto setup reads from the bus (after the levels): measuring / ok / set_by_hand / failed
+        state = EYE.auto_rate_state(st)
+        cfgd["data_rate"] = {"bps": cfg.data_bps, "state": state}
+        if state == "measuring":
+            caveats.append("auto setup: the data rate is still being read from the bus (data_bps may change and clear "
+                           "the map once): read the result again in a moment")
+        elif state == "failed":
+            caveats.append("auto setup: the data rate could not be read from the bus, so data_bps stays "
+                           f"{cfg.data_bps} (no data phase seen: classic CAN, an idle bus or a record without frames; "
+                           "no standard rate (1, 2, 4, 5, 8 Mb/s) within 5 % of the bit length; or the bus differs "
+                           "from a data_bps set by hand). Set data_bps by hand with scope_canfd_eye_config, or "
+                           "defaults=true and start again to let Auto setup read it")
+        elif state == "set_by_hand":
+            caveats.append("auto setup: data_bps was set by hand while the rate was being read: it was not "
+                           "checked against the bus")
     if d["captures"] and not d["waveforms"]["tested"]:
         caveats.append("captures arrive but none had a usable bit run in the chosen phase: check bit rates, phase, "
                        "record length and the time base")
     caveats.append(EYE_LIMITS_NOTE)
-    return {"ok": True, "result": d, "config": {"nominal_bps": cfg.nominal_bps, "data_bps": cfg.data_bps,
-                                                "phase": EYE.PHASE_NAMES[cfg.phase] if cfg.phase < 2 else cfg.phase,
-                                                "probe": EYE.PROBE_NAMES[cfg.probe] if cfg.probe < 3 else cfg.probe,
-                                                "display": EYE.display_describe(cfg.display),
-                                                "threshold_mv": cfg.threshold_mv, "hysteresis_mv": cfg.hysteresis_mv,
-                                                "auto_setup": "off" if cfg.flags & EYE.FLAG_AUTO_OFF else "on",
-                                                "auto_status": EYE.auto_status_describe(cfg.auto_status)},
-            "caveats": caveats}
+    return {"ok": True, "result": d, "config": cfgd, "caveats": caveats}
 
 
 def _err_text(tool: str, e: Exception) -> str:
@@ -3595,12 +3622,26 @@ def build_server(cfg: ServerConfig | None = None) -> tuple[FastMCP, Session]:
         elif on and ch:
             notes.append("auto setup changed the acquisition: " + ", ".join(f"{k} {v[0]} -> {v[1]}"
                                                                             for k, v in ch.items()))
-        return {"enabled": on, "status": EYE.auto_status_describe(cfg.auto_status), "changed": ch}
+        rate = _eye_fw_rate(s)
+        out = {"enabled": on, "status": EYE.auto_status_describe(cfg.auto_status, rate=rate), "changed": ch}
+        if on and rate:
+            # the levels come from the captures that follow the start, the data rate from those after the levels:
+            # scope_canfd_eye_result shows how far it is (config.data_rate)
+            out["data_rate"] = {"bps": cfg.data_bps, "state": EYE.auto_rate_state(cfg.auto_status)}
+            notes.append("auto setup also reads the data rate from the bus (1, 2, 4, 5 or 8 Mb/s) after the levels: "
+                         "data_bps changes by itself (and the map starts again) when it differs from the configured "
+                         "one, unless it was set by hand; scope_canfd_eye_result config.data_rate says when it is "
+                         "done")
+        return out
 
     @register(1, title="CAN FD eye: configuration")
     async def scope_canfd_eye_config(
         defaults: Annotated[bool, Field(description="start from the defaults of the probe mode (given or current); "
-                                                    "the other arguments then apply on top")] = False,
+                                                    "the other arguments then apply on top. Firmware 0.4.6 and "
+                                                    "later keep the bit rates in force and give everything that "
+                                                    "depends on them (sample points, tolerance, mask width) the "
+                                                    "preset of those rates, and hand the data rate back to Auto "
+                                                    "setup")] = False,
         nominal_bps: Annotated[int | None, Field(description="arbitration (nominal) bit rate, 10,000 .. 2,000,000",
                                                  ge=10_000, le=2_000_000)] = None,
         data_bps: Annotated[int | None, Field(description="CAN FD data bit rate (0 = classic CAN), nominal .. 10 M; "
@@ -3652,6 +3693,11 @@ def build_server(cfg: ServerConfig | None = None) -> tuple[FastMCP, Session]:
         sp_tolerance_ppm: Annotated[int | None, Field(
             description="share of samples in the band a column may have and still count as usable for the "
                         "sample-point window, ppm (0 .. 50,000)", ge=0, le=50_000)] = None,
+        restore_preset: Annotated[list[Literal["all", "sample_point_nominal_pm", "sample_point_data_pm",
+                                               "sp_tolerance_ppm", "mask_half_width_pm", "mask_corner_pm"]] | None,
+                                  Field(description="give these settings back to the preset of the bit rates in force "
+                                                    "(firmware 0.4.6 and later), one by one or 'all' five; the other "
+                                                    "arguments still apply on top")] = None,
         render: Annotated[Literal["graded", "classic"] | None, Field(
             description="how the scope (and scope_canfd_eye_image) paints the eye: graded = colour-graded persistence "
                         "(log intensity step palette, decision guides; the default), classic = the picture before "
@@ -3674,7 +3720,10 @@ def build_server(cfg: ServerConfig | None = None) -> tuple[FastMCP, Session]:
                         "acquisition preset (filter off, 16,382-sample record, pretrigger 1,500, Auto trigger on "
                         "the probe's channel and dominant edge, 500 ns/div at 200 MS/s, RUN), then threshold, "
                         "hysteresis, band and range from the measured recessive / dominant levels and the trigger "
-                        "level midway. Off: start uses the settings as they are. Changing it clears nothing")] = None,
+                        "level midway, then (firmware 0.4.6 and later) the data rate from the data phase's edge "
+                        "intervals, snapped to 1 / 2 / 4 / 5 / 8 Mb/s unless data_bps was set by hand (a differing "
+                        "one is flagged, not replaced). Off: start uses the settings as they are. Changing it "
+                        "clears nothing")] = None,
     ) -> dict[str, Any]:
         """The CAN / CAN FD eye diagram's settings on the scope (caps bit 30 CANFD_EYE): bit rates, the phase
         folded, probe mode, clock, threshold / hysteresis / band, vertical range, sample point, the keep-out mask and
@@ -3683,8 +3732,15 @@ def build_server(cfg: ServerConfig | None = None) -> tuple[FastMCP, Session]:
         point, mask, limits and criterion clear the counters only. Every voltage default is a user-configurable
         default whose source is unverified (no ISO 11898 text was checked); the mask is a user keep-out region, not a
         standard compliance mask. Auto setup (auto_setup, on by default) sets the acquisition and the levels at the
-        next start from off; setting levels, range, probe or defaults by hand while it measures ends it. Start the eye
-        with scope_canfd_eye_control."""
+        next start from off, then reads data_bps from the bus (firmware 0.4.6 and later; the scope's setting is RAM
+        only, so after a reboot it is the default 2 Mb/s again): a data_bps you set yourself is kept and only checked;
+        defaults=true gives the rate back to Auto setup. Setting levels, range, probe or defaults by hand while it
+        measures ends it. Bit-rate presets (firmware 0.4.6 and later): giving nominal_bps / data_bps also moves the
+        settings that depend on them (sample points, sample-point tolerance, mask half width and corner) to the preset
+        of the new rates, except those set by hand (a value that differs from the preset); the answer's `preset` lists
+        the values, what this call moved (`applied`: [before, after]) and what is by hand (`by_hand`).
+        restore_preset gives chosen items (or 'all') back to the preset. The preset values are unverified starting
+        points, not from ISO 11898. Start the eye with scope_canfd_eye_control."""
         given = {k: v for k, v in {
             "nominal_bps": nominal_bps, "data_bps": data_bps, "phase": phase, "probe": probe, "clock": clock,
             "sync_edge": sync_edge, "threshold_mv": threshold_mv, "hysteresis_mv": hysteresis_mv, "band_mv": band_mv,
@@ -3695,7 +3751,8 @@ def build_server(cfg: ServerConfig | None = None) -> tuple[FastMCP, Session]:
             "persistence": persistence, "criterion": criterion, "fail_limit": fail_limit,
             "stop_on_fail": stop_on_fail, "test_waveforms": test_waveforms,
             "sp_tolerance_ppm": sp_tolerance_ppm, "render": render, "palette": palette,
-            "intensity": intensity, "interp": interp, "guides": guides, "auto_setup": auto_setup}.items()
+            "intensity": intensity, "interp": interp, "guides": guides, "auto_setup": auto_setup,
+            "restore_preset": restore_preset}.items()
             if v is not None}
         if defaults:
             given["defaults"] = True
@@ -3718,6 +3775,14 @@ def build_server(cfg: ServerConfig | None = None) -> tuple[FastMCP, Session]:
                     req.nominal_bps = nominal_bps if nominal_bps is not None else req.nominal_bps
                     req.data_bps = data_bps if data_bps is not None else req.data_bps
                     m |= EYE.M_RATES
+                if restore_preset:
+                    # per item (or all): the preset of the rates this request ends with; explicit values below win
+                    pre = EYE.preset_for(req.nominal_bps, req.data_bps)
+                    for k in EYE.PRESET_FIELDS:
+                        if "all" in restore_preset or EYE.PRESET_NAMES[k] in restore_preset:
+                            setattr(req, k, pre[k])
+                            m |= (EYE.M_SAMPLE_POINT if k.startswith("sp_") and k != "sp_tol_ppm" else
+                                  EYE.M_SP_TOL if k == "sp_tol_ppm" else EYE.M_MASK)
                 if phase is not None:
                     req.phase = EYE.PHASE_NAMES.index(phase)
                     m |= EYE.M_PHASE
@@ -3819,9 +3884,28 @@ def build_server(cfg: ServerConfig | None = None) -> tuple[FastMCP, Session]:
             if given and styled and out.display != req.display:
                 caveats.append("the scope did not keep the display style: its firmware predates canfd-render (CFG "
                                "byte 62 is ignored there)")
+            if given and data_bps is not None and data_bps != cur.data_bps and _eye_fw_rate(s):
+                caveats.append(f"data_bps {cur.data_bps} -> {data_bps} was set by hand: Auto setup keeps it from now on "
+                               "(a start only checks it against the bus and flags it when the bus differs: "
+                               "config.data_rate.state failed); scope_canfd_eye_config(defaults=true) hands the rate "
+                               "back to Auto setup")
             caveats.append(EYE_DEFAULTS_NOTE)
-            return {"ok": True, "config": out.describe(), "effects": eff,
-                    "suggested_sample_rate": _eye_rate_hint(out), "applied": given or None, "caveats": caveats}
+            cfg_out = out.describe()
+            cfg_out["auto_status"] = EYE.auto_status_describe(out.auto_status, rate=_eye_fw_rate(s))
+            res = {"ok": True, "config": cfg_out, "effects": eff,
+                   "suggested_sample_rate": _eye_rate_hint(out), "applied": given or None, "caveats": caveats}
+            if _eye_fw_rate(s):
+                # the rate presets (firmware 0.4.6): what the rates in force give, what this call moved, what is by hand
+                pd = EYE.preset_describe(out, cur if given else None)
+                res["preset"] = pd
+                if given and pd.get("applied"):
+                    caveats.append("the bit rates' preset moved " + ", ".join(pd["applied"]) +
+                                   " (applied: [before, after])")
+                if pd["by_hand"]:
+                    caveats.append("set by hand, not the preset of the bit rates: " + ", ".join(pd["by_hand"]) +
+                                   "; a rate change leaves them, restore_preset=['all'] or defaults=true gives them "
+                                   "back")
+            return res
         return await run(tool, 1 if given else 0, given, go)
 
     @register(1, title="CAN FD eye: start, pause, reset, exit")
@@ -3840,7 +3924,9 @@ def build_server(cfg: ServerConfig | None = None) -> tuple[FastMCP, Session]:
         (scope_set_trigger total_samples near 16,000) so a capture holds frames with idle around them. With Auto
         setup on (the default; scope_canfd_eye_config auto_setup) a start from off does that itself: filter off,
         16,382 samples, Auto trigger on the probe's channel, 500 ns/div at 200 MS/s, RUN; the captures after it
-        measure the recessive / dominant levels and set threshold, hysteresis, band, range and the trigger level
+        measure the recessive / dominant levels and set threshold, hysteresis, band, range and the trigger level, then
+        read the data rate from the data phase (data_bps changes by itself when the bus is not at the configured rate,
+        and the map starts again; result.config.data_rate.state: measuring / ok / failed / set_by_hand)
         (auto_setup.changed lists what the start changed; result.config.auto_status what was measured). Tell the
         person what changed on their screen."""
         a = {"status": EYE.A_STATUS, "start": EYE.A_START, "resume": EYE.A_START, "pause": EYE.A_PAUSE,
@@ -3863,7 +3949,7 @@ def build_server(cfg: ServerConfig | None = None) -> tuple[FastMCP, Session]:
             if a == EYE.A_START:
                 s.invalidate()  # start may have switched roll off or closed the Frequency response view
             cfg = s.eye_get_cfg()
-            out = _eye_result_dict(r, cfg)
+            out = _eye_result_dict(r, cfg, _eye_fw_rate(s))
             if before is not None:
                 out["auto_setup"] = _eye_auto_changes(s, cfg, before, notes)
             out["caveats"] = notes + out["caveats"]
@@ -3879,12 +3965,14 @@ def build_server(cfg: ServerConfig | None = None) -> tuple[FastMCP, Session]:
         """The eye's numbers (caps bit 30 CANFD_EYE): state, PASS / FAIL, waveforms tested / failed, bits
         tested / failed, mask and limit hits, eye height and width, TIE RMS / peak-to-peak, bit-rate deviation of the
         recovered clock, the usable sample-point window and a recommended sample point, samples per UI and warnings.
-        Counters are cumulative since the last reset. Read-only."""
+        Counters are cumulative since the last reset. config.data_rate (firmware 0.4.6 and later, after Auto setup
+        found the levels) says whether Auto setup is still reading the data rate from the bus (measuring), has it (ok),
+        could not (failed: the caveat says why) or was overruled by a hand-set data_bps (set_by_hand). Read-only."""
         tool = "scope_canfd_eye_result"
 
         def go() -> dict[str, Any]:
             s = _eye_scope(tool)
-            out = _eye_result_dict(s.eye_result(), s.eye_get_cfg())
+            out = _eye_result_dict(s.eye_result(), s.eye_get_cfg(), _eye_fw_rate(s))
             if columns:
                 _hdr, cols = s.eye_col_stats()
                 out["columns"] = {
@@ -3909,7 +3997,7 @@ def build_server(cfg: ServerConfig | None = None) -> tuple[FastMCP, Session]:
             cfg = s.eye_get_cfg()
             hdr, m = s.eye_read_map()
             r = s.eye_result()
-            out = _eye_result_dict(r, cfg)
+            out = _eye_result_dict(r, cfg, _eye_fw_rate(s))
             if hdr.get("torn"):
                 out["caveats"].append("a capture was folded while the map was read: rows may differ by one capture")
             title = f"CAN{' FD' if cfg.data_bps > cfg.nominal_bps else ''} {EYE.PHASE_NAMES[cfg.phase]} phase eye"

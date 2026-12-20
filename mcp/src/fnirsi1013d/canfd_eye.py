@@ -65,10 +65,18 @@ FLAGS_ALL = FLAG_STOP_ON_FAIL | FLAG_AUTO_OFF
 #: CFG byte 63 (was reserved 0): the auto setup's status, read only (EYE_AUTO_*)
 AUTO_PRESET, AUTO_MEASURING, AUTO_LEVELS, AUTO_NO_SIGNAL = 0x01, 0x02, 0x04, 0x08
 AUTO_MASK_WARN, AUTO_TRIGGER, AUTO_CANCELLED = 0x10, 0x20, 0x40
+#: P3: the data rate could not be read from the bus (few data edges, no standard rate, or it differs from one set by
+#: hand); data_bps is left as configured. MEASURING stays set (with LEVELS) while the rate is measured.
+AUTO_RATE_FAIL = 0x80
 AUTO_STATUS_NAMES = ((AUTO_PRESET, "preset"), (AUTO_MEASURING, "measuring"), (AUTO_LEVELS, "levels"),
                      (AUTO_NO_SIGNAL, "no_signal"), (AUTO_MASK_WARN, "mask_warn"), (AUTO_TRIGGER, "trigger"),
-                     (AUTO_CANCELLED, "cancelled"))
+                     (AUTO_CANCELLED, "cancelled"), (AUTO_RATE_FAIL, "rate_fail"))
 AUTO_NOSIG_CAPS, AUTO_GIVEUP = 8, 64
+#: auto setup P3 (eye_core.h EYE_RATE_*): the data rate from the data phase's edge intervals
+RATE_STD = (1_000_000, 2_000_000, 4_000_000, 5_000_000, 8_000_000)
+RATE_MIN_N, RATE_MAX_N, RATE_GIVEUP, RATE_SNAP_PPM, RATE_MIN_PS = 64, 512, 128, 50_000, 100_000
+RATE_WHY_NONE, RATE_WHY_FEW, RATE_WHY_SNAP, RATE_WHY_HAND = 0, 1, 2, 3
+RATE_WHY_NAMES = {RATE_WHY_FEW: "few_data_edges", RATE_WHY_SNAP: "no_standard_rate", RATE_WHY_HAND: "differs_from_hand_set"}
 AUTO_BINS, AUTO_LO_MV, AUTO_MIN_SEP_MV, AUTO_MIN_SEP_CODES, AUTO_MIN_SAMPLES = 512, -2048, 300, 8, 64
 #: the acquisition preset a start from off applies (pc_eye_auto_preset): time/div index 28 (500 ns/div, 200 MS/s),
 #: 16382 samples, pretrigger 1500, Auto trigger mode, filter off, RUN
@@ -201,6 +209,7 @@ class EyeConfig:
     sp_tol_ppm: int = 1000
     display: int = 0   # canfd-render: CFG byte 62 (DISP_*); a firmware before canfd-render ignores it and reads 0
     auto_status: int = 0   # canfd-render: CFG byte 63 (AUTO_*), read only: the scope ignores it in a request
+    rate_hand: int = 0     # canfd-render P3, not on the wire: data_bps was changed by hand (M_RATES) since the defaults
 
     @classmethod
     def defaults(cls, probe: int = PROBE_DIFF) -> EyeConfig:
@@ -355,16 +364,35 @@ def display_describe(d: int) -> dict[str, Any]:
             "glow": not d & DISP_SHARP, "guides": not d & DISP_NOGUIDES}
 
 
-def auto_status_describe(st: int) -> dict[str, Any]:
-    """CFG byte 63 for people: the bits set and the eye screen's line (ui_eye_auto_text)."""
-    return {"bits": [k for b, k in AUTO_STATUS_NAMES if st & b], "text": auto_status_text(st)}
+def auto_status_describe(st: int, rate: bool = True) -> dict[str, Any]:
+    """CFG byte 63 for people: the bits set and the eye screen's line (ui_eye_auto_text). ``rate`` False: the scope's
+    firmware predates the data-rate estimate (before 0.4.6): LEVELS then means the levels only."""
+    return {"bits": [k for b, k in AUTO_STATUS_NAMES if st & b], "text": auto_status_text(st, rate=rate)}
 
 
-def auto_status_text(st: int, cfg: EyeConfig | None = None) -> str:
+def auto_rate_state(st: int) -> str:
+    """The data-rate estimate (firmware 0.4.6 and later) from CFG byte 63: measuring / ok (the configured rate is the
+    bus's: read from it and replaced, or confirmed) / set_by_hand (the estimate was ended by a hand-set rate) / failed /
+    n/a (levels not set)."""
+    if not st & AUTO_LEVELS:
+        return "n/a"
+    if st & AUTO_MEASURING:
+        return "measuring"
+    return "failed" if st & AUTO_RATE_FAIL else ("set_by_hand" if st & AUTO_CANCELLED else "ok")
+
+
+def auto_status_text(st: int, cfg: EyeConfig | None = None, rate: bool = True) -> str:
     """ui_eye_auto_text without the volts (the levels are in the configuration); '' when there is nothing to say."""
     if st & AUTO_LEVELS:
         t = "levels set from the bus" + (cfg and f" (Th {cfg.threshold_mv} mV, hyst {cfg.hysteresis_mv} mV)" or "")
         t += ", trigger level set" if st & AUTO_TRIGGER else ""
+        if rate:
+            state = auto_rate_state(st)
+            bps = f" ({cfg.data_bps / 1e6:g} Mb/s)" if cfg else ""
+            t += {"measuring": ", measuring the data rate", "set_by_hand": ", data rate set by hand",
+                  "failed": "; data rate not read from the bus (no data phase seen, no standard rate within 5 %, or it "
+                            "differs from the one set by hand): data_bps kept" + bps,
+                  "ok": ", data rate matches the bus" + bps}[state]
         return t + ("; the mask does not fit the levels" if st & AUTO_MASK_WARN else "")
     if st & AUTO_NO_SIGNAL:
         return "no signal yet: two bus levels not found" if st & AUTO_MEASURING else "no signal found; levels left as set"
@@ -381,6 +409,74 @@ def cfg_error_text(detail: int) -> str:
     return CFG_ERRORS.get(int(detail), f"bad field at offset {detail}")
 
 
+# --- rate presets (eye_core.h eye_preset_*) -----------------------------------------------------------------------------
+# The settings that depend on the bit rates, one set per rate pair. A rate change moves every one that still equals the
+# preset of the OLD rates to the preset of the NEW rates; one that differs was set by hand and stays ("by hand" = differs
+# from the preset of the rates in force, no flag). Defaults keep the rates and set all five to their preset. [U] values:
+# engineering starting points, not from ISO 11898 / CiA 601 (docs/plans/canfd-eye-render.md section 11).
+PRESET_FIELDS = ("sp_nominal_pm", "sp_data_pm", "sp_tol_ppm", "mask_hw_pm", "mask_corner_pm")
+PRESET_NAMES = {
+    "sp_nominal_pm": "sample_point_nominal_pm", "sp_data_pm": "sample_point_data_pm", "sp_tol_ppm": "sp_tolerance_ppm",
+    "mask_hw_pm": "mask_half_width_pm", "mask_corner_pm": "mask_corner_pm",
+}
+# (sp_data, tol, hw, corner) per data-rate class: up to 1.5 Mb/s, 3, 4.5, 6.5, above (the nominal rate without a data phase)
+PRESET_ROWS = (
+    (800, 1000, 150, 50),   # <= 1.5 Mb/s
+    (750, 1000, 150, 50),   # 2 Mb/s (the former fixed defaults)
+    (700, 1500, 130, 45),   # 4 Mb/s
+    (700, 2000, 120, 40),   # 5 Mb/s
+    (650, 3000, 100, 30),   # 8 Mb/s and above
+)
+
+
+def preset_for(nominal_bps: int, data_bps: int) -> dict[str, int]:
+    """eye_preset_for: the five rate-dependent settings for a rate pair."""
+    r = data_bps or nominal_bps
+    row = 0 if r <= 1_500_000 else 1 if r <= 3_000_000 else 2 if r <= 4_500_000 else 3 if r <= 6_500_000 else 4
+    sp_d, tol, hw, corner = PRESET_ROWS[row]
+    return {"sp_nominal_pm": 800, "sp_data_pm": sp_d if data_bps else PRESET_ROWS[1][0], "sp_tol_ppm": tol,
+            "mask_hw_pm": hw, "mask_corner_pm": corner}
+
+
+def preset_apply(c: EyeConfig) -> None:
+    """eye_preset_apply: all five to the preset of c's rates."""
+    for k, v in preset_for(c.nominal_bps, c.data_bps).items():
+        setattr(c, k, v)
+
+
+def preset_follow(c: EyeConfig, old_nominal: int, old_data: int) -> None:
+    """eye_preset_follow: c's rates are new; what still equals the old rates' preset moves to the new one."""
+    old = preset_for(old_nominal, old_data)
+    new = preset_for(c.nominal_bps, c.data_bps)
+    for k in PRESET_FIELDS:
+        if getattr(c, k) == old[k]:
+            setattr(c, k, new[k])
+
+
+def preset_hand(c: EyeConfig) -> list[str]:
+    """eye_preset_hand as field names: the settings that differ from the preset of the rates in force (set by hand)."""
+    p = preset_for(c.nominal_bps, c.data_bps)
+    return [k for k in PRESET_FIELDS if getattr(c, k) != p[k]]
+
+
+PRESET_RESTORE_NAMES = tuple(PRESET_NAMES.values())
+
+
+def preset_describe(c: EyeConfig, before: EyeConfig | None = None) -> dict[str, Any]:
+    """What the rate presets mean for a configuration: the rates, the five values, those set by hand (differing from the
+    preset) with the preset's value, and with `before` the values this change moved ("applied": name -> [before, after])."""
+    p = preset_for(c.nominal_bps, c.data_bps)
+    out: dict[str, Any] = {
+        "for_rates": {"nominal_bps": c.nominal_bps, "data_bps": c.data_bps},
+        "values": {PRESET_NAMES[k]: getattr(c, k) for k in PRESET_FIELDS},
+        "by_hand": {PRESET_NAMES[k]: {"value": getattr(c, k), "preset": p[k]} for k in preset_hand(c)},
+    }
+    if before is not None:
+        out["applied"] = {PRESET_NAMES[k]: [getattr(before, k), getattr(c, k)] for k in PRESET_FIELDS
+                          if getattr(before, k) != getattr(c, k)}
+    return out
+
+
 def merge_cfg(cur: EyeConfig, req: EyeConfig) -> tuple[EyeConfig | None, int, int | None]:
     """eye_cfg_merge: (merged config, effects E_*, None) or (None, 0, E_BAD_ARG detail). DEFAULTS applies first (the
     request's probe when PROBE is masked), then the other masked fields; the merged result is checked."""
@@ -394,15 +490,35 @@ def merge_cfg(cur: EyeConfig, req: EyeConfig) -> tuple[EyeConfig | None, int, in
     n = dataclasses.replace(cur, mask=0, effects=0)
     if mask & M_DEFAULTS:
         n = EyeConfig.defaults(req.probe if mask & M_PROBE else cur.probe)
+        n.nominal_bps, n.data_bps = cur.nominal_bps, cur.data_bps   # canfd-render: the rates in force stay,
+        preset_apply(n)                                             # and what depends on them goes to their preset
         n.auto_status = cur.auto_status   # the status is the engine's, not a setting
+    rate_hand = False
     for bit, names in MASK_FIELDS.items():
         if mask & bit:
+            if bit == M_RATES:
+                # canfd-render P3: a data rate that differs from the one in force is set by hand (Auto setup then only
+                # checks it); the same value sent again (a nominal-rate change carries both) is not
+                rate_hand = req.data_bps != n.data_bps
+                if rate_hand:
+                    n.rate_hand = 1
+                old_nom, old_data = n.nominal_bps, n.data_bps
             for k in names:
                 setattr(n, k, getattr(req, k))
+            if bit == M_RATES:
+                preset_follow(n, old_nom, old_data)   # the settings still at the old rates' preset move to the new one
     if mask & M_PERSIST:
         n.flags = (n.flags & ~FLAG_AUTO_OFF) | (req.flags & FLAG_AUTO_OFF)
     if mask & M_CRITERION:
         n.flags = (n.flags & ~FLAG_STOP_ON_FAIL) | (req.flags & FLAG_STOP_ON_FAIL)
+    # canfd-render P3: a rate set by hand while the rate is measured (MEASURING with LEVELS) ends that; a failure to read
+    # it is moot
+    if rate_hand:
+        if n.auto_status & (AUTO_MEASURING | AUTO_LEVELS) == AUTO_MEASURING | AUTO_LEVELS:
+            n.auto_status = (n.auto_status | AUTO_CANCELLED) & ~AUTO_MEASURING
+        n.auto_status &= ~AUTO_RATE_FAIL
+    if mask & M_DEFAULTS:
+        n.auto_status &= ~AUTO_RATE_FAIL
     # canfd-render auto setup: levels, range, probe or defaults by hand end measuring
     if mask & (M_LEVELS | M_RANGE | M_PROBE | M_DEFAULTS):
         if n.auto_status & AUTO_MEASURING:
@@ -622,6 +738,61 @@ def mask_geo(c: EyeConfig) -> _Geo:
     return g
 
 
+# --- auto setup P3: the data rate (eye_rate_add / eye_rate_pick) ---------------------------------------------------------
+
+@dataclass
+class RateAcc:
+    """eye_rate_acc: what the data-rate estimate has seen since the levels were set."""
+
+    total: int = 0
+    n1: list = dataclasses.field(default_factory=lambda: [0] * len(RATE_STD))
+    nfit: list = dataclasses.field(default_factory=lambda: [0] * len(RATE_STD))
+    sk: list = dataclasses.field(default_factory=lambda: [0] * len(RATE_STD))
+    sd: list = dataclasses.field(default_factory=lambda: [0] * len(RATE_STD))
+
+
+def rate_add(a: RateAcc, et, sample_ps: int, nominal_bps: int) -> None:
+    """The intervals between consecutive edges (Q16 samples) that are in a segment (<= 8 nominal bits), at least 100 ns
+    and off the nominal grid: counted per standard rate above the nominal one (within a fifth of k bits, k <= KMAX_D)."""
+    if not nominal_bps or len(et) < 2:
+        return
+    tn = 10**12 // nominal_bps
+    idle = IDLE_BITS * tn
+    for i in range(len(et) - 1):
+        ps = div_round((int(et[i + 1]) - int(et[i])) * sample_ps, 65536)
+        if ps > idle or ps < RATE_MIN_PS or compatible(ps, tn, KMAX_N):
+            continue
+        a.total += 1
+        for c, bps in enumerate(RATE_STD):
+            if bps <= nominal_bps:
+                continue
+            ui = 10**12 // bps
+            if compatible(ps, ui, KMAX_D):
+                k = (ps + ui // 2) // ui
+                a.nfit[c] += 1
+                a.sk[c] += k
+                a.sd[c] += ps
+                if k == 1:
+                    a.n1[c] += 1
+
+
+def rate_pick(a: RateAcc, nominal_bps: int) -> tuple[int, int, int]:
+    """(1, bps, err_ppm): the highest standard rate over the nominal one that explains the intervals; (-1, bps, err_ppm):
+    its measured bit is more than 5 % off; (0, 0, 0): none does (or fewer than RATE_MIN_N intervals)."""
+    if a.total < RATE_MIN_N:
+        return 0, 0, 0
+    need = max(8, a.total // 8)
+    for c in range(len(RATE_STD) - 1, -1, -1):
+        bps = RATE_STD[c]
+        if bps <= nominal_bps or a.n1[c] < need or a.nfit[c] * 4 < a.total * 3 or not a.sk[c]:
+            continue
+        ui = 10**12 // bps
+        est = div_round(a.sd[c], a.sk[c])
+        err = div_round((est - ui) * 1_000_000, ui)
+        return (-1 if abs(err) > RATE_SNAP_PPM else 1), bps, err
+    return 0, 0, 0
+
+
 class EyeEngine:
     """eye_state with eye_add_capture / eye_result_get, bit-exact with eye_core.c."""
 
@@ -640,6 +811,7 @@ class EyeEngine:
         self.nedges = 0
         self.auto_trig_code = 0   # canfd-render auto setup: the trigger level found (raw code), 1 until written
         self.auto_trig_new = 0
+        self.rate_why = RATE_WHY_NONE   # P3: why the data rate could not be read (the screen's line; not compared with C)
         self.clear_counts()
 
     def clear_map(self) -> None:
@@ -666,6 +838,8 @@ class EyeEngine:
         self.ppm_sum = 0
         self.ppm_n = 0
         self.auto_caps = 0
+        self.rate_caps = 0
+        self.rate = RateAcc()
         self.seq += 1
         if self.state == ST_DONE:
             self.state = ST_RUNNING
@@ -701,7 +875,8 @@ class EyeEngine:
             self._warn |= W_CLIPPED
 
         # canfd-render auto setup: measure first, so a capture that finds the levels is folded with them
-        if c.auto_status & AUTO_MEASURING:
+        # (P3: MEASURING with LEVELS is the data rate's turn, after the edges)
+        if c.auto_status & (AUTO_MEASURING | AUTO_LEVELS) == AUTO_MEASURING:
             self._auto_measure(ch2 if c.probe == PROBE_CH2 else ch1)
             c = self.cfg
         self.captures += 1
@@ -755,6 +930,7 @@ class EyeEngine:
             if (fail and c.flags & FLAG_STOP_ON_FAIL) or (c.test_waveforms and self.wfm_tested >= c.test_waveforms):
                 self.state = ST_DONE
         self.warn = self._warn
+        self._auto_rate_step(et, sample_ps)
         return self._folded
 
     def _auto_measure(self, tc: np.ndarray) -> None:
@@ -770,7 +946,8 @@ class EyeEngine:
         if lv:
             st, nc = auto_levels(self.cfg, lv[0] + AUTO_LO_MV, lv[1] + AUTO_LO_MV)
         if st and nc is not None:
-            nc.auto_status = (self.cfg.auto_status & ~(AUTO_MEASURING | AUTO_NO_SIGNAL)) | st
+            # P3: MEASURING stays (with LEVELS) while the data rate is read from the edges that follow
+            nc.auto_status = (self.cfg.auto_status & ~AUTO_NO_SIGNAL) | AUTO_MEASURING | st
             tl = two_levels(hc, 256, AUTO_MIN_SEP_CODES)
             if tl:
                 self.auto_trig_code = div_round(tl[0] + tl[1] - 16, 32)
@@ -784,6 +961,44 @@ class EyeEngine:
             self.cfg.auto_status |= AUTO_NO_SIGNAL
         if self.auto_caps >= AUTO_GIVEUP:
             self.cfg.auto_status &= ~AUTO_MEASURING
+
+    def _auto_rate_step(self, et: np.ndarray, sample_ps: int) -> None:
+        """auto_rate_step: after a capture while the rate is measured (MEASURING with LEVELS) its edge intervals into the
+        estimate and the decision. A rate that differs from the configured one replaces it and the map and counters start
+        again; one set by hand is kept and the difference is the failure."""
+        c = self.cfg
+        st = c.auto_status
+        if st & (AUTO_MEASURING | AUTO_LEVELS) != AUTO_MEASURING | AUTO_LEVELS:
+            return
+        rate_add(self.rate, et, sample_ps, c.nominal_bps)
+        self.rate_caps += 1
+        r, bps, _err = rate_pick(self.rate, c.nominal_bps)
+        why = RATE_WHY_NONE
+        if r < 0:
+            why = RATE_WHY_SNAP
+        elif r > 0:
+            if bps == c.data_bps:
+                c.auto_status = st & ~AUTO_MEASURING   # the configured rate is the bus's
+                return
+            nc = dataclasses.replace(c, data_bps=bps, auto_status=st & ~AUTO_MEASURING)
+            preset_follow(nc, c.nominal_bps, c.data_bps)   # the rate's preset, the same path as a rate change
+            if c.rate_hand:
+                why = RATE_WHY_HAND
+            elif nc.check() is not None:
+                why = RATE_WHY_SNAP
+            else:
+                self.cfg = nc
+                self.clear_map()
+                self.clear_counts()
+                return
+        elif self.rate.total >= RATE_MAX_N:
+            why = RATE_WHY_SNAP
+        elif self.rate_caps >= RATE_GIVEUP:
+            why = RATE_WHY_SNAP if self.rate.total >= RATE_MIN_N else RATE_WHY_FEW
+        else:
+            return
+        c.auto_status = (st & ~AUTO_MEASURING) | AUTO_RATE_FAIL
+        self.rate_why = why
 
     def _segment(self, j0: int, j1: int, started: bool, ended: bool) -> None:
         a = b = -1

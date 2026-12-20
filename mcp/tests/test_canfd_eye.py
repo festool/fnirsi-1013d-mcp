@@ -462,19 +462,33 @@ def test_glow_lights_only_around_measured_samples():
 
 # --- canfd-render auto setup: the bus levels -----------------------------------------------------------------------------
 
-def run_cli_auto(cli: Path, cfg: E.EyeConfig, caps, ps: int, l1, l2):
-    """eye_cli with CFG byte 63 as the starting status; also the final CFG and the auto fields (the output's tail)."""
+RATE_TAIL = 8 + 20 * len(E.RATE_STD)   # eye_cli's tail after auto_caps: rate_caps, total, n1 / nfit / sk / u64 sd per rate
+
+
+def run_cli_auto(cli: Path, cfg: E.EyeConfig, caps, ps: int, l1, l2, hand: bool = False):
+    """eye_cli with CFG byte 63 as the starting status (and ``hand``: data_bps set by hand); also the final CFG and the
+    auto fields (the output's tail), the last item the data-rate estimate as eye_cli prints it."""
     n = len(caps[0][0])
     blob = bytearray(b"EYE1" + struct.pack("<III", n, ps, len(caps)))
     blob += cfg.pack()
     blob += np.asarray(l1, "<i2").tobytes() + np.asarray(l2, "<i2").tobytes()
     for a, b in caps:
         blob += np.asarray(a, np.uint8).tobytes() + np.asarray(b, np.uint8).tobytes()
-    out = subprocess.run([str(cli)], input=bytes(blob), capture_output=True, check=True).stdout
-    tail = out[-(E.CFG_LEN + 6):]
+    out = subprocess.run([str(cli)] + (["hand"] if hand else []), input=bytes(blob), capture_output=True,
+                         check=True).stdout
+    rt = out[-RATE_TAIL:]
+    tail = out[-(RATE_TAIL + E.CFG_LEN + 6):-RATE_TAIL]
     m = np.frombuffer(out, "<u2", E.MAP_W * E.MAP_H, E.RESULT_LEN).reshape(E.MAP_H, E.MAP_W)
+    rate_caps, total = struct.unpack_from("<II", rt)
+    per = [struct.unpack_from("<IIIQ", rt, 8 + 20 * i) for i in range(len(E.RATE_STD))]
+    rate = (rate_caps, total, [p[0] for p in per], [p[1] for p in per], [p[2] for p in per], [p[3] for p in per])
     return out[:E.RESULT_LEN], m, tail[:E.CFG_LEN], tail[E.CFG_LEN], tail[E.CFG_LEN + 1], \
-        struct.unpack_from("<I", tail, E.CFG_LEN + 2)[0]
+        struct.unpack_from("<I", tail, E.CFG_LEN + 2)[0], rate
+
+
+def rate_of(eng: E.EyeEngine):
+    a = eng.rate
+    return (eng.rate_caps, a.total, a.n1, a.nfit, a.sk, a.sd)
 
 
 AUTO_CASES = {
@@ -500,14 +514,15 @@ def test_auto_setup_matches_c(eye_cli, name):
     cfg.auto_status = E.AUTO_PRESET | E.AUTO_MEASURING
     assert cfg.check() is None
     caps, l1, l2 = make_caps(E.CanFdSignal.from_dict(sd), k, seed=zlib.crc32(name.encode()) & 0xFFFF, ps=ps)
-    res_c, map_c, cfg_c, code_c, new_c, caps_c = run_cli_auto(eye_cli, cfg, caps, ps, l1, l2)
+    res_c, map_c, cfg_c, code_c, new_c, caps_c, rate_c = run_cli_auto(eye_cli, cfg, caps, ps, l1, l2)
     eng = run_py(cfg, caps, ps, l1, l2)
     assert cfg_c[8:] == eng.cfg.pack()[8:], (name, E.EyeConfig.unpack(cfg_c), eng.cfg)
     assert (code_c, new_c, caps_c) == (eng.auto_trig_code, eng.auto_trig_new, eng.auto_caps)
+    assert rate_c == rate_of(eng)
     assert res_c == eng.result().pack()
     assert np.array_equal(map_c.astype(np.int64), eng.map)
     st = eng.cfg.auto_status
-    assert st & E.AUTO_LEVELS and st & E.AUTO_TRIGGER and not st & E.AUTO_MEASURING, (name, st)
+    assert st & E.AUTO_LEVELS and st & E.AUTO_TRIGGER, (name, st)   # (MEASURING: the data rate is next, P3)
     assert eng.result().wfm_tested >= 1
     sig = E.CanFdSignal.from_dict(sd)
     if probe == E.PROBE_DIFF:
@@ -528,7 +543,7 @@ def test_auto_setup_no_signal_matches_c(eye_cli):
     idle = (np.full(4000, 128, np.uint8), np.full(4000, 128, np.uint8))
     for k, want in ((7, E.AUTO_PRESET | E.AUTO_MEASURING), (8, E.AUTO_PRESET | E.AUTO_MEASURING | E.AUTO_NO_SIGNAL),
                     (64, E.AUTO_PRESET | E.AUTO_NO_SIGNAL)):
-        _, _, cfg_c, _, new_c, caps_c = run_cli_auto(eye_cli, cfg, [idle] * k, 5000, lut, lut)
+        _, _, cfg_c, _, new_c, caps_c, _ = run_cli_auto(eye_cli, cfg, [idle] * k, 5000, lut, lut)
         eng = run_py(cfg, [idle] * k, 5000, lut, lut)
         assert cfg_c[63] == eng.cfg.auto_status == want
         assert caps_c == eng.auto_caps == k and new_c == eng.auto_trig_new == 0
@@ -594,3 +609,216 @@ def test_auto_setup_cfg_merge_and_wire():
     assert d["auto_setup"] == "off" and d["auto_status"]["bits"] == ["preset", "levels"]
     c.flags = 4
     assert c.check() == 53
+
+
+# --- canfd-render auto setup P3: the data rate from the edge intervals --------------------------------------------------
+
+RATE_CASES = {
+    # name: (signal fields, config fields, rate_hand, captures, wanted data_bps, wanted status flags, wanted why)
+    "bus_8M_scope_2M": ({"data_bps": 8_000_000, "ring_amp": 0.3, "jitter_ns": 4, "noise_mv": 15}, {}, False, 4,
+                        8_000_000, 0, E.RATE_WHY_NONE),
+    "bus_5M_scope_2M": ({"data_bps": 5_000_000, "noise_mv": 12}, {}, False, 4, 5_000_000, 0, E.RATE_WHY_NONE),
+    "bus_2M_scope_8M": ({"data_bps": 2_000_000}, {"data_bps": 8_000_000}, False, 4, 2_000_000, 0, E.RATE_WHY_NONE),
+    "bus_1M_nominal_250k": ({"nominal_bps": 250_000, "data_bps": 1_000_000}, {"nominal_bps": 250_000}, False, 10,
+                            1_000_000, 0, E.RATE_WHY_NONE),
+    "bus_4M_hand_matches": ({"data_bps": 4_000_000}, {"data_bps": 4_000_000}, True, 4, 4_000_000, 0, E.RATE_WHY_NONE),
+    "bus_8M_hand_2M_kept": ({"data_bps": 8_000_000}, {}, True, 4, 2_000_000, E.AUTO_RATE_FAIL, E.RATE_WHY_HAND),
+    "bus_3M_no_standard": ({"data_bps": 3_000_000}, {}, False, 14, 2_000_000, E.AUTO_RATE_FAIL, E.RATE_WHY_SNAP),
+    "bus_8M_6pct_fast": ({"data_bps": 8_000_000, "rate_ppm": 60000}, {}, False, 2, 2_000_000, E.AUTO_RATE_FAIL,
+                         E.RATE_WHY_SNAP),
+}
+
+
+@pytest.mark.parametrize("name", list(RATE_CASES))
+def test_auto_rate_matches_c(eye_cli, name):
+    """Levels, then the data rate (MEASURING with LEVELS): config, estimate sums, result and map, Python = C; the rate
+    found replaces a wrong one (the map and counters start again), a hand-set one is kept."""
+    sd, cd, hand, k, want_bps, want_flag, want_why = RATE_CASES[name]
+    cfg = E.EyeConfig.defaults()
+    for key, v in cd.items():
+        setattr(cfg, key, v)
+    cfg.auto_status = E.AUTO_PRESET | E.AUTO_MEASURING
+    cfg.rate_hand = int(hand)
+    assert cfg.check() is None
+    caps, l1, l2 = make_caps(E.CanFdSignal.from_dict(sd), k, seed=zlib.crc32(name.encode()) & 0xFFFF, ps=5000,
+                             start="any")
+    res_c, map_c, cfg_c, code_c, new_c, caps_c, rate_c = run_cli_auto(eye_cli, cfg, caps, 5000, l1, l2, hand=hand)
+    eng = run_py(cfg, caps, 5000, l1, l2)
+    eng_cfg = dataclasses.replace(eng.cfg, rate_hand=0)
+    assert cfg_c[8:] == eng_cfg.pack()[8:], (name, E.EyeConfig.unpack(cfg_c), eng.cfg)
+    assert rate_c == rate_of(eng)
+    assert res_c == eng.result().pack()
+    assert np.array_equal(map_c.astype(np.int64), eng.map)
+    st = eng.cfg.auto_status
+    assert st & E.AUTO_LEVELS and not st & E.AUTO_MEASURING, (name, st)
+    assert st & E.AUTO_RATE_FAIL == want_flag
+    assert eng.cfg.data_bps == want_bps
+    assert eng.rate_why == want_why
+    assert E.auto_rate_state(st) == ("failed" if want_flag else "ok")
+
+
+def test_auto_rate_classic_can_gives_up_matches_c(eye_cli):
+    """No data phase: 128 captures after the levels, FAIL (few edges), the rate left; Python = C."""
+    cfg = E.EyeConfig.defaults()
+    cfg.auto_status = E.AUTO_PRESET | E.AUTO_MEASURING
+    caps, l1, l2 = make_caps(E.CanFdSignal.from_dict({"data_bps": 0}), 1, seed=9, ps=5000, start="any")
+    for k, want in ((127, E.AUTO_PRESET | E.AUTO_LEVELS | E.AUTO_TRIGGER | E.AUTO_MEASURING),
+                    (128, E.AUTO_PRESET | E.AUTO_LEVELS | E.AUTO_TRIGGER | E.AUTO_RATE_FAIL)):
+        _, _, cfg_c, _, _, _, rate_c = run_cli_auto(eye_cli, cfg, caps * k, 5000, l1, l2)
+        eng = run_py(cfg, caps * k, 5000, l1, l2)
+        assert cfg_c[63] == eng.cfg.auto_status == want
+        assert rate_c == rate_of(eng) and rate_c[0] == k   # the capture that found the levels counts
+        assert eng.cfg.data_bps == 2_000_000
+    assert eng.rate_why == E.RATE_WHY_FEW
+
+
+def test_rate_functions():
+    """rate_add / rate_pick on intervals (ps) the way test_eye.c's test_rate_functions does."""
+    pat = [1, 1, 2, 1, 3, 1, 2, 1, 1, 4, 1, 2, 1, 5, 1, 2]
+
+    def run(nominal, bps, scale=1.0, reps=8):
+        ui = 10**12 // bps
+        t, et = 1000, []
+        for i in range(16 * reps + 1):
+            et.append(t)
+            t += int(pat[i % 16] * ui * scale + 0.5)
+        a = E.RateAcc()
+        E.rate_add(a, et, 65536, nominal)
+        return E.rate_pick(a, nominal), a.total
+
+    for bps in E.RATE_STD:
+        (r, got, err), total = run(500_000, bps)
+        assert (r, got, err) == (1, bps, 0)
+        assert total == {1_000_000: 88, 2_000_000: 120}.get(bps, 128)
+        assert run(500_000, bps, reps=3)[0][0] == 0
+    assert run(2_000_000, 8_000_000)[0][:2] == (1, 8_000_000)
+    assert run(500_000, 8_000_000, 1.03)[0] == (1, 8_000_000, 30000)
+    assert run(500_000, 5_000_000, 0.97)[0] == (1, 5_000_000, -30000)
+    assert run(500_000, 5_000_000, 1.06)[0] == (-1, 5_000_000, 60000)
+    for bps in (3_000_000, 6_666_667, 10_000_000):
+        assert run(500_000, bps)[0][0] == 0
+    a = E.RateAcc()
+    E.rate_add(a, [1000 + 2_000_000 * i for i in range(9)], 65536, 500_000)    # the nominal grid
+    assert a.total == 0
+    E.rate_add(a, [1000 + 17_000_000 * i for i in range(9)], 65536, 500_000)   # idle (beyond 8 nominal bits)
+    E.rate_add(a, [1000 + 50_000 * i for i in range(9)], 65536, 500_000)       # glitches
+    assert a.total == 0
+
+
+def test_auto_rate_cfg_merge_hand_and_cancel():
+    """rate_hand from M_RATES that changes data_bps, kept until the defaults; a hand-set rate ends the rate stage."""
+    lv = E.AUTO_PRESET | E.AUTO_LEVELS | E.AUTO_TRIGGER
+    cur = E.EyeConfig.defaults()
+    req = dataclasses.replace(cur, mask=E.M_RATES, nominal_bps=250_000)
+    n, _, _ = E.merge_cfg(cur, req)
+    assert n.rate_hand == 0                                  # a nominal-rate change carries the same data rate
+    req.data_bps = 5_000_000
+    n, eff, _ = E.merge_cfg(cur, req)
+    assert n.rate_hand == 1 and eff == E.E_MAP_CLEARED | E.E_COUNTS_CLEARED
+    cur = dataclasses.replace(n, rate_hand=1)
+    n, _, _ = E.merge_cfg(cur, dataclasses.replace(req, mask=E.M_PHASE))
+    assert n.rate_hand == 1
+    n, _, _ = E.merge_cfg(cur, dataclasses.replace(req, mask=E.M_DEFAULTS))
+    assert n.rate_hand == 0
+    req.data_bps = 2_000_000
+    n, _, _ = E.merge_cfg(cur, dataclasses.replace(req, mask=E.M_DEFAULTS | E.M_RATES))
+    assert n.rate_hand == 1      # Defaults keep the rates in force (here 2 Mb/s differs from the 5 Mb/s: by hand)
+    # the stage: MEASURING with LEVELS ends (CANCELLED); the levels' stage and a finished one do not
+    cur = E.EyeConfig.defaults()
+    req = dataclasses.replace(cur, mask=E.M_RATES, data_bps=4_000_000)
+    cur.auto_status = lv | E.AUTO_MEASURING
+    assert E.merge_cfg(cur, req)[0].auto_status == lv | E.AUTO_CANCELLED
+    cur.auto_status = E.AUTO_PRESET | E.AUTO_MEASURING
+    assert E.merge_cfg(cur, req)[0].auto_status == E.AUTO_PRESET | E.AUTO_MEASURING
+    cur.auto_status = lv | E.AUTO_RATE_FAIL
+    assert E.merge_cfg(cur, req)[0].auto_status == lv
+    assert E.merge_cfg(cur, dataclasses.replace(req, mask=E.M_MASK))[0].auto_status == lv | E.AUTO_RATE_FAIL
+    assert E.merge_cfg(cur, dataclasses.replace(req, mask=E.M_DEFAULTS))[0].auto_status == E.AUTO_PRESET | E.AUTO_TRIGGER
+    cur.auto_status = lv | E.AUTO_MEASURING
+    assert E.merge_cfg(cur, dataclasses.replace(req, mask=E.M_LEVELS))[0].auto_status == \
+        E.AUTO_PRESET | E.AUTO_TRIGGER | E.AUTO_CANCELLED
+    # wire: byte 63 carries bit 7; rate_hand has no byte
+    cur.rate_hand, cur.auto_status = 1, lv | E.AUTO_RATE_FAIL
+    b = cur.pack()
+    assert b[63] == 0xA5
+    u = E.EyeConfig.unpack(b)
+    assert u.rate_hand == 0 and u.auto_status == 0xA5
+    d = cur.describe()["auto_status"]
+    assert "rate_fail" in d["bits"] and "data rate not read" in d["text"]
+
+
+def test_auto_rate_status_texts():
+    lv = E.AUTO_PRESET | E.AUTO_LEVELS | E.AUTO_TRIGGER
+    c = E.EyeConfig.defaults()
+    assert E.auto_rate_state(E.AUTO_PRESET | E.AUTO_MEASURING) == "n/a"
+    assert E.auto_rate_state(lv | E.AUTO_MEASURING) == "measuring"
+    assert E.auto_rate_state(lv) == "ok"
+    assert E.auto_rate_state(lv | E.AUTO_CANCELLED) == "set_by_hand"
+    assert E.auto_rate_state(lv | E.AUTO_RATE_FAIL) == "failed"
+    assert E.auto_status_text(lv, c).endswith("data rate matches the bus (2 Mb/s)")
+    assert E.auto_status_text(lv | E.AUTO_MEASURING).endswith("measuring the data rate")
+    assert "data rate set by hand" in E.auto_status_text(lv | E.AUTO_CANCELLED)
+    # a firmware before 0.4.6 has no rate stage: LEVELS means the levels only
+    assert E.auto_status_text(lv, c, rate=False) == "levels set from the bus (Th 700 mV, hyst 100 mV), trigger level set"
+
+
+# --- canfd-render rate presets (eye_core.h eye_preset_*; the table is test_presets' in test_eye.c, value for value) -------
+
+PRESET_TABLE = [
+    # nominal, data, sp_nominal, sp_data, tol, hw, corner
+    (500_000, 0, 800, 750, 1000, 150, 50), (500_000, 1_000_000, 800, 800, 1000, 150, 50),
+    (500_000, 2_000_000, 800, 750, 1000, 150, 50), (500_000, 4_000_000, 800, 700, 1500, 130, 45),
+    (500_000, 5_000_000, 800, 700, 2000, 120, 40), (500_000, 8_000_000, 800, 650, 3000, 100, 30),
+    (125_000, 2_500_000, 800, 750, 1000, 150, 50), (1_000_000, 8_000_000, 800, 650, 3000, 100, 30),
+    (500_000, 3_200_000, 800, 700, 1500, 130, 45), (500_000, 6_600_000, 800, 650, 3000, 100, 30),
+    (250_000, 0, 800, 750, 1000, 150, 50),
+]
+
+
+@pytest.mark.parametrize("row", PRESET_TABLE)
+def test_preset_table(row):
+    nom, data, spn, spd, tol, hw, corner = row
+    assert E.preset_for(nom, data) == {"sp_nominal_pm": spn, "sp_data_pm": spd, "sp_tol_ppm": tol, "mask_hw_pm": hw,
+                                       "mask_corner_pm": corner}
+
+
+def test_preset_defaults_equal_the_fixed_defaults():
+    for probe in range(3):
+        assert E.preset_hand(E.EyeConfig.defaults(probe)) == []
+
+
+def test_preset_merge_follow_hand_restore_defaults():
+    cur = E.EyeConfig.defaults()
+    req = dataclasses.replace(cur, mask=E.M_RATES, data_bps=8_000_000)
+    n, eff, _ = E.merge_cfg(cur, req)
+    assert (n.sp_data_pm, n.sp_tol_ppm, n.mask_hw_pm, n.mask_corner_pm) == (650, 3000, 100, 30)
+    assert E.preset_hand(n) == [] and eff == E.E_MAP_CLEARED | E.E_COUNTS_CLEARED
+    # by hand stays through rate changes; the preset's own value hands it back
+    cur = n
+    n, _, _ = E.merge_cfg(cur, dataclasses.replace(cur, mask=E.M_SAMPLE_POINT | E.M_SP_TOL, sp_data_pm=725,
+                                                   sp_tol_ppm=4000))
+    assert E.preset_hand(n) == ["sp_data_pm", "sp_tol_ppm"]
+    cur = n
+    n, _, _ = E.merge_cfg(cur, dataclasses.replace(cur, mask=E.M_RATES, data_bps=4_000_000))
+    assert (n.sp_data_pm, n.sp_tol_ppm, n.mask_hw_pm, n.mask_corner_pm) == (725, 4000, 130, 45)
+    cur = n
+    n, _, _ = E.merge_cfg(cur, dataclasses.replace(cur, mask=E.M_SAMPLE_POINT, sp_data_pm=700))
+    assert E.preset_hand(n) == ["sp_tol_ppm"]
+    # the same rates again change nothing; rates with a setting in one request: the setting as sent
+    cur = n
+    n2, _, _ = E.merge_cfg(cur, dataclasses.replace(cur, mask=E.M_RATES))
+    assert dataclasses.replace(n2, mask=0) == dataclasses.replace(cur, mask=0)
+    cur = E.EyeConfig.defaults()
+    n, _, _ = E.merge_cfg(cur, dataclasses.replace(cur, mask=E.M_RATES | E.M_SAMPLE_POINT, data_bps=8_000_000,
+                                                   sp_data_pm=700))
+    assert n.sp_data_pm == 700 and E.preset_hand(n) == ["sp_data_pm"] and n.sp_tol_ppm == 3000
+    # defaults keep the rates and the settings by hand go back; rate_hand ends
+    cur = dataclasses.replace(n, rate_hand=1, threshold_mv=1234, sp_tol_ppm=9000)
+    n, eff, _ = E.merge_cfg(cur, dataclasses.replace(cur, mask=E.M_DEFAULTS))
+    assert (n.data_bps, n.nominal_bps, n.sp_data_pm, n.sp_tol_ppm, n.threshold_mv, n.rate_hand) == \
+        (8_000_000, 500_000, 650, 3000, 700, 0)
+    assert E.preset_hand(n) == []
+    # no data phase: the nominal rate's row
+    cur = E.EyeConfig.defaults()
+    n, _, _ = E.merge_cfg(cur, dataclasses.replace(cur, mask=E.M_RATES, nominal_bps=1_000_000, data_bps=0))
+    assert (n.sp_data_pm, n.mask_hw_pm) == (750, 150) and E.preset_hand(n) == []
