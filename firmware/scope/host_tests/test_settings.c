@@ -11,6 +11,7 @@
 #include "adc_cal.h"
 #include "gen_pat.h"
 #include "pc_cmds.h"      //PC_FPGA_MAX_TOTAL
+#include "eye_core.h"     //fw 0.4.8: the eye's words 204..206
 
 #define VER_HI 0x0100      //variables.h SETTING_SECTOR_VERSION_HIGH / _LOW
 #define VER_LO 0x0015
@@ -478,6 +479,76 @@ static void test_host_extremes(void)
   }
 }
 
+
+//fw 0.4.8: the CAN FD eye's core settings in the unused words 204..206. The save changes those and the checksum only; no
+//value in them can make the record invalid (srec_check does not look at them); a record without them gives the defaults
+static void test_eye_words(void)
+{
+  static const char *const recs[] = { rec_1022_gate, rec_1022_capwin, rec_1022_capstage, rec_1019_calv3, rec_1018_calv2 };
+  uint16_t w[256], orig[256], e[EYE_PERSIST_WORDS], bad = 0xFFFF;
+  eye_cfg  c, r, d;
+  uint32_t i, k, seed = 99;
+
+  eye_cfg_defaults(&d, EYE_PROBE_DIFF);
+
+  for(i=0;i<sizeof(recs)/sizeof(recs[0]);i++)
+  {
+    load(recs[i], w);
+    memcpy(orig, w, sizeof(w));
+
+    //The records written before it hold 0 there: the defaults
+    T_EQ(w[204] | w[205] | w[206], 0);
+    eye_persist_restore(&w[204], &r);
+    T_EQ(memcmp(&r, &d, sizeof(r)) != 0, 0);
+
+    //The save: words 204..206 and the checksum, nothing else
+    eye_cfg_defaults(&c, EYE_PROBE_CH1);
+    c.data_bps = 5000000;
+    eye_preset_apply(&c);
+    c.display = EYE_DISP_LINES | EYE_PAL_LUMA;
+    c.sp_data_pm = 675;
+    eye_persist_pack(&c, e);
+    memcpy(&w[204], e, sizeof(e));
+    seal(w);
+    T_EQ(check(w, &bad), SREC_OK);
+
+    for(k=2;k<256;k++)
+      if((k < 204) || (k > 206))
+        T_EQ(w[k], orig[k]);
+    T_EQ(w[204], e[0]); T_EQ(w[205], e[1]); T_EQ(w[206], e[2]);
+
+    //The next boot: the same configuration
+    eye_persist_restore(&w[204], &r);
+    T_EQ(r.probe, EYE_PROBE_CH1); T_EQ(r.data_bps, 5000000); T_EQ(r.rate_hand, 0); T_EQ(r.display, c.display);
+    T_EQ(r.sp_data_pm, 675);
+
+    //Any value in the three words leaves the record valid (a bad one defaults its item, never the settings)
+    for(k=0;k<200;k++)
+    {
+      seed = seed * 1664525u + 1013904223u;
+      w[204] = (uint16_t)(seed >> 16);
+      seed = seed * 1664525u + 1013904223u;
+      w[205] = (uint16_t)(seed >> 16);
+      w[206] = (uint16_t)(seed);
+      seal(w);
+      T_EQ(check(w, &bad), SREC_OK);
+      eye_persist_restore(&w[204], &r);
+      T_EQ(eye_cfg_check(&r), -1);
+    }
+    w[204] = w[205] = w[206] = 0xFFFF;
+    seal(w);
+    T_EQ(check(w, &bad), SREC_OK);
+    eye_persist_restore(&w[204], &r);
+    T_EQ(memcmp(&r, &d, sizeof(r)) != 0, 0);
+
+    //The life record and the words around are untouched by it (an older firmware keeps these words as it loaded them)
+    for(k=204;k<=206;k++)
+      w[k] = orig[k];
+    seal(w);
+    T_MEM(w, orig, sizeof(w));
+  }
+}
+
 int main(void)
 {
   test_1104();
@@ -488,5 +559,6 @@ int main(void)
   test_damage();
   test_fields();
   test_cal_1104();
+  test_eye_words();
   return t_report("test_settings");
 }

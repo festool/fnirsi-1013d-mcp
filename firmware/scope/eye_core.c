@@ -187,6 +187,137 @@ uint8_t eye_preset_hand(const eye_cfg *c)
   return m;
 }
 
+//----------------------------------------------------------------------------------------------------------------------------------
+// Settings persistence (eye_core.h, fw 0.4.8)
+
+static const uint32_t persist_nom[EYE_PERSIST_NOM_N] = { 125000, 250000, 500000, 1000000, 2000000 };
+static const uint32_t persist_dat[EYE_PERSIST_DAT_N] = { 0, 1000000, 2000000, 3000000, 4000000, 5000000, 6000000, 8000000, 10000000 };
+
+static uint32_t persist_find(const uint32_t *t, uint32_t n, uint32_t v)
+{
+  uint32_t i;
+
+  for(i = 0; i < n; i++)
+    if(t[i] == v)
+      return i;
+
+  return n;
+}
+
+//The sample point as the word holds it: 63 for the preset's value, else 100 + 25 n pm (rounded, inside 0..34)
+static uint32_t persist_sp_code(uint16_t sp, uint16_t preset)
+{
+  int32_t n;
+
+  if(sp == preset)
+    return EYE_PERSIST_SP_PRESET;
+
+  n = ((int32_t)sp - 100 + 12) / 25;
+  return (uint32_t)((n < 0) ? 0 : (n > 34) ? 34 : n);
+}
+
+void eye_persist_pack(const eye_cfg *c, uint16_t *w)
+{
+  uint32_t ni = persist_find(persist_nom, EYE_PERSIST_NOM_N, c->nominal_bps);
+  uint32_t di = persist_find(persist_dat, EYE_PERSIST_DAT_N, c->data_bps);
+  int      ok = (ni < EYE_PERSIST_NOM_N) && (di < EYE_PERSIST_DAT_N);
+  uint32_t spn = EYE_PERSIST_SP_PRESET, spd = EYE_PERSIST_SP_PRESET;
+  eye_preset p;
+
+  if(ok)
+  {
+    eye_preset_for(c->nominal_bps, c->data_bps, &p);
+    spn = persist_sp_code(c->sp_nominal_pm, p.sp_nominal_pm);
+    spd = persist_sp_code(c->sp_data_pm, p.sp_data_pm);
+  }
+  else
+  {
+    ni = 7;                         //both rates come back as the defaults, with the phase
+    di = 15;
+  }
+
+  w[0] = (uint16_t)(EYE_PERSIST_M0 | (ni << 9) | (di << 5) | ((ok && (c->phase == EYE_PHASE_DATA)) ? 0x10u : 0u) |
+                    ((uint32_t)(c->probe & 3) << 2) | ((uint32_t)(c->clock & 1) << 1) | ((ok && c->rate_hand) ? 1u : 0u));
+  w[1] = (uint16_t)(EYE_PERSIST_M1 | ((uint32_t)(c->display & EYE_DISP_ALL) << 5) |
+                    ((c->flags & EYE_FLAG_PHASE_HAND) ? 0x10u : 0u) | ((c->flags & EYE_FLAG_STOP_ON_FAIL) ? 0x08u : 0u) |
+                    ((c->flags & EYE_FLAG_AUTO_OFF) ? 0x04u : 0u) | (uint32_t)(c->persist & 3));
+  w[2] = (uint16_t)(EYE_PERSIST_M2 | (spn << 6) | spd);
+}
+
+void eye_persist_restore(const uint16_t *w, eye_cfg *out)
+{
+  eye_cfg  t;
+  uint32_t w0 = w[0], w1 = w[1], w2 = w[2];
+  uint32_t probe = EYE_PROBE_DIFF;
+  int      m0 = ((w0 & 0xF000) == EYE_PERSIST_M0), m1 = ((w1 & 0xF000) == EYE_PERSIST_M1), m2 = ((w2 & 0xF000) == EYE_PERSIST_M2);
+  uint32_t spn = EYE_PERSIST_SP_PRESET, spd = EYE_PERSIST_SP_PRESET;
+  eye_preset p;
+
+  if(m0 && (((w0 >> 2) & 3) <= EYE_PROBE_CH2))
+    probe = (w0 >> 2) & 3;
+
+  eye_cfg_defaults(&t, (uint8_t)probe);
+
+  if(m0)
+  {
+    uint32_t ni = (w0 >> 9) & 7, di = (w0 >> 5) & 15;
+
+    if(((w0 >> 1) & 1) <= EYE_CLOCK_FIXED)
+      t.clock = (uint8_t)((w0 >> 1) & 1);
+
+    //Both rates or neither; the data rate at least the nominal one, the data phase only with a data phase
+    if((ni < EYE_PERSIST_NOM_N) && (di < EYE_PERSIST_DAT_N) && ((persist_dat[di] == 0) || (persist_dat[di] >= persist_nom[ni])))
+    {
+      t.nominal_bps = persist_nom[ni];
+      t.data_bps    = persist_dat[di];
+      t.rate_hand   = (uint8_t)(w0 & 1);
+
+      if((w0 & 0x10) && (t.data_bps > t.nominal_bps))
+        t.phase = EYE_PHASE_DATA;
+    }
+  }
+
+  //What follows the rates: the preset of those (the defaults above are the 500 kb/s / 2 Mb/s ones)
+  eye_preset_apply(&t);
+
+  if(m1)
+  {
+    uint8_t d = (uint8_t)((w1 >> 5) & EYE_DISP_ALL);
+
+    if((d & EYE_DISP_PAL) < EYE_PAL_COUNT)
+      t.display = d;
+
+    t.persist = (uint8_t)(w1 & 3);
+    t.flags   = (uint8_t)(((w1 & 0x10) ? EYE_FLAG_PHASE_HAND : 0) | ((w1 & 0x08) ? EYE_FLAG_STOP_ON_FAIL : 0) |
+                          ((w1 & 0x04) ? EYE_FLAG_AUTO_OFF : 0));
+  }
+
+  if(m2)
+  {
+    spn = (w2 >> 6) & 63;
+    spd = w2 & 63;
+  }
+
+  //The sample points: a code 0..34 is a value set by hand, 63 follows the preset, anything else is not ours
+  eye_preset_for(t.nominal_bps, t.data_bps, &p);
+  if(spn <= 34)
+    t.sp_nominal_pm = (uint16_t)(100 + 25 * spn);
+  if(spd <= 34)
+    t.sp_data_pm = (uint16_t)(100 + 25 * spd);
+
+  //A set that does not hold together (a hand sample point the mask no longer fits around): the preset's points; still no: defaults
+  if(eye_cfg_check(&t) >= 0)
+  {
+    t.sp_nominal_pm = p.sp_nominal_pm;
+    t.sp_data_pm    = p.sp_data_pm;
+  }
+
+  if(eye_cfg_check(&t) >= 0)
+    eye_cfg_defaults(&t, EYE_PROBE_DIFF);
+
+  *out = t;
+}
+
 void eye_code_lut(int16_t *lut, uint32_t uv_q8, int32_t zero_q8, uint8_t probe)
 {
   static const uint16_t px2[7] = { 1, 2, 20, 40, 100, 200, 2000 };

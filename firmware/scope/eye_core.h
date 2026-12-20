@@ -350,6 +350,27 @@ void     eye_preset_for(uint32_t nominal_bps, uint32_t data_bps, eye_preset *p);
 void     eye_preset_apply(eye_cfg *c);                                  //all five to the preset of c's rates
 void     eye_preset_follow(eye_cfg *c, uint32_t old_nominal, uint32_t old_data);   //the rates of c are new; see above
 uint8_t  eye_preset_hand(const eye_cfg *c);                             //EYE_PRE_* of the settings that differ from the preset
+
+//fw 0.4.8 settings persistence (docs/plans/canfd-eye-render.md section 13): the core settings in the three unused words 204..206
+//of the SD settings record (sector 709), packed at the power-off save and restored at boot. Each word has its own marker in
+//bits 15..12 (0xE, 0xD, 0xC; a record that never held them has 0 there) and every field is range checked on restore, a bad
+//one leaves that item at its default (never part of the record check: srec_check_fields does not look at them).
+//  word 0 (204)  0xE | nominal rate (3 bits, EYE_PERSIST_NOM_*) | data rate (4 bits, EYE_PERSIST_DAT_*) | phase | probe (2) |
+//                clock | rate_hand (the data rate was chosen by hand; 0 = Auto's or the default: Auto re-estimates it)
+//  word 1 (205)  0xD | display byte (7) | phase_hand | stop on fail | Auto setup off | persistence (2)
+//  word 2 (206)  0xC | nominal sample point (6) | data sample point (6): 100 + 25 x n pm, 63 = the preset of the rates
+//Not stored: levels, range, mask (Auto measures them at every start), limits, criterion, mask shape and size, the tolerance
+//and the mask-hand mark. A rate that is not in the tables (EYE_PERSIST_NOM_N / DAT_N entries) is not stored: both rates
+//then come back as the defaults.
+#define EYE_PERSIST_WORDS   3
+#define EYE_PERSIST_NOM_N   5
+#define EYE_PERSIST_DAT_N   9
+#define EYE_PERSIST_M0      0xE000
+#define EYE_PERSIST_M1      0xD000
+#define EYE_PERSIST_M2      0xC000
+#define EYE_PERSIST_SP_PRESET 63
+void     eye_persist_pack(const eye_cfg *c, uint16_t *w);                     //w[EYE_PERSIST_WORDS]
+void     eye_persist_restore(const uint16_t *w, eye_cfg *c);                  //c: the configuration the words give (defaults for what they do not)
 //EYE_SET_CFG: merge the request's masked fields into the current configuration (DEFAULTS first: the probe of the
 //request when PROBE is masked, else the current one) and check the result. Returns -1 and fills *out / *effects (the
 //clearing the caller must do, EYE_E_*), or the E_BAD_ARG detail: 0 an unknown mask bit, 4 effects not 0, else the

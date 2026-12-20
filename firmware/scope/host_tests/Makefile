@@ -148,8 +148,8 @@ $(OUT)/test_roll: test_roll.c test_util.h $(ROLL_SRCS) fpga_model.h $(SRC)/fpga_
 	$(CC) $(CFLAGS) -DPC_HOST_TEST -o $@ test_roll.c $(ROLL_SRCS)
 
 # fw-settings0: the stored settings record (sector 709) checked whole before it is applied, on the maintainer's records
-$(OUT)/test_settings: test_settings.c test_util.h $(SRC)/settings_check.c $(SRC)/settings_check.h $(SRC)/adc_cal.c $(SRC)/adc_cal.h $(SRC)/gen_pat.c $(SRC)/gen_pat.h $(SRC)/pc_cmds.h | $(OUT)
-	$(CC) $(CFLAGS) -o $@ test_settings.c $(SRC)/settings_check.c $(SRC)/adc_cal.c $(SRC)/gen_pat.c
+$(OUT)/test_settings: test_settings.c test_util.h $(SRC)/settings_check.c $(SRC)/settings_check.h $(SRC)/adc_cal.c $(SRC)/adc_cal.h $(SRC)/gen_pat.c $(SRC)/gen_pat.h $(SRC)/pc_cmds.h $(SRC)/eye_core.c $(SRC)/eye_core.h | $(OUT)
+	$(CC) $(CFLAGS) -o $@ test_settings.c $(SRC)/settings_check.c $(SRC)/adc_cal.c $(SRC)/gen_pat.c $(SRC)/eye_core.c -lm
 
 # P4 (protocol 1.35): the CAN / CAN FD eye engine (eye_core.c); eye_cli is its filter for the Python reference check
 # (mcp/tests/test_canfd_eye.py builds it on its own when this one is not there)

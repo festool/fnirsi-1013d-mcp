@@ -1731,6 +1731,210 @@ static void test_auto_rate(void)
   }
 }
 
+//fw 0.4.8: the core settings in the three words of the settings record (eye_persist_pack / eye_persist_restore)
+static int same_cfg(const eye_cfg *a, const eye_cfg *b)
+{
+  uint8_t pa[EYE_CFG_LEN], pb[EYE_CFG_LEN];
+
+  eye_cfg_pack(a, pa);
+  eye_cfg_pack(b, pb);
+  return !memcmp(pa + 8, pb + 8, EYE_CFG_LEN - 8) && (a->rate_hand == b->rate_hand);     //bytes 0..7 are the caller's
+}
+
+static void test_persist(void)
+{
+  static const uint32_t nom[] = { 125000, 250000, 500000, 1000000, 2000000 };
+  static const uint32_t dat[] = { 0, 1000000, 2000000, 3000000, 4000000, 5000000, 6000000, 8000000, 10000000 };
+  eye_cfg  d, c, r;
+  uint16_t w[EYE_PERSIST_WORDS], v[EYE_PERSIST_WORDS];
+  uint32_t i, j, k, p;
+
+  eye_cfg_defaults(&d, EYE_PROBE_DIFF);
+
+  //The defaults and the empty record (no markers: the words of a record that never held them are 0)
+  eye_persist_pack(&d, w);
+  T_EQ(w[0] & 0xF000, 0xE000); T_EQ(w[1] & 0xF000, 0xD000); T_EQ(w[2] & 0xF000, 0xC000);
+  eye_persist_restore(w, &r);
+  T_TRUE(same_cfg(&r, &d));
+  memset(v, 0, sizeof(v));
+  eye_persist_restore(v, &r);
+  T_TRUE(same_cfg(&r, &d));
+  T_EQ(eye_cfg_check(&r), -1);
+
+  //Every rate pair on the tables, both phases, every probe: back as it was, the preset points followed
+  for(i = 0; i < 5; i++)
+    for(j = 0; j < 9; j++)
+      for(k = 0; k < 2; k++)
+        for(p = 0; p < 3; p++)
+        {
+          if((dat[j] && (dat[j] < nom[i])) || (k && (dat[j] <= nom[i])))
+            continue;
+
+          eye_cfg_defaults(&c, (uint8_t)p);
+          c.nominal_bps = nom[i];
+          c.data_bps    = dat[j];
+          c.phase       = (uint8_t)k;
+          c.clock       = (uint8_t)(i & 1);
+          eye_preset_apply(&c);
+          T_EQ(eye_cfg_check(&c), -1);
+          eye_persist_pack(&c, w);
+          eye_persist_restore(w, &r);
+          T_TRUE(same_cfg(&r, &c));
+          T_EQ(eye_preset_hand(&r), 0);
+        }
+
+  //A data rate Auto wrote (rate_hand 0) comes back as one Auto wrote; one chosen by hand stays chosen
+  eye_cfg_defaults(&c, EYE_PROBE_DIFF);
+  c.data_bps = 5000000;
+  eye_preset_apply(&c);
+  eye_persist_pack(&c, w);
+  eye_persist_restore(w, &r);
+  T_EQ(r.data_bps, 5000000); T_EQ(r.rate_hand, 0); T_EQ(r.sp_data_pm, 700); T_EQ(r.sp_tol_ppm, 2000);
+  c.rate_hand = 1;
+  eye_persist_pack(&c, w);
+  eye_persist_restore(w, &r);
+  T_EQ(r.data_bps, 5000000); T_EQ(r.rate_hand, 1);
+
+  //The flags: stop on fail, Auto off, phase by hand come back; the mask mark does not (the mask is not stored)
+  eye_cfg_defaults(&c, EYE_PROBE_CH1);
+  c.flags = EYE_FLAG_STOP_ON_FAIL | EYE_FLAG_AUTO_OFF | EYE_FLAG_PHASE_HAND | EYE_FLAG_MASK_HAND;
+  c.persist = 3;
+  c.mask_vc_mv = 2000;
+  c.threshold_mv = 3100;
+  eye_persist_pack(&c, w);
+  eye_persist_restore(w, &r);
+  T_EQ(r.flags, EYE_FLAG_STOP_ON_FAIL | EYE_FLAG_AUTO_OFF | EYE_FLAG_PHASE_HAND);
+  T_EQ(r.persist, 3); T_EQ(r.probe, EYE_PROBE_CH1);
+  eye_cfg_defaults(&d, EYE_PROBE_CH1);
+  T_EQ(r.mask_vc_mv, d.mask_vc_mv); T_EQ(r.threshold_mv, d.threshold_mv);     //levels and mask: the probe's defaults
+
+  //The display byte: every combination with a palette that exists
+  for(i = 0; i <= EYE_DISP_ALL; i++)
+  {
+    eye_cfg_defaults(&c, EYE_PROBE_DIFF);
+    c.display = (uint8_t)i;
+    eye_persist_pack(&c, w);
+    eye_persist_restore(w, &r);
+    T_EQ(r.display, ((i & EYE_DISP_PAL) < EYE_PAL_COUNT) ? i : 0);
+  }
+
+  //Sample points by hand (25 pm steps exact, others rounded to them), the preset's value follows the rates
+  eye_cfg_defaults(&c, EYE_PROBE_DIFF);
+  c.sp_data_pm = 725;
+  c.sp_nominal_pm = 700;
+  eye_persist_pack(&c, w);
+  eye_persist_restore(w, &r);
+  T_EQ(r.sp_data_pm, 725); T_EQ(r.sp_nominal_pm, 700);
+  T_EQ(eye_preset_hand(&r), EYE_PRE_SP_DATA | EYE_PRE_SP_NOMINAL);
+  c.sp_data_pm = 712;
+  eye_persist_pack(&c, w);
+  eye_persist_restore(w, &r);
+  T_EQ(r.sp_data_pm, 700);
+  c.sp_data_pm = 100; c.sp_nominal_pm = 950;
+  c.mask_shape = EYE_MASK_OFF;
+  eye_persist_pack(&c, w);
+  eye_persist_restore(w, &r);
+  T_EQ(r.sp_data_pm, 750); T_EQ(r.sp_nominal_pm, 800);               //the mask does not fit around them: the preset's points
+  eye_cfg_defaults(&c, EYE_PROBE_DIFF);
+  c.sp_data_pm = 725;
+  eye_persist_pack(&c, w);
+  w[0] = (uint16_t)((w[0] & ~(15 << 5)) | (7 << 5));                   //the same words with 8 Mb/s: the hand value is kept
+  eye_persist_restore(w, &r);
+  T_EQ(r.data_bps, 8000000); T_EQ(r.sp_data_pm, 725); T_EQ(r.sp_tol_ppm, 3000);
+  eye_cfg_defaults(&c, EYE_PROBE_DIFF);
+  c.data_bps = 8000000;
+  eye_preset_apply(&c);
+  eye_persist_pack(&c, w);
+  T_EQ(w[2] & 0x3F, EYE_PERSIST_SP_PRESET);
+  eye_persist_restore(w, &r);
+  T_EQ(r.sp_data_pm, 650); T_EQ(eye_preset_hand(&r), 0);
+
+  //Rates that are not on the tables are not stored: both come back as the defaults, with the phase
+  eye_cfg_defaults(&c, EYE_PROBE_DIFF);
+  c.nominal_bps = 83333;
+  c.data_bps    = 5000000;
+  c.phase       = EYE_PHASE_DATA;
+  c.rate_hand   = 1;
+  c.clock       = EYE_CLOCK_FIXED;
+  eye_persist_pack(&c, w);
+  eye_persist_restore(w, &r);
+  eye_cfg_defaults(&d, EYE_PROBE_DIFF);
+  d.clock = EYE_CLOCK_FIXED;
+  T_TRUE(same_cfg(&r, &d));                                            //the clock (another item) is kept
+
+  //Bad words: only the item is lost. Marker of one word gone, the others stay
+  eye_cfg_defaults(&c, EYE_PROBE_CH2);
+  c.nominal_bps = 250000; c.data_bps = 4000000; c.phase = EYE_PHASE_DATA;
+  eye_preset_apply(&c);
+  c.display = EYE_DISP_SHARP | EYE_PAL_MONO; c.flags = EYE_FLAG_AUTO_OFF; c.persist = 2;
+  c.sp_data_pm = 650;
+  eye_persist_pack(&c, w);
+  eye_persist_restore(w, &r);
+  T_TRUE(same_cfg(&r, &c));
+
+  memcpy(v, w, sizeof(v)); v[0] = 0;
+  eye_persist_restore(v, &r);
+  eye_cfg_defaults(&d, EYE_PROBE_DIFF);
+  T_EQ(r.probe, EYE_PROBE_DIFF); T_EQ(r.nominal_bps, 500000); T_EQ(r.data_bps, 2000000); T_EQ(r.phase, EYE_PHASE_NOMINAL);
+  T_EQ(r.display, c.display); T_EQ(r.persist, 2); T_EQ(r.flags, EYE_FLAG_AUTO_OFF); T_EQ(r.sp_data_pm, 650);
+
+  memcpy(v, w, sizeof(v)); v[1] = 0x0FFF;                              //marker 0, bits set
+  eye_persist_restore(v, &r);
+  T_EQ(r.display, 0); T_EQ(r.persist, 0); T_EQ(r.flags, 0); T_EQ(r.probe, EYE_PROBE_CH2); T_EQ(r.data_bps, 4000000);
+
+  memcpy(v, w, sizeof(v)); v[2] = 0xBFFF;                              //another marker
+  eye_persist_restore(v, &r);
+  T_EQ(r.sp_data_pm, 700); T_EQ(r.sp_nominal_pm, 800); T_EQ(r.data_bps, 4000000); T_EQ(r.display, c.display);
+
+  memcpy(v, w, sizeof(v)); v[2] = (uint16_t)(0xC000 | (40 << 6) | 63);  //a sample point code that does not exist: the preset's
+  eye_persist_restore(v, &r);
+  T_EQ(r.sp_nominal_pm, 800); T_EQ(r.sp_data_pm, 700);
+
+  //Field out of range inside a good word: probe 3, a palette that does not exist, rate indexes beyond the tables, data below nominal
+  memcpy(v, w, sizeof(v)); v[0] |= (3 << 2);
+  eye_persist_restore(v, &r);
+  T_EQ(r.probe, EYE_PROBE_DIFF); T_EQ(r.data_bps, 4000000); T_EQ(r.display, c.display);
+
+  memcpy(v, w, sizeof(v));                                             //palette 3, the other display bits cleared
+  v[1] = (uint16_t)((v[1] & ~(0x7F << 5)) | (3 << 5));
+  eye_persist_restore(v, &r);
+  T_EQ(r.display, 0); T_EQ(r.flags, EYE_FLAG_AUTO_OFF); T_EQ(r.persist, 2); T_EQ(r.nominal_bps, 250000);
+
+  memcpy(v, w, sizeof(v)); v[0] = (uint16_t)((v[0] & ~(7 << 9)) | (5 << 9));   //nominal index 5
+  eye_persist_restore(v, &r);
+  T_EQ(r.nominal_bps, 500000); T_EQ(r.data_bps, 2000000); T_EQ(r.phase, EYE_PHASE_NOMINAL); T_EQ(r.probe, EYE_PROBE_CH2);
+
+  memcpy(v, w, sizeof(v)); v[0] = (uint16_t)((v[0] & ~(15 << 5)) | (9 << 5));  //data index 9
+  eye_persist_restore(v, &r);
+  T_EQ(r.nominal_bps, 500000); T_EQ(r.data_bps, 2000000); T_EQ(r.phase, EYE_PHASE_NOMINAL);
+
+  memcpy(v, w, sizeof(v)); v[0] = (uint16_t)((v[0] & ~(7 << 9)) | (4 << 9));   //nominal 2 Mb/s over data 4 Mb/s: fine
+  eye_persist_restore(v, &r);
+  T_EQ(r.nominal_bps, 2000000); T_EQ(r.data_bps, 4000000);
+  v[0] = (uint16_t)((v[0] & ~(15 << 5)) | (1 << 5));                    //data 1 Mb/s below nominal 2 Mb/s
+  eye_persist_restore(v, &r);
+  T_EQ(r.nominal_bps, 500000); T_EQ(r.data_bps, 2000000);
+
+  //Whatever the words hold, the result is a valid configuration (a sweep of every single-bit and a few random words)
+  {
+    uint32_t seed = 12345, n;
+
+    for(n = 0; n < 20000; n++)
+    {
+      seed = seed * 1664525u + 1013904223u;
+      v[0] = (uint16_t)((n & 1) ? (EYE_PERSIST_M0 | (seed & 0x0FFF)) : (seed >> 8));
+      seed = seed * 1664525u + 1013904223u;
+      v[1] = (uint16_t)((n & 2) ? (EYE_PERSIST_M1 | (seed & 0x0FFF)) : (seed >> 8));
+      seed = seed * 1664525u + 1013904223u;
+      v[2] = (uint16_t)((n & 4) ? (EYE_PERSIST_M2 | (seed & 0x0FFF)) : (seed >> 8));
+      eye_persist_restore(v, &r);
+      T_EQ(eye_cfg_check(&r), -1);
+      T_EQ(r.auto_status, 0);
+      T_EQ(r.flags & EYE_FLAG_MASK_HAND, 0);
+    }
+  }
+}
+
 int main(void)
 {
   printf("test_eye: map %u B, work %u B, edges %u B, cols %u B, state %u B\n", (unsigned)EYE_MEM_MAP,
@@ -1761,6 +1965,7 @@ int main(void)
   test_presets();
   test_auto_hand_marks();
   test_auto_rate();
+  test_persist();
 
   return t_report("test_eye");
 }
