@@ -916,22 +916,63 @@ static void ev_draw_q_overlay(const eye_quality *q, const eye_refl *rf)
 
 static void ev_button(int b, int pressed)
 {
+  //The cached frames (raised, on, pressed) of the skin levels 1 and 2: one set of 3 x 7.4 KB, rebuilt when the level changes (ui_skin_epoch)
+  static uint16        st[3][UI_EYE_BTN_W * UI_EYE_BTN_H];
+  static ui_skin_cache ca[3];
   const char *label = ui_eye_btn_label(b, ev.state);
   uint32      x = UI_EYE_BTN_X(b), y = UI_EYE_BTN_Y;
   int         inert = (b != UI_EYE_B_SETUP) && (b != UI_EYE_B_QUALITY) && (ui_eye_btn_action(b, ev.state) == EYE_A_STATUS);
   int         on = (b == UI_EYE_B_QUALITY) && ev.q_overlay;
 
-  if(ui_skin_on)
+  if(ui_skin_on == 2)
+  {
+    //Neumorphic (v5): slate raised keys like the top and right bars: a 16 x 12 icon over the label, the Quality key latched in (inset, green
+    //LED lit) while the overlay shows, a pressed key inset with the orange label. Redrawn every pass inside the copy rectangle: three
+    //cached frames (raised, on, pressed), copied, then icon, LED and label (about 200 icon pixels as line runs, the label)
+    static const uint16  ic_pause[12]   = { 0x0000, 0x0E70, 0x0E70, 0x0E70, 0x0E70, 0x0E70, 0x0E70, 0x0E70, 0x0E70, 0x0E70, 0x0E70, 0x0000 };
+    static const uint16  ic_play[12]    = { 0x0000, 0x0800, 0x0E00, 0x0F80, 0x0FE0, 0x0FF8, 0x0FF8, 0x0FE0, 0x0F80, 0x0E00, 0x0800, 0x0000 };
+    static const uint16  ic_reset[12]   = { 0x0000, 0x03E4, 0x0C1C, 0x101E, 0x203E, 0x2000, 0x2000, 0x2020, 0x1040, 0x0DC0, 0x0380, 0x0000 };
+    static const uint16  ic_quality[12] = { 0x0000, 0x0006, 0x0006, 0x0006, 0x0066, 0x0066, 0x0666, 0x0666, 0x6666, 0x6666, 0xFFFF, 0x0000 };
+    static const uint16  ic_setup[12]   = { 0x0000, 0x1C00, 0x1C00, 0xFFFF, 0x1C00, 0x1C0E, 0x000E, 0xFFFF, 0x000E, 0x000E, 0x0000, 0x0000 };
+    static const uint16  ic_exit[12]    = { 0x0000, 0x381C, 0x1C38, 0x0E70, 0x07E0, 0x03C0, 0x07E0, 0x0E70, 0x1C38, 0x381C, 0x0000, 0x0000 };
+    int                  k = pressed ? 2 : on ? 1 : 0;
+    const uint16        *ic;
+    uint32               tone, tc;
+
+    ui_skin_cache_raised(&ca[0], st[0], UI_EYE_BTN_W, UI_EYE_BTN_H, 9, 3, SK2_FACE_T, SK2_FACE_B, EV_TRAY_FACE, 0, 2);
+    ui_skin_cache_raised(&ca[1], st[1], UI_EYE_BTN_W, UI_EYE_BTN_H, 9, 3, 0x0017291F, 0x001E3A2B, EV_TRAY_FACE, 1, 2);
+    ui_skin_cache_raised(&ca[2], st[2], UI_EYE_BTN_W, UI_EYE_BTN_H, 9, 3, 0x0014181E, 0x00232A33, EV_TRAY_FACE, 1, 2);
+    ui_skin_blit(&ca[k], x, y);
+
+    switch(b)
+    {
+      case UI_EYE_B_RUN:     ic = (ev.state == EYE_ST_PAUSED) ? ic_play : ic_pause; tone = (ev.state == EYE_ST_PAUSED) ? SK2_RUN_TXT : 0x00FFB35A; break;
+      case UI_EYE_B_RESET:   ic = ic_reset;   tone = 0x008FB8F0; break;
+      case UI_EYE_B_QUALITY: ic = ic_quality; tone = SK_GREEN;   break;
+      case UI_EYE_B_SETUP:   ic = ic_setup;   tone = 0x00C9A8FF; break;
+      default:               ic = ic_exit;    tone = 0x00FF8F7A; break;
+    }
+
+    if(inert)
+      tone = SK_DIM;
+
+    tc = pressed ? ITEM_ACTIVE_COLOR : inert ? SK_DIM : on ? SK_GREEN : SK_TXT;
+    ui_skin_icon(x + (UI_EYE_BTN_W - 16) / 2, y + 6, ic, pressed ? ITEM_ACTIVE_COLOR : tone);
+
+    if(b == UI_EYE_B_QUALITY)
+      ui_skin_dot(x + 14, y + 13, on ? SK_GREEN : 0x00454D59);
+
+    display_set_fg_color(tc);
+  }
+  else if(ui_skin_on)
   {
     //Redrawn every pass inside the copy rectangle: three cached frames (raised, on, pressed = inset), copied, then the label
-    static uint16        st[3][UI_EYE_BTN_W * UI_EYE_BTN_H];
-    static ui_skin_cache ca[3];
-    int                  k = pressed ? 2 : on ? 1 : 0;
+    int                  k1 = pressed ? 2 : on ? 1 : 0;
 
     ui_skin_cache_raised(&ca[0], st[0], UI_EYE_BTN_W, UI_EYE_BTN_H, 9, 3, SK_NAVY_T, SK_NAVY_B, EV_TRAY_FACE, 0, 1);
     ui_skin_cache_raised(&ca[1], st[1], UI_EYE_BTN_W, UI_EYE_BTN_H, 9, 3, 0x00349C62, 0x00175A38, EV_TRAY_FACE, 0, 1);
     ui_skin_cache_raised(&ca[2], st[2], UI_EYE_BTN_W, UI_EYE_BTN_H, 9, 3, 0x0014181E, 0x00232A33, EV_TRAY_FACE, 1, 1);
-    ui_skin_blit(&ca[k], x, y);
+    ui_skin_blit(&ca[k1], x, y);
     display_set_fg_color(pressed ? ITEM_ACTIVE_COLOR : inert ? 0x00909090 : WHITE_COLOR);
   }
   else
@@ -943,7 +984,7 @@ static void ev_button(int b, int pressed)
   display_set_fg_color(pressed ? BLACK_COLOR : inert ? 0x00909090 : WHITE_COLOR);
   }
   display_set_font(&font_3);
-  display_text(x + (UI_EYE_BTN_W - ui_text_width(&font_3, label)) / 2, y + (UI_EYE_BTN_H - 16) / 2, (int8 *)label);
+  display_text(x + (UI_EYE_BTN_W - ui_text_width(&font_3, label)) / 2, y + ((ui_skin_on == 2) ? 21 : (UI_EYE_BTN_H - 16) / 2), (int8 *)label);
 }
 
 static void ev_draw_buttons(void)
@@ -953,8 +994,8 @@ static void ev_draw_buttons(void)
   //Skin: the tray the five buttons stand on (two fills, 458 x 52: about 24k pixels twice; the shadow strip falls off the screen)
   if(ui_skin_on)
   {
-    ui_skin_rrect(UI_EYE_BTN_X(0) - 8, UI_EYE_BTN_Y - 5, 8 + UI_EYE_BUTTONS * UI_EYE_BTN_W + (UI_EYE_BUTTONS - 1) * UI_EYE_BTN_GAP + 6, 60, 10, SK_HI, SK_HI);
-    ui_skin_rrect(UI_EYE_BTN_X(0) - 7, UI_EYE_BTN_Y - 4, 6 + UI_EYE_BUTTONS * UI_EYE_BTN_W + (UI_EYE_BUTTONS - 1) * UI_EYE_BTN_GAP + 6, 60, 10, 0x00313A45, EV_TRAY_FACE);
+    ui_skin_rrect(UI_EYE_BTN_X(0) - 8, UI_EYE_BTN_Y - 5, 8 + UI_EYE_BUTTONS * UI_EYE_BTN_W + (UI_EYE_BUTTONS - 1) * UI_EYE_BTN_GAP + 6, 60, 10, (ui_skin_on == 2) ? 0x00454E5B : SK_HI, (ui_skin_on == 2) ? 0x00454E5B : SK_HI);
+    ui_skin_rrect(UI_EYE_BTN_X(0) - 7, UI_EYE_BTN_Y - 4, 6 + UI_EYE_BUTTONS * UI_EYE_BTN_W + (UI_EYE_BUTTONS - 1) * UI_EYE_BTN_GAP + 6, 60, 10, (ui_skin_on == 2) ? 0x002F3640 : 0x00313A45, EV_TRAY_FACE);
   }
 
   for(b = 0; b < UI_EYE_BUTTONS; b++)

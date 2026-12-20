@@ -67,6 +67,19 @@ int  ui_skin_set(int neumorphic);        //0 stock, 1 skin v1 (slate chrome, col
 #define SK2_STOP_TXT   0x00FF7070      //red text on a slate face (4.5:1 or better)
 #define SK2_RUN_TXT    0x0050E090
 
+//Value colour by kind (skin v2, on a value well; the rule table is docs/plans/ui-restyle-prototype.md section 14). A kind keeps its colour on every
+//screen; the channel identity colours stay for LEDs and labels. All at 4.5:1 or better on SK2_WELL_T / SK2_WELL_B
+#define SK2_V_COUPLING 0x008FB8F0      //coupling + probe (DC 1X)                 sky blue
+#define SK2_V_VERT     0x00FFB070      //volts / div (vertical scale)             peach
+#define SK2_V_RATE     0x0070E0A0      //sample rate (acquisition)                mint
+#define SK2_V_TIME     0x00C9A8FF      //time / div (horizontal scale)            lilac
+#define SK2_V_MODE     0x00F0A0C8      //trigger mode (Auto / Normal / Single)    pink
+#define SK2_V_EDGE     0x00FF8F7A      //trigger edge symbol                      coral
+#define SK2_V_LEVEL    0x007FE0D8      //trigger level / duty percent             teal
+#define SK2_V_FREQ     0x00FFA040      //frequency                                orange
+#define SK2_V_FAST     0x00FF7F66      //Move fast                                warm red-orange
+#define SK2_V_SLOW     0x0078C8FF      //Move slow                                cool blue
+
 //Skin v2 helpers. LED bar: a dark groove with the colour inside it and a dimmer row above as the glow. Plot well: clear + frame (below)
 void ui_skin_led(uint32 x, uint32 y, uint32 w, uint32 colour);
 extern uint8 ui_skin_chip_noled;                                                    //1: the next chip draws no LED bar (a second label line sits where it goes)
@@ -79,6 +92,9 @@ void ui_skin_plot_clear(void);                                                  
 void ui_skin_plot_frame(void);
 uint32 ui_skin_plot_cut_pixels(void);                                               //pixels the corner cuts take from the well
 void ui_skin_dot(uint32 cx, uint32 cy, uint32 colour);                              //LED dot in a round recessed socket (13 px footprint)                                                      //per pass, after the plot: the inset bezel over the outer ring only
+
+//A 16 x 12 one-bit icon (rows[12], bit 15 = the left column) drawn as runs of the horizontal-line primitive: event-drawn only
+void ui_skin_icon(uint32 x, uint32 y, const uint16 *rows, uint32 colour);
 
 //Chrome ground: black in the stock look, the slate ground in the skin (the stock code clears chips with BLACK_COLOR)
 uint32 ui_skin_ground(void);

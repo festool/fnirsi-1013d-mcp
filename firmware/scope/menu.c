@@ -518,25 +518,7 @@ static const uint16 sk2_ic_vcur[12] = { 0x0000, 0xFFFF, 0x0000, 0x0000, 0x0240, 
 static const uint16 sk2_ic_meas[12] = { 0x0000, 0x0000, 0xFFFF, 0x9249, 0x9249, 0xAAAB, 0x8001, 0x8001, 0x8001, 0xFFFF, 0x0000, 0x0000 };
 static const uint16 sk2_ic_pic[12] = { 0x0000, 0x07C0, 0xFFFF, 0x8001, 0x87E1, 0x8811, 0x8811, 0x8811, 0x87E1, 0x8001, 0xFFFF, 0x0000 };
 
-static void sk2_icon(uint32 x, uint32 y, const uint16 *rows, uint32 colour)
-{
-  uint32 r, c, c0;
-
-  display_set_fg_color(colour);
-
-  for(r = 0; r < 12; r++)
-  {
-    for(c = 0; c < 16; c++)
-    {
-      if(!(rows[r] & (0x8000 >> c)))
-        continue;
-
-      for(c0 = c; (c < 16) && (rows[r] & (0x8000 >> c)); c++);
-
-      display_draw_horz_line(y + r, x + c0, x + c - 1);
-    }
-  }
-}
+#define sk2_icon ui_skin_icon
 
 #define SK2_TONE_CTRL   0x008FB8F0
 #define SK2_TONE_MEAS   0x007FD4E6
@@ -1122,8 +1104,16 @@ void scope_delete_wave_button(int mode)
 
 //----------------------------------------------------------------------------------------------------------------------------------
 
+static const uint16 sk2_ic_trig[12] = { 0x0000, 0x4000, 0x6000, 0x7000, 0x7800, 0x7FFF, 0x7FFF, 0x7800, 0x7000, 0x6000, 0x4000, 0x0000 };
+
 void scope_50_percent_trigger_button(int mode)
 {
+  if(ui_skin_on == 2)
+  {
+    sk2_right_key(425, mode, sk2_ic_trig, SK2_TONE_CTRL, SK2_TONE_CTRL, 0, "50%", "TRIG");
+    return;
+  }
+
   //Check if inactive or active mode
   if(mode == 0)
   {
@@ -2160,6 +2150,10 @@ void scope_channel_settings(PCHANNELSETTINGS settings, int mode)
     display_set_fg_color(BLACK_COLOR);
   }
 
+  //Skin v2: the value kinds keep their colours (docs/plans/ui-restyle-prototype.md section 14): coupling + probe here, volts / div below
+  if((ui_skin_on == 2) && (mode == 0))
+    display_set_fg_color(SK2_V_COUPLING);
+
   //Check on which coupling is set
   if(settings->coupling == 0)
   {
@@ -2241,6 +2235,9 @@ void scope_channel_settings(PCHANNELSETTINGS settings, int mode)
   }
 
   //Display the sensitivity when in range
+  if((ui_skin_on == 2) && (mode == 0))
+    display_set_fg_color(SK2_V_VERT);
+
   if(settings->displayvoltperdiv < 7)
   {
     display_text(settings->buttonxpos + 38, CH_BUTTON_YPOS + 19, vdtext[settings->displayvoltperdiv]);
@@ -2326,6 +2323,10 @@ void scope_acqusition_settings(int mode)
     display_set_fg_color(BLACK_COLOR);
   }
 
+  //Skin v2: the sample rate in its own colour, the time / div below in another (section 14)
+  if((ui_skin_on == 2) && (mode == 0))
+    display_set_fg_color(SK2_V_RATE);
+
   //fw-hostdt (firmware/AGENTS.md section 103): the record on screen ran at another sample period than the UI's pair (a
   //host's raw divider): its rate, and what one division of the trace drawn with the UI's pair lasts. A rate tapped in
   //STOP for the next RUN is the setting and shows as before.
@@ -2340,6 +2341,9 @@ void scope_acqusition_settings(int mode)
       disp_rate_rate_text(t);
       display_text(ACQ_BUTTON_XPOS + 38, ACQ_BUTTON_YPOS + 3, (int8 *)t);
     }
+
+    if((ui_skin_on == 2) && (mode == 0))
+      display_set_fg_color(SK2_V_TIME);
 
     disp_rate_tdiv_text(t, disp_rate_scale_ps(scope_ui_tdiv_ps(), scope_ui_divider()));
     display_text(ACQ_BUTTON_XPOS + 38, ACQ_BUTTON_YPOS + 19, (int8 *)t);
@@ -2356,6 +2360,9 @@ void scope_acqusition_settings(int mode)
   //Only display the text when in range of the text array
   if(scopesettings.timeperdiv < (sizeof(time_div_texts) / sizeof(int8 *)))
   {
+    if((ui_skin_on == 2) && (mode == 0))
+      display_set_fg_color(SK2_V_TIME);
+
     //Issue #2 follow-up: orange while the trace is interpolated (20 and 10 ns/div), as the menu's box
     if((mode == 0) && acq_view_interpolated())
       display_set_fg_color(ORANGE_COLOR);
@@ -2496,6 +2503,8 @@ void scope_move_speed(int mode)
     display_set_fg_color(tc);
     display_set_font(&font_3);
     display_text(MOVE_FAST_BUTTON_XPOS+6, MOVE_FAST_BUTTON_YPOS+1+yo, "Move");
+    if((ui_skin_on == 2) && !mode)
+      display_set_fg_color((scopesettings.movespeed == 0) ? SK2_V_FAST : SK2_V_SLOW);   //warm = fast, cool = slow (section 14)
     if(scopesettings.movespeed == 0)
       display_text(MOVE_FAST_BUTTON_XPOS+12, MOVE_FAST_BUTTON_YPOS+16+(yo ? 1 : 0), "fast");
     else
@@ -2593,6 +2602,10 @@ void scope_trigger_settings(int mode)
     display_set_fg_color(BLACK_COLOR);
   }
   
+  //Skin v2: the trigger mode word in its kind colour (section 14)
+  if((ui_skin_on == 2) && (mode == 0))
+    display_set_fg_color(SK2_V_MODE);
+
   //Check on which trigger mode is set
   switch(scopesettings.triggermode)
   {
@@ -2622,7 +2635,7 @@ void scope_trigger_settings(int mode)
   //Clear the area first light gray
   display_set_fg_color(LIGHTGREY_COLOR); 
   //Draw the trigger edge symbol
-  scope_trigger_symbol(TRIGGER_BUTTON_XPOS, TRIGGER_BUTTON_YPOS, WHITE_COLOR);
+  scope_trigger_symbol(TRIGGER_BUTTON_XPOS, TRIGGER_BUTTON_YPOS, ((ui_skin_on == 2) && (mode == 0)) ? SK2_V_EDGE : WHITE_COLOR);
   
   //============================================================================
   //Check on which channel is used for triggering
@@ -2848,13 +2861,16 @@ void scope_generator_settings(int mode)
   tone = bode_view_gen_tone(&hz);
   make_value_to_text(buffer, tone ? 50 : fpgasettings.gen_duty, '%');
   
+  if((ui_skin_on == 2) && (mode == 0))
+    display_set_fg_color(SK2_V_LEVEL);
+
   display_text(GEN_BUTTON_XPOS+25, GEN_BUTTON_YPOS+2, buffer);//+30 +1
   
   //display_text(GEN_BUTTON_XPOS+27, GEN_BUTTON_YPOS+2, "100%");//+30 +1
  //display_text(GEN_BUTTON_XPOS+27, GEN_BUTTON_YPOS+10, "100%");//+30 +1
 
   //Square wave (the only one without a DAC): orange frequency text while inactive
-  if(!mode) display_set_fg_color(ORANGE_COLOR);
+  if(!mode) display_set_fg_color((ui_skin_on == 2) ? SK2_V_FREQ : ORANGE_COLOR);
  
   //convert freq number to text with dot and Hz kHz MHz
   make_freq_to_text(buffer, tone ? hz : fpgasettings.gen_freq);

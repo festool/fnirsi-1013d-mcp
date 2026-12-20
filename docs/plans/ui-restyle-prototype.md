@@ -339,3 +339,50 @@ facts: the code and the caches are in the image **also with Stock selected** (a 
 4. **Pages that do not redraw on a switch**: Diagnostics and the mismatch page, calibration, file views, dropdown menus, the CTRL page: they draw their own screens from scratch on entry (so they pick the style up on the next opening) but they are not restyled and were not checked in both states; a switch happens only inside Settings, so they are not open at that moment.
 5. **Persistence** (13.2) on a real card: switch, power off, power on; and an old image reading the record afterwards.
 6. **Switching with the eye view / spectrum on**: host-checked for the eye; spectrum and Bode go through the same `scope_display_trace_data` call but were not run in the toggle harness.
+
+## 14. v5 (device feedback on 0.4.20): CTRL page, eye buttons, eye setup page, dialogs, value colours
+
+Neumorphic style only; Stock and skin level 1 are pixel-identical to before (`cmp` of 11 renders at skin 0 and skin 1: scope, eye, eye + Quality, the CTRL page on scope and eye, the Display fold-out, Settings,
+eye setup, Study, the two confirm dialogs). Renders in `ui-restyle-shots/`: `eye_view_v5_neumorphic.png` / `_stock.png` (+ `eye_view_v5_quality_*`), `eye_setup_v5_*`, `eye_defaults_dialog_v5*`, `ctrl_fold_v5_*`, `a_scope_chips_v5.png`.
+
+**CTRL page** (`ctrl_page.c`, `menu.c`; the keys that appear after CTRL, in the scope and in the eye view): raised slate keys, a 16 x 12 icon (`ui_skin_icon`: line runs, event-drawn),
+label, value in a recessed well (Display, Eye setup / Trace style / Analyse), Grid with a green LED bar (on) or a dark one (off), V+ / V- keys around a channel well (name in the channel colour,
+grey when off), 50 % TRIG like AUTO SET. The Display fold-out: raised bezel panel, rows as keys, the chosen row pushed in with a lit dot, values in wells. Same rectangles and hit areas; all outside the 728 x 432 copy rectangle.
+
+**Eye view bottom buttons** (`eye_view.c`): slate raised keys, icon over label (pause / play, reset, quality bars, sliders, cross), Quality latched in with a green LED while the overlay shows, a pressed key pushed in with the orange
+label, an inert key grey. Still three cached frames of 84 x 44 (one set shared with skin level 1: +0 B). Per pass: the same 5 frame copies as before + 5 icons (about 12 line runs each, about 100 pixels) + one LED dot; the tray is two fills as before.
+
+**Eye setup page** (`eye_setup.c`, `ui_settings_ui.c`): group accent colours: Bus sky `#5CC8F0`, Eye and mask amber `#FFB040`, Display / Guides / Trace violet `#C08CFF`, Auto setup mint `#70E0A0`; each row has an accent bar, the value text
+takes the accent while it is "on", the group titles a lit accent dot, the steppers slate keys with the accent glyph, Eye defaults amber and Study violet labels, Back slate. **Overlaps** (checked in `test_ui.c: test_eye_page_overlap`, all page
+rectangles pairwise): the stock page has **one**: the note band (cleared 20 px, y 410..429) reaches 4 px into the Auto setup row (y 426), so each step redraws over that row's top edge; Neumorphic clears 16 px (y 410..425),
+and the v4 stepper card no longer runs 2 px under the "-" button (it stops 4 px before). 0 intersections in Neumorphic. Hit areas are unchanged. (Stock keeps its overlap: Stock must stay pixel-identical.)
+
+**Dialogs** (`ui_confirm`: Eye defaults, the rate-change preset, Restore default settings, delete): raised slate bezel round an inset face, title in amber (destructive) or mint, a rule under it, text in the primary colour; Cancel a slate key,
+the action key clear red (`#C0502F` to `#842A1C`) or green (`#278858` to `#186040`) with white text (4.7:1 to 9:1 on the red, 4.3:1 to 7.5:1 on the green). Study and the Settings pages take the slate keys (Back, Prev / Next / Close).
+
+**Top bar** (`menu.c`): Move chip: the speed word is warm red-orange `#FF7F66` for fast and cool blue `#78C8FF` for slow (the word itself still tells them apart; the colour makes it a glance). Value colours by kind (rule below).
+
+### 14.1 Value colour rule (extend this table to other screens; `SK2_V_*` in `ui_skin.h`)
+A kind of value keeps one colour on every screen, on a value well (contrast on the well `#1C2026..#232830`); channel identity colours stay for LEDs, names and the trigger source.
+| Kind | Colour | Contrast | Where |
+|---|---|---|---|
+| coupling + probe (DC 1X) | sky `#8FB8F0` | 7.3 to 9.4 | CH1 / CH2 chips |
+| volts / div (vertical scale) | peach `#FFB070` | 8.3 to 10.7 | CH1 / CH2 chips |
+| sample rate | mint `#70E0A0` | 9.1 to 11.8 | ACQ chip, line 1 |
+| time / div (horizontal scale) | lilac `#C9A8FF` | 7.4 to 9.6 | ACQ chip, line 2 (orange stays when the trace is interpolated) |
+| trigger mode (Auto / Normal / Single) | pink `#F0A0C8` | 7.5 to 9.7 | T chip |
+| trigger edge symbol | coral `#FF8F7A` | 6.7 to 8.7 | T chip |
+| trigger source | the channel colour (identity) | 13 to 15 | T chip |
+| level / duty percent | teal `#7FE0D8` | 9.6 to 12.4 | 50 % chip |
+| frequency | orange `#FFA040` | 7.3 to 9.5 | 50 % / 1.0kHz chip |
+| Move fast / slow | red-orange `#FF7F66` / blue `#78C8FF` | 6.0 / 8.1 | Move chip |
+A touched chip keeps black text on the light well (unchanged). For a new screen: pick the kind from this table before inventing a colour; a new kind takes a hue not used here.
+
+### 14.2 Size, cost, risks
+- ARM (`make gcc10`, same ids): over the 0.4.20 image `.text` +6,400 B, `.data` +288 B, `.bss` +8 B, image +6,656 B. (An earlier try that kept a second set of eye-button frames for skin level 1 cost +22 KB `.bss`; it shares one set now.)
+  The ARM link caught a `strcmp` (the firmware links no C library): replaced by a local compare.
+- Per pass: Stock zero added work. Neumorphic: the eye view adds about 100 icon pixels and one LED dot to the button redraw; the CTRL page, the fold-out and the setup page are event-drawn.
+- Weak: the reset icon is a rough 16 x 12 loop; the value well widths assume font_2 values of 44 px or less (checked in `test_ctrl_skin_texts`); the setup page group "Display" has no title of its own (no free line) and is marked by its violet bars only;
+  the fold-out's slide switch (Phosphor) keeps the stock green switch; Diagnostics, calibration, the file views, the Bode page's own right column and the main-menu dropdowns are still not restyled.
+  Nothing here ran on the scope.
+

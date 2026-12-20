@@ -4307,6 +4307,102 @@ static void test_eye_steps(void)
   T_TRUE(strcmp(ui_eye_refusal(38), ui_eye_refusal(0)) != 0);
 }
 
+//ui-restyle v5: the eye setup page's rectangles. No two drawn rectangles of the page intersect in the Neumorphic style; the stock page
+//has exactly one known overlap (the cleared note band reaches 4 px into the Auto setup row), which the skin avoids by clearing 16 px.
+//Rectangles mirror eye_setup.c / ui_page_row(): rows (a step row's card ends 4 px before its "-" in the skin; the stock box holds its
+//buttons: nested, not an overlap), the "-" / "+" buttons, Back, Eye defaults, Study, the info text, the note band, the group titles
+typedef struct { int x, y, w, h; } prect;
+
+static int prect_hit(const prect *a, const prect *b)
+{
+  return (a->x < b->x + b->w) && (b->x < a->x + a->w) && (a->y < b->y + b->h) && (b->y < a->y + a->h);
+}
+
+static int eye_page_rects(prect *r, int skin)
+{
+  int n = 0, i;
+
+  r[n++] = (prect){ UI_SET_BACK_X, UI_SET_BACK_Y, UI_SET_BACK_W, UI_SET_BACK_H };
+  r[n++] = (prect){ UI_EYE_DEF_X, UI_EYE_DEF_Y, UI_EYE_DEF_W, UI_EYE_DEF_H };
+  r[n++] = (prect){ UI_EYE_STUDY_X, UI_EYE_STUDY_Y, UI_EYE_STUDY_W, UI_EYE_STUDY_H };
+  r[n++] = (prect){ UI_EYE_NOTE_X, UI_EYE_NOTE_Y, 800 - 2 * UI_EYE_NOTE_X, skin ? UI_EYE_NOTE_H_SKIN : UI_EYE_NOTE_H };
+  r[n++] = (prect){ UI_SET_COL1_X + 2, UI_EYE_INFO_Y, (int)ui_text_width(&font_2, ui_eye_info[0]), 13 };
+
+  for(i = 0; i < UI_EYE_GROUPS; i++)
+    r[n++] = (prect){ ui_eye_groups[i].x, ui_eye_groups[i].y, 20 + (int)ui_text_width(&font_2, ui_eye_groups[i].title), 14 };
+
+  for(i = 0; i < UI_EYE_ROWS; i++)
+  {
+    int mx = (int)ui_eye_minus_x(i), x = ui_eye_rows[i].x, y = ui_eye_rows[i].y;
+
+    if(ui_eye_rows[i].kind == UI_EYE_K_STEP)
+    {
+      r[n++] = (prect){ x, y, skin ? mx - x - 4 : UI_SET_ROW_W, UI_SET_ROW_H };
+
+      if(skin)
+      {
+        r[n++] = (prect){ mx, y + 2, UI_SET_STEP_W, UI_SET_STEP_H };
+        r[n++] = (prect){ mx + UI_SET_STEP_W + UI_SET_STEP_GAP, y + 2, UI_SET_STEP_W, UI_SET_STEP_H };
+      }
+    }
+    else
+      r[n++] = (prect){ x, y, UI_SET_ROW_W, UI_SET_ROW_H };
+  }
+
+  return n;
+}
+
+static void test_eye_page_overlap(void)
+{
+  prect r[64];
+  int   skin, n, i, j, hits;
+
+  for(skin = 0; skin < 2; skin++)
+  {
+    n = eye_page_rects(r, skin);
+    hits = 0;
+    T_TRUE(n < 64);
+
+    for(i = 0; i < n; i++)
+    {
+      T_TRUE(r[i].x >= 0 && r[i].y >= 0 && r[i].x + r[i].w <= 800 && r[i].y + r[i].h <= 480);
+
+      for(j = i + 1; j < n; j++)
+        if(prect_hit(&r[i], &r[j]))
+          hits++;
+    }
+
+    T_EQ(hits, skin ? 0 : 1);               //stock: the note band over the Auto setup row; Neumorphic: none
+  }
+
+  //The 16 px note text fits its 16 px band
+  T_TRUE(UI_EYE_NOTE_H_SKIN >= 16);
+  T_TRUE(UI_EYE_NOTE_Y + UI_EYE_NOTE_H_SKIN <= ui_eye_rows[UI_EYE_R_AUTO].y);
+}
+
+//ui-restyle v5: the CTRL page's keys in the Neumorphic style draw the label in 46 px and the value in a 45 px well (font_2)
+static void test_ctrl_skin_texts(void)
+{
+  int v, ph;
+
+  for(v = 0; v < UI_VIEW_COUNT; v++)
+    for(ph = 0; ph < 2; ph++)
+      T_TRUE(ui_text_width(&font_2, ui_display_value(0, v, ph)) <= 44);
+
+  for(v = 0; v < UI_SPEC_VIEW_COUNT; v++)
+    T_TRUE(ui_text_width(&font_2, ui_display_value(1, v, 0)) <= 44);
+
+  for(v = 0; v < UI_TRACE_COUNT; v++)
+    T_TRUE(ui_text_width(&font_2, ui_trace_names[v]) <= 44);
+
+  T_TRUE(ui_text_width(&font_2, "Display") <= 46);
+  T_TRUE(ui_text_width(&font_2, "setup") <= 46);
+  T_TRUE(ui_text_width(&font_2, "Trace") <= 46);
+  T_TRUE(ui_text_width(&font_2, "Analyse") <= 46);
+  T_TRUE(ui_text_width(&font_2, "83.3k") <= 44);
+  T_TRUE(ui_text_width(&font_2, "2.5M") <= 44);
+}
+
 int main(void)
 {
   test_disp_rate();
@@ -4320,6 +4416,8 @@ int main(void)
   test_foldout();
   test_settings_geometry();
   test_settings_values();
+  test_eye_page_overlap();
+  test_ctrl_skin_texts();
   test_boot();
   test_settings_text();
   test_time_hit();

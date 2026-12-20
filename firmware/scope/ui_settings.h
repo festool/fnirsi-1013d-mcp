@@ -273,6 +273,8 @@ void ui_page_back(int pressed);
 void ui_page_row(uint32 x, uint32 y, const char *label, const char *value, int tone, int step, int part, int pressed);
 void ui_page_button(uint32 x, uint32 y, uint32 w, uint32 h, const char *label, int pressed);
 void ui_page_text(uint32 x, uint32 y, uint32 colour, int font, const char *s);
+void ui_page_accent(uint32 colour);     //v5: the accent of the next rows / buttons of a page (0 none)
+void ui_page_group(uint32 x, uint32 y, uint32 colour, const char *s);   //a group title (v5: with an accent dot)
 
 //The Settings screen, modal until Back; leaves the screen as it found it (rebuilt after Restore default settings)
 void ui_settings_run(void);

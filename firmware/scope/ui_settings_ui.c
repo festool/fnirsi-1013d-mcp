@@ -89,10 +89,44 @@ static void box(uint32 x, uint32 y, uint32 w, uint32 h, uint32 fill, uint32 edge
   display_draw_rounded_rect(x, y, w, h, 4);
 }
 
+//Neumorphic (v5): the accent colour the next page rows / buttons take (0 = none). ui_page_accent() sets it, a page resets it to 0 after its row
+static uint32 pg_accent;
+
+void ui_page_accent(uint32 colour)
+{
+  pg_accent = colour;
+}
+
 //A button: label centred in the 16 px font (24 px for one-character labels such as - and +); pressed = light, black text
 static void button(uint32 x, uint32 y, uint32 w, uint32 h, const char *label, uint32 fill, uint32 edge, int pressed)
 {
   PFONTDATA font = label[1] ? &font_3 : &font_5;
+
+  if(ui_skin_on == 2)
+  {
+    //v5: slate keys like the other bars; the primary buttons of a dialog take a clear colour (red for a destructive one, green), the
+    //others the accent of their group on the label
+    int    big = (h >= 40), red = (fill == C_RED_FILL), green = (fill == C_GREEN_FILL);
+    uint32 tc, ty = y + (h - (label[1] ? 16 : 24)) / 2 - 1;
+
+    if(pressed)
+      tc = ui_skin_btn(x, y, w, h, big ? 10 : 6, big ? 3 : 2, 1, 0, 0);
+    else if(red || green)
+    {
+      ui_skin_raised(x, y, w, h, big ? 10 : 6, big ? 3 : 2, red ? 0x00C0502F : 0x00278858, red ? 0x00842A1C : 0x00186040, SK2_GROUND);
+      tc = WHITE_COLOR;
+    }
+    else
+    {
+      tc = ui_skin_btn(x, y, w, h, big ? 10 : 6, big ? 3 : 2, 0, 0, 0);
+
+      if(pg_accent)
+        tc = pg_accent;
+    }
+
+    text_centred(x, w - (big ? 3 : 2), ty, tc, font, label);
+    return;
+  }
 
   if(ui_skin_on)
   {
@@ -189,15 +223,16 @@ void ui_page_row(uint32 x, uint32 y, const char *label, const char *value, int t
   if(ui_skin_on)
   {
     //A raised card; the steppers stand beside it as their own raised pills, the value sits in a recessed well. Same footprint,
-    //same text positions, same hit areas as the stock row
-    uint32 vw = ui_text_width(&font_3, value), cw = UI_SET_ROW_W;
+    //same text positions, same hit areas as the stock row. v5 (ui_skin_on == 2): the card stops 4 px before its stepper (v4 let it run 2 px
+    //under the "-" button), a group accent bar at the card's left edge and the accent as the value colour
+    uint32 vw = ui_text_width(&font_3, value), cw = UI_SET_ROW_W, acc = (ui_skin_on == 2) ? pg_accent : 0;
     int    inrow = pressed && (part == UI_SET_P_ROW);
 
     if(step)
     {
       mx    = x + UI_SET_ROW_W - 2 * UI_SET_STEP_W - UI_SET_STEP_GAP - 2;
       right = mx - 10;
-      cw    = mx - x + 2;
+      cw    = mx - x + ((ui_skin_on == 2) ? -4 : 2);
     }
 
     if(inrow)
@@ -205,19 +240,24 @@ void ui_page_row(uint32 x, uint32 y, const char *label, const char *value, int t
     else
       ui_skin_raised(x, y, cw, UI_SET_ROW_H, 9, 3, 0x00353E4A, 0x0029303A, SK_BG);
 
-    text_at(x + 12, y + 16, (tone == UI_SET_T_NA) ? C_TEXT_DIM : WHITE_COLOR, &font_3, label);
+    if(acc)
+      ui_skin_rrect(x + 7, y + 11, 4, UI_SET_ROW_H - 3 - 22, 2, ui_skin_mix(acc, 0x00FFFFFF, 60), ui_skin_mix(acc, 0, 90));
+
+    text_at(x + (acc ? 18 : 12), y + 16, (tone == UI_SET_T_NA) ? C_TEXT_DIM : WHITE_COLOR, &font_3, label);
 
     if(vw)
       ui_skin_inset(right - vw - 8, y + 8, vw + 14, 28, 7, SK_WELL_T, SK_WELL_B);
 
     if(step)
     {
+      ui_page_accent(acc);
       button(mx, y + 2, UI_SET_STEP_W, UI_SET_STEP_H, "-", C_BTN_FILL, C_BTN_EDGE, pressed && (part == UI_SET_P_MINUS));
       button(mx + UI_SET_STEP_W + UI_SET_STEP_GAP, y + 2, UI_SET_STEP_W, UI_SET_STEP_H, "+", C_BTN_FILL, C_BTN_EDGE,
              pressed && (part == UI_SET_P_PLUS));
+      ui_page_accent(acc);
     }
 
-    text_at(right - vw, y + 16, tone_colour(tone), &font_3, value);
+    text_at(right - vw, y + 16, (acc && (tone == UI_SET_T_ON)) ? acc : tone_colour(tone), &font_3, value);
     return;
   }
 
@@ -239,6 +279,19 @@ void ui_page_row(uint32 x, uint32 y, const char *label, const char *value, int t
 void ui_page_button(uint32 x, uint32 y, uint32 w, uint32 h, const char *label, int pressed)
 {
   button(x, y, w, h, label, C_BTN_FILL, C_BTN_EDGE, pressed);
+}
+
+//A group title: the 13 px text, in v5 with a lit accent dot before it (the dot's 13 px footprint stands left of the text)
+void ui_page_group(uint32 x, uint32 y, uint32 colour, const char *s)
+{
+  if(ui_skin_on == 2)
+  {
+    ui_skin_dot(x + 8, y + 7, colour);
+    text_at(x + 18, y, ui_skin_mix(colour, 0x00FFFFFF, 90), &font_2, s);
+    return;
+  }
+
+  text_at(x + 2, y, C_TEXT_DIM, &font_2, s);
 }
 
 void ui_page_text(uint32 x, uint32 y, uint32 colour, int font, const char *s)
@@ -435,11 +488,29 @@ int ui_confirm(const ui_dlg_text *t, int restore)
     display_copy_rect_from_screen(d.x, d.y, d.w, d.h);
   }
 
+  if(ui_skin_on == 2)
+  {
+    //v5: a raised slate bezel round an inset face; the title in the accent of the answer (amber when it destroys something, mint), a rule
+    //under it, the text in the primary colour. The two buttons below: Cancel a slate key, the action key in clear red / green (button())
+    uint32 acc = t->destructive ? 0x00FFB070 : SK_GREEN;
+
+    ui_skin_raised(d.x, d.y, d.w, d.h, 10, 3, SK2_FACE_T, SK2_FACE_B, SK2_GROUND);
+    ui_skin_inset(d.x + 8, d.y + 8, d.w - 8 - 8 - 3, d.h - 8 - 8 - 3, 7, 0x001E232B, 0x00262D36);
+    text_at(d.x + 24, d.y + UI_DLG_TITLE_DY, acc, &font_5, t->title);
+    display_set_fg_color(ui_skin_mix(acc, 0, 110));
+    display_draw_horz_line(d.y + UI_DLG_LINE0_DY - 10, d.x + 24, d.x + d.w - 28);
+
+    for(i=0;i<t->nlines;i++)
+      text_at(d.x + 24, d.y + UI_DLG_LINE0_DY + i * UI_DLG_LINE_PITCH, SK_TXT, &font_3, t->lines[i]);
+  }
+  else
+  {
   box(d.x, d.y, d.w, d.h, C_BOX_FILL, C_BOX_EDGE);
   text_at(d.x + 24, d.y + UI_DLG_TITLE_DY, WHITE_COLOR, &font_5, t->title);
 
   for(i=0;i<t->nlines;i++)
     text_at(d.x + 24, d.y + UI_DLG_LINE0_DY + i * UI_DLG_LINE_PITCH, WHITE_COLOR, &font_3, t->lines[i]);
+  }
 
   button(d.cancel_x, d.btn_y, UI_DLG_BTN_W, UI_DLG_BTN_H, t->cancel, C_BTN_FILL, C_BTN_EDGE, 0);
   button(d.action_x, d.btn_y, UI_DLG_BTN_W, UI_DLG_BTN_H, t->action, afill, aedge, 0);

@@ -25,6 +25,7 @@
 #include "eye_view.h"
 #include "ui_eye.h"
 #include "pc_cmds.h"
+#include "ui_skin.h"
 
 pc_session *pc_glue_session(void);       //pc_hal_scope.c
 
@@ -68,6 +69,38 @@ static void cp_text_r(FONTDATA *font, uint32 xr, uint32 y, const char *s)
 // The bar's buttons: 1.00o5's 51 x 50 body; a button that holds a value shows its name in white and the value in pale
 // yellow under it; orange (black text) while touched or while its fold-out is open
 
+//Skin v2 (Neumorphic): the CTRL page's keys in the scope screen's right column language (menu.c sk2_right_key): raised slate keys with a faint
+//tone, a 16 x 12 icon, the label, the value in a recessed well, LED bars for states, the stepper as two keys around a channel well.
+//Same rectangles and hit areas as the stock page. Event-drawn (outside the 728 x 432 copy rectangle)
+#define CP2_TONE_DISPLAY  0x008FB8F0
+#define CP2_TONE_ANALYSE  0x00C9A8FF
+#define CP2_TONE_GRID     0x0070E0A0
+#define CP2_FACE_W        45                    //the value well's width inside the 48 px face
+
+static const uint16 cp2_ic_display[12] = { 0x0000, 0xFFFF, 0x8001, 0x8001, 0x8001, 0x8001, 0x8001, 0xFFFF, 0x0180, 0x0180, 0x0FF0, 0x0000 };
+static const uint16 cp2_ic_eye[12]     = { 0x0000, 0xE007, 0x1008, 0x0810, 0x0420, 0x03C0, 0x03C0, 0x0420, 0x0810, 0x1008, 0xE007, 0x0000 };
+static const uint16 cp2_ic_grid[12]    = { 0x8421, 0xFFFF, 0x8421, 0x8421, 0xFFFF, 0x8421, 0x8421, 0xFFFF, 0x8421, 0x8421, 0xFFFF, 0x8421 };
+static const uint16 cp2_ic_trace[12]   = { 0x0000, 0x0000, 0x07F0, 0x0410, 0x0410, 0x0410, 0x0410, 0x0410, 0x0410, 0xFC1F, 0x0000, 0x0000 };
+static const uint16 cp2_ic_spec[12]    = { 0x0000, 0x0000, 0x0010, 0x0050, 0x0054, 0x0154, 0x0155, 0x0555, 0x0D55, 0x1D55, 0xFFFF, 0x0000 };
+
+//A key with an icon, a label and its value in a well; dim = the control does nothing now
+static void cp2_key(uint32 y, int active, const uint16 *icon, uint32 tone, const char *label, const char *value, int dim)
+{
+  uint32 tc = ui_skin_key(UI_BAR_X, y, UI_BAR_W, UI_BTN_H, 9, 3, active, tone);
+  uint32 vc = active ? BLACK_COLOR : dim ? SK_DIM : tone;
+
+  if(icon)
+    ui_skin_icon(UI_BAR_X + 16, y + 4, icon, active ? BLACK_COLOR : dim ? SK_DIM : tone);
+
+  display_set_font(&font_2);
+  display_set_fg_color(dim ? SK_DIM : tc);
+  display_text(UI_BAR_X + (48 - ui_text_width(&font_2, label)) / 2, y + 17, (int8 *)label);
+
+  ui_skin_value_well(UI_BAR_X + 2, y + 32, CP2_FACE_W, 14, active);
+  display_set_fg_color(vc);
+  display_text(UI_BAR_X + 2 + (CP2_FACE_W - ui_text_width(&font_2, value)) / 2, y + 32, (int8 *)value);
+}
+
 static void cp_button(uint32 y, int active)
 {
   display_set_fg_color(active ? ITEM_ACTIVE_COLOR : DARKGREY_COLOR);
@@ -76,8 +109,30 @@ static void cp_button(uint32 y, int active)
   display_draw_rounded_rect(UI_BAR_X, y, UI_BAR_W, UI_BTN_H, 2);
 }
 
+//The firmware links no C library (-nostdlib): a plain string compare
+static int cp_streq(const char *a, const char *b)
+{
+  while(*a && (*a == *b))
+  {
+    a++;
+    b++;
+  }
+
+  return *a == *b;
+}
+
 static void cp_value_button(uint32 y, const char *l1, const char *l2, const char *value, int active)
 {
+  if(ui_skin_on == 2)
+  {
+    //the second label line (Eye setup, Trace style) folds into the icon + one word: "setup" under the eye, "Trace" over the style
+    const uint16 *ic = cp_streq(l1, "Display") ? cp2_ic_display : cp_streq(l1, "Eye") ? cp2_ic_eye : cp_streq(l1, "Trace") ? cp2_ic_trace : cp2_ic_spec;
+    uint32         tn = cp_streq(l1, "Display") ? CP2_TONE_DISPLAY : CP2_TONE_ANALYSE;
+
+    cp2_key(y, active, ic, tn, cp_streq(l1, "Eye") ? l2 : l1, value, 0);
+    return;
+  }
+
   cp_button(y, active);
 
   display_set_fg_color(active ? BLACK_COLOR : WHITE_COLOR);
@@ -132,6 +187,12 @@ static void cp_analysis_button(int active)
   {
     //X-Y draws the Lissajous with its own line: Trace style does not apply there (fw 0.2.63, owner), grey and inert;
     //ui-sample: nor with Sample Peak, whose record is bars whatever the style (docs/plans/ui-rows.md 3.3)
+    if(ui_skin_on == 2)
+    {
+      cp2_key(UI_CTRL_ANALYSIS_Y, 0, cp2_ic_trace, CP2_TONE_ANALYSE, "Trace", ui_trace_names[scopesettings.ACQ_trace % UI_TRACE_COUNT], 1);
+      return;
+    }
+
     cp_button(UI_CTRL_ANALYSIS_Y, 0);
     display_set_fg_color(LIGHTGREY1_COLOR);
     cp_text_c(&font_2, CP_XC, UI_CTRL_ANALYSIS_Y + 4, "Trace");
@@ -146,6 +207,18 @@ static void cp_analysis_button(int active)
 //text while it is off (colour carries the state, the word stays "Grid"); orange while touched
 static void cp_grid_button(int active)
 {
+  if(ui_skin_on == 2)
+  {
+    uint32 tc = ui_skin_key(UI_BAR_X, UI_CTRL_GRID_Y, UI_BAR_W, UI_BTN_H, 9, 3, active, CP2_TONE_GRID);
+
+    ui_skin_icon(UI_BAR_X + 16, UI_CTRL_GRID_Y + 5, cp2_ic_grid, active ? BLACK_COLOR : scopesettings.gridenable ? CP2_TONE_GRID : SK_DIM);
+    display_set_font(&font_3);
+    display_set_fg_color(tc);
+    display_text(UI_BAR_X + (48 - ui_text_width(&font_3, "Grid")) / 2, UI_CTRL_GRID_Y + 19, "Grid");
+    ui_skin_led(UI_BAR_X + 14, UI_CTRL_GRID_Y + 40, 21, scopesettings.gridenable ? SK_GREEN : 0x00454D59);
+    return;
+  }
+
   uint32 fill = active ? ITEM_ACTIVE_COLOR : scopesettings.gridenable ? GREEN_COLOR : GREY_COLOR;
 
   display_set_fg_color(fill);
@@ -161,6 +234,29 @@ static void cp_grid_button(int active)
 //bar; pressed 1 = V+, 2 = V-
 static void cp_stepper(PCHANNELSETTINGS s, uint32 y, int pressed)
 {
+  if(ui_skin_on == 2)
+  {
+    //V+ and V- raised keys around a recessed channel well (the LED bar and the name in the channel colour, grey while the channel is off)
+    uint32 mid = y + UI_STEP_BAR_H, low = mid + UI_STEP_MID_H, tc, cc = s->enable ? s->color : SK_DIM;
+
+    display_set_fg_color(SK2_GROUND);
+    display_fill_rect(UI_BAR_X, y, UI_BAR_W, UI_STEP_H);
+
+    tc = ui_skin_key(UI_BAR_X, y, UI_BAR_W, UI_STEP_BAR_H, 8, 2, pressed == 1, CP2_TONE_DISPLAY);
+    display_set_font(&font_3);
+    display_set_fg_color(tc);
+    display_text(UI_BAR_X + (48 - ui_text_width(&font_3, "V+")) / 2, y + 6, "V+");
+
+    ui_skin_value_well(UI_BAR_X + 2, mid + 1, CP2_FACE_W, UI_STEP_MID_H - 2, 0);
+    display_set_fg_color(cc);
+    display_text(UI_BAR_X + 2 + (CP2_FACE_W - ui_text_width(&font_3, (const char *)s->buttontext)) / 2, mid + 5, (int8 *)s->buttontext);
+
+    tc = ui_skin_key(UI_BAR_X, low, UI_BAR_W, UI_STEP_BAR_H, 8, 2, pressed == 2, CP2_TONE_DISPLAY);
+    display_set_fg_color(tc);
+    display_text(UI_BAR_X + (48 - ui_text_width(&font_3, "V-")) / 2, low + 6, "V-");
+    return;
+  }
+
   uint32 mid = y + UI_STEP_BAR_H, low = mid + UI_STEP_MID_H;
 
   display_set_fg_color((pressed == 1) ? ITEM_ACTIVE_COLOR : GREY_COLOR);
@@ -179,7 +275,7 @@ static void cp_stepper(PCHANNELSETTINGS s, uint32 y, int pressed)
   display_set_fg_color((pressed == 2) ? BLACK_COLOR : WHITE_COLOR);
   cp_text_c(&font_3, CP_XC, low + 6, "V-");
   display_set_fg_color(BLACK_COLOR);
-  cp_text_c(&font_3, CP_XC, mid + 5, (const char *)s->buttontext);
+  cp_text_c(&font_3, CP_XC, mid + 5, (int8 *)s->buttontext);
 }
 
 void ctrl_page_draw(void)
@@ -422,10 +518,77 @@ static void cp_build(cp_fold *d)
   ui_fold_layout(&d->f, w, d->n, sep, anchor);
 }
 
+//Neumorphic (v5): the fold-out's rows as raised keys (the chosen one pushed in, a lit dot), values in wells, the panel a raised bezel round an
+//inset face. Same rectangles and hit areas. Event-drawn while the fold-out is open (not part of the scope pass)
+static void cp2_row_draw(const cp_row *r, uint32 rx, uint32 ry, uint32 rw)
+{
+  int    chosen = (r->kind == CP_ROW_CHOICE) && r->on;
+  uint32 ty = ry + (UI_FOLD_ROW_H - 16) / 2, tc, vw;
+
+  if(chosen)
+    tc = ui_skin_btn(rx, ry, rw, UI_FOLD_ROW_H, 8, 3, 2, 0, 0);
+  else
+    tc = ui_skin_btn(rx, ry, rw, UI_FOLD_ROW_H, 8, 3, 0, 0, 0);
+
+  switch(r->kind)
+  {
+    case CP_ROW_CHOICE:
+      cp_icon(r->icon, rx + 10, ry + 12);
+      display_set_fg_color(tc);
+      cp_text(&font_3, rx + (r->icon ? 46 : 14), ty, r->label);
+
+      if(chosen)
+        ui_skin_dot(rx + rw - 18, ry + UI_FOLD_ROW_H / 2 - 1, SK_GREEN);
+      break;
+
+    case CP_ROW_SWITCH:
+      scope_display_slide_button(rx + 8, ry + 11, r->on, GREEN_COLOR);
+      cp_icon(r->icon, rx + 60, ry + 4);
+      display_set_fg_color(r->dim ? SK_DIM : SK_TXT);
+      cp_text(&font_3, rx + UI_FOLD_TEXT_X, ry + 5, r->label);
+      display_set_fg_color(SK_DIM);
+      cp_text(&font_2, rx + UI_FOLD_TEXT_X, ry + 25, r->value);
+      break;
+
+    case CP_ROW_VALUE:
+      vw = ui_text_width(&font_3, r->value);
+      display_set_fg_color(r->dim ? SK_DIM : SK_TXT);
+      cp_text(&font_3, rx + UI_FOLD_VALUE_IN, ty, r->label);
+      ui_skin_value_well(rx + rw - UI_FOLD_VALUE_IN - vw - 8, ry + 8, vw + 14, UI_FOLD_ROW_H - 19, 0);
+      display_set_fg_color(r->dim ? SK_DIM : SK2_V_VERT);
+      cp_text_r(&font_3, rx + rw - UI_FOLD_VALUE_IN - 1, ty, r->value);
+      break;
+
+    case CP_ROW_VALUE2:
+      vw = ui_text_width(&font_3, r->value);
+      ui_skin_raised(rx + 4, ry + 4, 30, UI_FOLD_ROW_H - 8, 5, 2, SK2_FACE_T, SK2_FACE_B, SK2_GROUND);
+      ui_skin_raised(rx + rw - 34, ry + 4, 30, UI_FOLD_ROW_H - 8, 5, 2, SK2_FACE_T, SK2_FACE_B, SK2_GROUND);
+      display_set_fg_color(SK_TXT);
+      cp_text_c(&font_3, rx + 19, ty, "-");
+      cp_text_c(&font_3, rx + rw - 19, ty, "+");
+      cp_text(&font_3, rx + UI_FOLD_TWOWAY_IN, ty, r->label);
+      ui_skin_value_well(rx + rw - UI_FOLD_TWOWAY_IN - vw - 8, ry + 8, vw + 14, UI_FOLD_ROW_H - 19, 0);
+      display_set_fg_color(SK2_V_VERT);
+      cp_text_r(&font_3, rx + rw - UI_FOLD_TWOWAY_IN - 1, ty, r->value);
+      break;
+
+    default:
+      display_set_fg_color(SK_TXT);
+      cp_text_c(&font_3, rx + rw / 2, ty, r->label);
+      break;
+  }
+}
+
 static void cp_row_draw(const cp_row *r, uint32 rx, uint32 ry, uint32 rw)
 {
   int    chosen = (r->kind == CP_ROW_CHOICE) && r->on;
   uint32 ty = ry + (UI_FOLD_ROW_H - 16) / 2;
+
+  if(ui_skin_on == 2)
+  {
+    cp2_row_draw(r, rx, ry, rw);
+    return;
+  }
 
   display_set_fg_color(chosen ? GREEN_COLOR : LIGHTGREY_COLOR);
   display_fill_rounded_rect(rx, ry, rw, UI_FOLD_ROW_H, 3);
@@ -478,17 +641,26 @@ static void cp_fold_draw(const cp_fold *d)
   const ui_fold *f = &d->f;
   uint32 rx = ui_fold_row_x(f), rw = ui_fold_row_w(f), i;
 
+  if(ui_skin_on == 2)
+  {
+    ui_skin_raised(f->x, f->y, f->w, f->h, 10, 3, SK2_FACE_T, SK2_FACE_B, SK2_GROUND);
+    ui_skin_inset(f->x + 4, f->y + 4, f->w - 8 - 3, f->h - 8 - 3, 7, SK2_CARD_T, SK2_CARD_B);
+    display_set_fg_color(SK_LABEL);
+  }
+  else
+  {
   display_set_fg_color(DARKGREY_COLOR);
   display_fill_rect(f->x, f->y, f->w, f->h);
   display_set_fg_color(LIGHTGREY_COLOR);
   display_draw_rect(f->x, f->y, f->w, f->h);
 
   display_set_fg_color(LIGHTGREY2_COLOR);
+  }
   cp_text(&font_2, f->x + 10, f->y + 9, d->title);
 
   if(f->sep)
   {
-    display_set_fg_color(GREY_COLOR);
+    display_set_fg_color((ui_skin_on == 2) ? SK2_RIM_LT : GREY_COLOR);
     display_draw_horz_line(ui_fold_row_y(f, f->sep) - 9, rx, rx + rw - 1);
   }
 

@@ -549,6 +549,26 @@ void ui_skin_plot_frame(void)
 }
 
 //An LED dot in a round recessed socket, centred on cx, cy (the pill chips' indicator): a glow on the face, a 9 px socket, a 5 px lamp
+void ui_skin_icon(uint32 x, uint32 y, const uint16 *rows, uint32 colour)
+{
+  uint32 r, c, c0;
+
+  display_set_fg_color(colour);
+
+  for(r = 0; r < 12; r++)
+  {
+    for(c = 0; c < 16; c++)
+    {
+      if(!(rows[r] & (0x8000 >> c)))
+        continue;
+
+      for(c0 = c; (c < 16) && (rows[r] & (0x8000 >> c)); c++);
+
+      display_draw_horz_line(y + r, x + c0, x + c - 1);
+    }
+  }
+}
+
 void ui_skin_dot(uint32 cx, uint32 cy, uint32 colour)
 {
   uint32 glow = ui_skin_mix(SK2_FACE_B, colour, 40);

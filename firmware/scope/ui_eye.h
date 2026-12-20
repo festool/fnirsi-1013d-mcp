@@ -94,6 +94,8 @@ uint8       ui_eye_btn_action(int button, uint8 state);
 #define UI_EYE_STUDY_H        44
 #define UI_EYE_NOTE_X         12
 #define UI_EYE_NOTE_Y         410    //a refused step's reason (amber, 16 px), one line across the page
+#define UI_EYE_NOTE_H         20     //its cleared band (stock): reaches y 430, 4 px into the Auto setup row (y 426): a known stock overlap
+#define UI_EYE_NOTE_H_SKIN    16     //Neumorphic: the band the 16 px text needs, ends at y 426: no overlap
 #define UI_EYE_INFO_Y         393    //right column under its rows: what a change clears (13 px, one line)
 #define UI_EYE_INFO_DY        16
 #define UI_EYE_INFO_LINES     1

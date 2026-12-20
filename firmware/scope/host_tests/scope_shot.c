@@ -27,6 +27,8 @@
 #include "eye_view.h"
 #include "eye_core.h"
 #include "ui_settings.h"
+#include "ui_ctrl.h"
+#include "ctrl_page.h"
 
 
 void scope_draw_grid(void);
@@ -100,9 +102,31 @@ static void tg_snap(const char *name)
   fclose(f);
 }
 
+static int         ctrlpage, foldrun, fold_done, moveslow;
+
+//The CTRL page's Eye setup key shows the data rate of the configuration (the host has no pc_hal)
+void pc_hal_eye_cfg_get(eye_cfg *c)
+{
+  eye_cfg_defaults(c, EYE_PROBE_DIFF);
+  c->nominal_bps = 500000; c->data_bps = 2000000; c->phase = EYE_PHASE_DATA;
+}
+
 long tp_i2c_read_status(void)
 {
   havetouch = 0;
+
+  //fold: the CTRL page's Display fold-out is open (ctrl_page_touch): snapshot it, then tap outside it (it closes)
+  if(foldrun)
+  {
+    if(!fold_done)
+    {
+      fold_done = 1;
+      tg_snap("fold");
+      xtouch = 100; ytouch = 100; havetouch = 1;
+    }
+
+    return 0;
+  }
 
   switch(tg_step++)
   {
@@ -180,6 +204,9 @@ int main(int argc, char **argv)
     else if(!strcmp(argv[i], "skin2")) ui_skin_on = 2;
     else if(!strcmp(argv[i], "toggle")) mode = 3;
     else if(!strcmp(argv[i], "toggleeye")) mode = 4;
+    else if(!strcmp(argv[i], "ctrl")) ctrlpage = 1;
+    else if(!strcmp(argv[i], "slow")) moveslow = 1;
+    else if(!strcmp(argv[i], "fold")) { ctrlpage = 1; foldrun = 1; }
     else if(!strncmp(argv[i], "out=", 4)) tg_prefix = argv[i] + 4;
   }
 
@@ -190,6 +217,8 @@ int main(int argc, char **argv)
   display_set_screen_buffer((uint16 *)maindisplaybuffer);
   display_set_bg_color(BLACK_COLOR);
   defaults();
+  if(ctrlpage) scopesettings.rightmenustate = 1;
+  scopesettings.movespeed = moveslow;
   memset(maindisplaybuffer, 0, sizeof(maindisplaybuffer));
 
   if(mode == 3)
@@ -277,6 +306,13 @@ int main(int argc, char **argv)
       return tg_run(tg_prefix ? tg_prefix : "/tmp/hb/tg", 1);
     eye_view_display();
     scope_setup_main_screen();
+  }
+
+  if(foldrun)
+  {
+    if(!tg_prefix) tg_prefix = "/tmp/hb/fold";
+    xtouch = 760; ytouch = UI_CTRL_DISPLAY_Y + 10;
+    ctrl_page_touch();
   }
 
   fwrite(maindisplaybuffer, 2, 800 * 480, stdout);

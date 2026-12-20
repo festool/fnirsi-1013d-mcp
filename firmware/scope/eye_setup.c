@@ -33,19 +33,39 @@ static eye_cfg     es_cfg;
 static const char *es_note;
 static ui_eye_pre  es_pre;
 
+//Neumorphic (v5): the accent colour of each row's group (Bus, Eye and mask, Display, Auto setup), the same rule for the group title dots
+#define ES_ACC_BUS      0x005CC8F0
+#define ES_ACC_EYE      0x00FFB040
+#define ES_ACC_DISPLAY  0x00C08CFF
+#define ES_ACC_AUTO     0x0070E0A0
+
+static uint32 es_accent(int row)
+{
+  if(row == UI_EYE_R_AUTO)
+    return ES_ACC_AUTO;
+
+  if(row == UI_EYE_R_DISPLAY || row == UI_EYE_R_GUIDES || row == UI_EYE_R_TRACE)
+    return ES_ACC_DISPLAY;
+
+  return (row >= UI_EYE_R_THRESHOLD && row <= UI_EYE_R_MARGIN) ? ES_ACC_EYE : ES_ACC_BUS;
+}
+
 static void es_row(int row, int part, int pressed)
 {
   const ui_eye_row *r = &ui_eye_rows[row];
   char              v[24];
   int               tone = ui_eye_value(row, &es_cfg, v);
 
+  ui_page_accent(es_accent(row));
   ui_page_row(r->x, r->y, r->label, v, tone, r->kind == UI_EYE_K_STEP, part, pressed);
+  ui_page_accent(0);
 }
 
 static void es_note_line(void)
 {
+  //v5 draws the note 16 px high: the stock 20 px reached 4 px into the Auto setup row (y 426), see UI_EYE_NOTE_H_SKIN
   display_set_fg_color(ui_skin_ground());
-  display_fill_rect(UI_EYE_NOTE_X, UI_EYE_NOTE_Y, 800 - 2 * UI_EYE_NOTE_X, 20);
+  display_fill_rect(UI_EYE_NOTE_X, UI_EYE_NOTE_Y, 800 - 2 * UI_EYE_NOTE_X, ui_skin_on == 2 ? UI_EYE_NOTE_H_SKIN : UI_EYE_NOTE_H);
 
   if(es_note)
     ui_page_text(UI_EYE_NOTE_X + 2, UI_EYE_NOTE_Y, ORANGE_COLOR, 16, es_note);
@@ -58,7 +78,12 @@ static void es_page(void)
   ui_page_header(ui_eye_title, 0);
 
   for(i = 0; i < UI_EYE_GROUPS; i++)
-    ui_page_text(ui_eye_groups[i].x + 2, ui_eye_groups[i].y, UI_PAGE_TEXT_DIM, 13, ui_eye_groups[i].title);
+  {
+    if(ui_skin_on == 2)
+      ui_page_group(ui_eye_groups[i].x, ui_eye_groups[i].y, i ? ES_ACC_EYE : ES_ACC_BUS, ui_eye_groups[i].title);
+    else
+      ui_page_text(ui_eye_groups[i].x + 2, ui_eye_groups[i].y, UI_PAGE_TEXT_DIM, 13, ui_eye_groups[i].title);
+  }
 
   for(i = 0; i < UI_EYE_ROWS; i++)
     es_row(i, UI_SET_P_ROW, 0);
@@ -66,8 +91,11 @@ static void es_page(void)
   for(i = 0; i < UI_EYE_INFO_LINES; i++)
     ui_page_text(UI_SET_COL1_X + 2, UI_EYE_INFO_Y + i * UI_EYE_INFO_DY, UI_PAGE_TEXT_DIM, 13, ui_eye_info[i]);
 
+  ui_page_accent(ES_ACC_EYE);
   ui_page_button(UI_EYE_DEF_X, UI_EYE_DEF_Y, UI_EYE_DEF_W, UI_EYE_DEF_H, ui_eye_defaults_label, 0);
+  ui_page_accent(ES_ACC_DISPLAY);
   ui_page_button(UI_EYE_STUDY_X, UI_EYE_STUDY_Y, UI_EYE_STUDY_W, UI_EYE_STUDY_H, ui_eye_study_label, 0);   //fw 0.4.18
+  ui_page_accent(0);
   es_note_line();
 }
 
