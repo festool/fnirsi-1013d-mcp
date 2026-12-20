@@ -23,6 +23,7 @@
 #include "ui_eye.h"
 #include "eye_view.h"
 #include "eye_study.h"
+#include "ui_skin.h"
 
 extern DISPLAYDATA displaydata;          //display_lib.c: current buffers, colours, font
 
@@ -41,7 +42,7 @@ static void es_row(int row, int part, int pressed)
 
 static void es_note_line(void)
 {
-  display_set_fg_color(BLACK_COLOR);
+  display_set_fg_color(ui_skin_ground());
   display_fill_rect(UI_EYE_NOTE_X, UI_EYE_NOTE_Y, 800 - 2 * UI_EYE_NOTE_X, 20);
 
   if(es_note)

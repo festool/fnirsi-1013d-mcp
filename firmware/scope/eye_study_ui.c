@@ -16,6 +16,7 @@
 #include "ui_fmt.h"
 #include "ui_settings.h"
 #include "eye_study.h"
+#include "ui_skin.h"
 
 #define ES_GREY_TEXT   0x00707070
 
@@ -46,6 +47,10 @@ void eye_study_draw(int page, int pressed)
 
   es_page = page;
   ui_page_header("Study", eye_study_header(h, page));
+
+  //Skin: the lines sit in a recessed reading well
+  if(ui_skin_on)
+    ui_skin_inset(6, 56, 788, ES_LEGEND_Y - 60, 10, SK_WELL_T, SK_WELL_B);
 
   if(pressed == ES_B_BACK)
     ui_page_back(1);

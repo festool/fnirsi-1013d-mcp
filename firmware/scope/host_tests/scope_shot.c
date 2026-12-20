@@ -1,0 +1,161 @@
+// scope_shot.c - the Scope screen (menu.c's chrome, scope_functions.c's cards) and the CAN FD eye screen (eye_view.c) rendered
+// on the host by the firmware's own drawing code, with the UI skin (ui_skin.c) switched on or off. UI restyle PROTOTYPE; not part
+// of "all". Nothing here runs on the device.
+//
+// args:   scope | eye | eyeov   [skin0 | skin1]   (default skin1)
+// stdin:  for eye / eyeov: the eye_cli input blob ("EYE1", ...), as eye_shot.c reads it
+// stdout: the 800 x 480 RGB565 screen (little-endian u16), row-major
+//
+// The plot area of the scope screen is a synthetic trace (the real acquisition is not on the host); the chrome is the real code.
+// Link note: -Wl,--unresolved-symbols=ignore-all, as study_shot; the render never calls what is unresolved.
+
+#include <stdio.h>
+#include <stdint.h>
+#include <string.h>
+#include <stdlib.h>
+#include <math.h>
+
+#include "types.h"
+#include "variables.h"
+#include "display_lib.h"
+#include "ui_skin.h"
+#include "ui_fmt.h"
+#include "ui_meas.h"
+#include "scope_functions.h"
+#include "menu.h"
+#include "eye_view.h"
+#include "eye_core.h"
+
+
+void scope_draw_grid(void);
+void scope_draw_grid_lines(void);
+
+static void line_trace(uint32 color, double amp, double off, double phase)
+{
+  int x, py = -1;
+
+  display_set_fg_color(color);
+  for(x = 2; x < 728; x++)
+  {
+    double t = fmod((x + phase) / 242.0, 1.0), v;
+    int    y;
+
+    v = (t < 0.5) ? (1.0 - exp(-t * 14.0)) : (exp(-(t - 0.5) * 14.0));
+    y = (int)(off - amp * v + ((x * 7919) % 5) - 2 * 0.0);
+    if(py >= 0)
+      display_draw_line(x - 1, py, x, y);
+    py = y;
+  }
+}
+
+static uint32_t rd32(const uint8_t *p) { return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24); }
+
+static void defaults(void)
+{
+  memset(&scopesettings, 0, sizeof(scopesettings));
+  memset(&fpgasettings, 0, sizeof(fpgasettings));
+  ui_ms_scope_defaults(scopesettings.measuresstate[0]);
+  ui_ms_scope_defaults(scopesettings.measuresstate[1]);
+  scopesettings.channel1.enable = 1; scopesettings.channel2.enable = 1;
+  scopesettings.channel1.magnification = 1; scopesettings.channel2.magnification = 1;
+  scopesettings.triggermode = 0; scopesettings.triggeredge = 0; scopesettings.triggerchannel = 0;
+  scopesettings.triggerhorizontalposition = 357; scopesettings.rightmenustate = 0;
+  fpgasettings.gen_freq = 1000; fpgasettings.gen_duty = 50; fpgasettings.gen_enable = 1;
+  scopesettings.channel1.color = CHANNEL1_COLOR;  scopesettings.channel1.buttonxpos = CH1_BUTTON_XPOS;
+  scopesettings.channel1.touchedcolor = CH1_TOUCHED_COLOR; scopesettings.channel1.buttontext = "CH1";
+  scopesettings.channel2.color = CHANNEL2_COLOR;  scopesettings.channel2.buttonxpos = CH2_BUTTON_XPOS;
+  scopesettings.channel2.touchedcolor = CH2_TOUCHED_COLOR; scopesettings.channel2.buttontext = "CH2";
+  scopesettings.channel1.coupling = 0; scopesettings.channel2.coupling = 0;
+  scopesettings.channel1.displayvoltperdiv = 2; scopesettings.channel2.displayvoltperdiv = 2;
+  scopesettings.runstate = 1;                //"RUN" chip / STOP button
+  scopesettings.samplerate = 7; scopesettings.timeperdiv = 18;
+  scopesettings.batterychargelevel = 17; scopesettings.batterycharging = 0;
+  scopesettings.gridbrightness = 25; scopesettings.gridenable = 1;
+  scopesettings.screenbrightness = 100;
+}
+
+int main(int argc, char **argv)
+{
+  int  mode = 0, i;
+  uint8_t hdr[16], cfgb[EYE_CFG_LEN], lb[1024];
+
+  for(i = 1; i < argc; i++)
+  {
+    if(!strcmp(argv[i], "eye")) mode = 1;
+    else if(!strcmp(argv[i], "eyeov")) mode = 2;
+    else if(!strcmp(argv[i], "skin0")) ui_skin_on = 0;
+    else if(!strcmp(argv[i], "skin1")) ui_skin_on = 1;
+  }
+
+  display_set_dimensions(SCREEN_WIDTH, SCREEN_HEIGHT);
+  display_set_screen_buffer((uint16 *)maindisplaybuffer);
+  display_set_bg_color(BLACK_COLOR);
+  defaults();
+  memset(maindisplaybuffer, 0, sizeof(maindisplaybuffer));
+
+  if(mode == 0)
+  {
+    //One scope pass as the firmware does it: plot area + cards into displaybuffertmp, one rectangle copied to the screen
+    uint32 x, y;
+    int    n[2] = { 3, 3 }, shown[2] = { 1, 1 }, cap[2], slot0[2], ch;
+    static const char *nm[3] = { "Freq", "Vpp", "Vavg" };
+    static const char *v1[3] = { "1.000kHz", "1.68V", "-120mV" };
+    static const char *v2[3] = { "1.000kHz", "1.52V", "-96mV" };
+
+    memset(displaybuffertmp, 0, sizeof(displaybuffertmp));
+    display_set_screen_buffer(displaybuffertmp);
+    scope_draw_grid();
+    line_trace(CHANNEL2_COLOR, 120, 330, 40);
+    line_trace(CHANNEL1_COLOR, 135, 322, 30);
+
+    ui_ms_scope_layout(n, shown, cap, slot0);
+    for(ch = 0; ch < 2; ch++)
+      for(i = 0; i < 3; i++)
+      {
+        ui_ms_scope_place(i, cap[ch], slot0[ch], &x, &y);
+        scope_draw_card(x, y, ch ? CHANNEL2_COLOR : CHANNEL1_COLOR, nm[i], ch ? v2[i] : v1[i]);
+      }
+
+    display_set_screen_buffer((uint16 *)maindisplaybuffer);
+    display_set_source_buffer(displaybuffertmp);
+    display_copy_rect_to_screen(2, 48, 728, 432);
+    scope_setup_main_screen();
+  }
+  else
+  {
+    eye_state *e;
+    eye_cfg    c;
+    uint32_t   n, ps, ncap;
+    static uint8_t ch1[EYE_MAX_SAMPLES], ch2[EYE_MAX_SAMPLES];
+    int16_t    lut1[256], lut2[256];
+
+    if((fread(hdr, 1, 16, stdin) != 16) || memcmp(hdr, "EYE1", 4) || (fread(cfgb, 1, sizeof(cfgb), stdin) != sizeof(cfgb)) ||
+       (fread(lb, 1, sizeof(lb), stdin) != sizeof(lb)))
+      return 2;
+
+    n = rd32(hdr + 4); ps = rd32(hdr + 8); ncap = rd32(hdr + 12);
+    for(i = 0; i < 256; i++)
+    {
+      lut1[i] = (int16_t)(lb[2 * i] | (lb[2 * i + 1] << 8));
+      lut2[i] = (int16_t)(lb[512 + 2 * i] | (lb[512 + 2 * i + 1] << 8));
+    }
+
+    e = eye_view_engine();
+    eye_cfg_unpack(&c, cfgb);
+    c.auto_status = cfgb[63];
+    eye_set_cfg(e, &c);
+    e->state = EYE_ST_RUNNING;
+    for(i = 0; i < (int)ncap; i++)
+    {
+      if((fread(ch1, 1, n, stdin) != n) || (fread(ch2, 1, n, stdin) != n))
+        return 2;
+      eye_add_capture(e, ch1, ch2, n, ps, lut1, lut2);
+    }
+    e->q_overlay = (mode == 2);
+    eye_view_display();
+    scope_setup_main_screen();
+  }
+
+  fwrite(maindisplaybuffer, 2, 800 * 480, stdout);
+  return 0;
+}

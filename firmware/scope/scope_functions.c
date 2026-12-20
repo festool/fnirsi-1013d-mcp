@@ -19,6 +19,7 @@
 #include "pc_hooks.h"
 #include "spec_fmt.h"
 #include "ui_fmt.h"
+#include "ui_skin.h"
 #include "ui_meas.h"
 #include "ui_settings.h"
 #include "spectrum.h"
@@ -3600,12 +3601,27 @@ void scope_draw_card(uint32 x, uint32 y, uint32 color, const char *name, const c
 {
   uint32 cw = ui_card_chip_w(&font_2, name);
 
+  if(ui_skin_on)
+  {
+    //The cards are redrawn on every scope pass (inside the 728 x 432 copy rectangle): the frame is a cached bitmap, copied; the
+    //name block is two small gradient fills
+    static uint16        store[UI_CARD_W * UI_CARD_H];
+    static ui_skin_cache cache;
+
+    ui_skin_cache_raised(&cache, store, UI_CARD_W, UI_CARD_H, 4, 2, SK_FACE_T, SK_FACE_B, BLACK_COLOR, 0, 1);
+    ui_skin_blit(&cache, x, y);
+    ui_skin_rrect(x + 1, y + 1, cw, UI_CARD_H - 3, 3, ui_skin_gloss_top(color), ui_skin_gloss_bot(color));
+    ui_skin_rrect(x + cw - 3, y + 1, 4, UI_CARD_H - 3, 0, ui_skin_mix(ui_skin_gloss_top(color), ui_skin_gloss_bot(color), 128), ui_skin_gloss_bot(color));
+  }
+  else
+  {
   display_set_fg_color(GREY_COLOR);
   display_fill_rounded_rect(x, y, UI_CARD_W, UI_CARD_H, 2);
 
   display_set_fg_color(color);
   display_fill_rounded_rect(x, y, cw, UI_CARD_H, 2);
   display_fill_rect(x + cw - 2, y, 2, UI_CARD_H);
+  }
 
   //Name in black, value in white
   display_set_font(&font_2);

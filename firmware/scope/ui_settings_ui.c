@@ -21,6 +21,7 @@
 #include "variables.h"
 #include "ui_fmt.h"
 #include "ui_settings.h"
+#include "ui_skin.h"
 
 extern DISPLAYDATA displaydata;          //display_lib.c: current buffers, colours, font
 
@@ -72,6 +73,16 @@ static void button(uint32 x, uint32 y, uint32 w, uint32 h, const char *label, ui
 {
   PFONTDATA font = label[1] ? &font_3 : &font_5;
 
+  if(ui_skin_on)
+  {
+    //Raised pill, pushed in (inset, orange label) while pressed; the stock fills pick the face: navy, the red one for a destructive button
+    uint32 big = (h >= 40), ft = (fill == C_RED_FILL) ? 0x00803838 : SK_NAVY_T, fb = (fill == C_RED_FILL) ? 0x00482222 : SK_NAVY_B;
+    uint32 tc = ui_skin_btn(x, y, w, h, big ? 10 : 6, big ? 3 : 2, pressed, ft, fb);
+
+    text_centred(x, w - (big ? 3 : 2), y + (h - (label[1] ? 16 : 24)) / 2 - 1, tc, font, label);
+    return;
+  }
+
   box(x, y, w, h, pressed ? C_PRESSED : fill, pressed ? C_PRESSED : edge);
   text_centred(x, w, y + (h - (label[1] ? 16 : 24)) / 2, pressed ? BLACK_COLOR : WHITE_COLOR, font, label);
 }
@@ -122,7 +133,7 @@ void ui_page_back(int pressed)
 
 void ui_page_header(const char *title, const char *subtitle)
 {
-  display_set_fg_color(BLACK_COLOR);
+  display_set_fg_color(ui_skin_ground());
   display_fill_rect(0, 0, 800, 480);
 
   text_at(12, 14, WHITE_COLOR, &font_5, title);
@@ -131,6 +142,16 @@ void ui_page_header(const char *title, const char *subtitle)
     text_at(130, 20, C_TEXT_DIM, &font_2, subtitle);
 
   ui_page_back(0);
+
+  if(ui_skin_on)
+  {
+    //The header band's lower edge: a dark groove with a lit lip under it
+    display_set_fg_color(0x00080A0D);
+    display_draw_horz_line(UI_SET_HDR_H - 2, 0, 799);
+    display_set_fg_color(0x00363F4B);
+    display_draw_horz_line(UI_SET_HDR_H - 1, 0, 799);
+    return;
+  }
 
   display_set_fg_color(C_ROW_EDGE);
   display_draw_horz_line(UI_SET_HDR_H - 1, 0, 799);
@@ -142,6 +163,41 @@ void ui_page_row(uint32 x, uint32 y, const char *label, const char *value, int t
 {
   uint32 right = x + UI_SET_ROW_W - 12;
   uint32 mx;
+
+  if(ui_skin_on)
+  {
+    //A raised card; the steppers stand beside it as their own raised pills, the value sits in a recessed well. Same footprint,
+    //same text positions, same hit areas as the stock row
+    uint32 vw = ui_text_width(&font_3, value), cw = UI_SET_ROW_W;
+    int    inrow = pressed && (part == UI_SET_P_ROW);
+
+    if(step)
+    {
+      mx    = x + UI_SET_ROW_W - 2 * UI_SET_STEP_W - UI_SET_STEP_GAP - 2;
+      right = mx - 10;
+      cw    = mx - x + 2;
+    }
+
+    if(inrow)
+      ui_skin_inset(x, y, cw - 3, UI_SET_ROW_H - 3, 9, 0x0014181E, 0x00232A33);
+    else
+      ui_skin_raised(x, y, cw, UI_SET_ROW_H, 9, 3, 0x00353E4A, 0x0029303A, SK_BG);
+
+    text_at(x + 12, y + 16, (tone == UI_SET_T_NA) ? C_TEXT_DIM : WHITE_COLOR, &font_3, label);
+
+    if(vw)
+      ui_skin_inset(right - vw - 8, y + 8, vw + 14, 28, 7, SK_WELL_T, SK_WELL_B);
+
+    if(step)
+    {
+      button(mx, y + 2, UI_SET_STEP_W, UI_SET_STEP_H, "-", C_BTN_FILL, C_BTN_EDGE, pressed && (part == UI_SET_P_MINUS));
+      button(mx + UI_SET_STEP_W + UI_SET_STEP_GAP, y + 2, UI_SET_STEP_W, UI_SET_STEP_H, "+", C_BTN_FILL, C_BTN_EDGE,
+             pressed && (part == UI_SET_P_PLUS));
+    }
+
+    text_at(right - vw, y + 16, tone_colour(tone), &font_3, value);
+    return;
+  }
 
   box(x, y, UI_SET_ROW_W, UI_SET_ROW_H, (pressed && (part == UI_SET_P_ROW)) ? C_BTN_EDGE : C_ROW_FILL, C_ROW_EDGE);
   text_at(x + 12, y + 16, (tone == UI_SET_T_NA) ? C_TEXT_DIM : WHITE_COLOR, &font_3, label);
