@@ -1143,12 +1143,12 @@ render without it at y >= 435 except the Quality button's own highlight (x 462 .
 | 152 cm 5M | 12 | ok | 3.960 / 1.612 (2.348) | 2.778 / 2.701 | 2.786 / 2.739 | 80 / 100 | none | 0 | 230 / 0, 187.5 ns |
 | 152 cm 8M | 12 | ok | 3.961 / 1.610 (2.351) | 2.778 / 2.701 | 2.785 / 2.739 | 80 / 100 | none | 0 | 386 / 0, 111.1 ns |
 | 6.30 m 2M | 12 | ok | 3.968 / 1.619 (2.349) | 2.787 / 2.726 | 2.794 / 2.757 | 40 / 100 | reflection_step | 0 | 95 / 0, 433.6 ns |
-| 6.30 m 5M | 12 | ok | 3.966 / 1.627 (2.339) | 2.798 / 2.733 | 2.796 / 2.766 | 40 / 100 | reflection_step | 0 | 225 / 0, 132.6 ns |
-| 6.30 m 8M | 12 | ok | 3.964 / 1.650 (2.314) | 2.811 / 2.749 | 2.807 / 2.780 | 40 / 100 | reflection_step | 0 | 304 / 0, 56.0 ns |
+| 6.30 m 5M | 12 | ok | 3.966 / 1.627 (2.339) | 2.798 / 2.733 | 2.796 / 2.766 | 40 / 100 | none | 0 | 225 / 0, 132.6 ns |
+| 6.30 m 8M | 12 | ok | 3.964 / 1.650 (2.314) | 2.811 / 2.749 | 2.807 / 2.780 | 40 / 100 | none | 0 | 304 / 0, 56.0 ns |
 | one termination 2M | 12 | ok | 4.281 / 1.297 (2.984) | 2.786 / 2.717 | 2.789 / 2.752 | 40 / 80 | termination_high, reflection_step | 0 | 114 / 0, 345.1 ns |
 | dead bus 8M | 44 | N/A - no signal | no dominant state | 2.827 / 2.731 | - / 2.779 | - / 140 | no_signal | 0 | 0 / 0 |
 | 152 cm 8M, then 40 dead records | 52 | N/A - no signal | 3.961 / 1.610 (2.351) | 2.820 / 2.727 | 2.785 / 2.774 | 80 / 140 | no_signal, events | 1 (no_signal) | 386 / 0 |
-| rate lock 5M (a bus that is not at 5M) | 12 | N/A - rate mismatch | 4.205 / 1.335 (2.870) | 2.874 / 2.772 | 2.770 / 2.823 | 120 / 320 | rate_mismatch, termination_high, common_mode, reflection_step | 0 | 0 / 0 |
+| rate lock 5M (a bus that is not at 5M) | 12 | N/A - rate mismatch | 4.205 / 1.335 (2.870) | 2.874 / 2.772 | 2.770 / 2.823 | 120 / 320 | rate_mismatch, termination_high, common_mode | 0 | 0 / 0 |
 
 Recessive width, 0.4.17 against 0.4.19 on the complete sets (Python engine; the 152 cm line `short1m_2026-12-20`, the 6.30 m line `long630_fw0.4.18_2026-12-20`, 120 records per rate, n / min / mean / max ns):
 
@@ -1164,7 +1164,7 @@ Recessive width, 0.4.17 against 0.4.19 on the complete sets (Python engine; the 
 | unverified-termination 5M (rate lock) | 1880 | 0 (rate mismatch: no bit grid, nothing counted) | 0 |
 | unverified-termination 8M (dead bus) | 0 | 0 | 0 |
 
-Observations to keep honest: the hint `reflection_step` also fires on the **healthy** 6.30 m line (a real step at the line's far end, 2M points at about 6.3 m) and on the one-termination line: it points at an impedance step, not at a fault, and a long healthy line can show one;
+Observations to keep honest: the hint `reflection_step` also fires on the **healthy** 6.30 m line at 2M (a real step at the line's far end, pointing at about 6.3 m) and on the one-termination line; above 2 Mbit/s it never fires (no step is detected there; the first 0.4.19 build fired it on every healthy bus at 5M and 8M, found on the bench and fixed before the push): it points at an impedance step, not at a fault, and a long healthy line can show one;
 `termination_high` is the one that separates one termination (dd 2.98 V) from two (dd 2.34 V, hint threshold 2.70 V). The common mode and the swap hint were exercised on the noisy rate-lock set and synthetically only; no bench set has swapped probes.
 
 **Tests.** C: `test_eye.c` `test_install_check` (healthy lines and the guard, one termination, extra load, a dominant common-mode shift, swapped channels, 31 versus 32 dead records, the closing event, reopening without an event, a bus that was never alive, a level step event
