@@ -239,7 +239,14 @@ int eye_cfg_merge(const eye_cfg *cur, uint32_t mask, uint32_t req_effects, const
       n.rate_hand = 1;
   }
   if(mask & EYE_M_PHASE)
+  {
+    //fw 0.4.7: a phase chosen on its own is by hand (Auto setup keeps it); one that comes with a rate change (the setup
+    //page's rate row leaves no data phase) is a consequence, not a choice
+    if((req->phase != n.phase) && !(mask & EYE_M_RATES))
+      n.flags |= EYE_FLAG_PHASE_HAND;
+
     n.phase = req->phase;
+  }
   if(mask & EYE_M_PROBE)
     n.probe = req->probe;
   if(mask & EYE_M_CLOCK)
@@ -266,6 +273,17 @@ int eye_cfg_merge(const eye_cfg *cur, uint32_t mask, uint32_t req_effects, const
   }
   if(mask & EYE_M_MASK)
   {
+    //fw 0.4.7: a centre or half height moved away from the probe's defaults is set by hand (Auto setup keeps the mask);
+    //back at the defaults hands it to Auto setup again. Unchanged values leave the mark as it is
+    if((req->mask_vc_mv != n.mask_vc_mv) || (req->mask_hh_mv != n.mask_hh_mv))
+    {
+      eye_cfg d;
+
+      eye_cfg_defaults(&d, n.probe);
+      n.flags = (uint8_t)((req->mask_vc_mv == d.mask_vc_mv) && (req->mask_hh_mv == d.mask_hh_mv) ?
+                          (n.flags & ~EYE_FLAG_MASK_HAND) : (n.flags | EYE_FLAG_MASK_HAND));
+    }
+
     n.mask_shape      = req->mask_shape;
     n.mask_hw_pm      = req->mask_hw_pm;
     n.mask_corner_pm  = req->mask_corner_pm;
@@ -1158,6 +1176,16 @@ uint8_t eye_auto_levels(const eye_cfg *cur, int32_t lo_mv, int32_t hi_mv, eye_cf
   n.v_min_mv      = (int16_t)((vmin < -32700) ? -32700 : vmin);
   n.v_max_mv      = (int16_t)((vmax > 32700) ? 32700 : vmax);
 
+  //fw 0.4.7: a mask nobody set by hand follows the levels: centred on the threshold, half height 15 % of the swing (the
+  //default 700 mV / 300 mV sat on a bus whose middle rail was near 0.8 V and every bit hit it)
+  if(!(cur->flags & EYE_FLAG_MASK_HAND))
+  {
+    int32_t hh = (int32_t)eye_div_round((int64_t)a * EYE_AUTO_MASK_HH_PCT, 100);
+
+    n.mask_vc_mv = (int16_t)thr;
+    n.mask_hh_mv = (uint16_t)((hh < 10) ? 10 : (hh > 5000) ? 5000 : hh);
+  }
+
   if(eye_cfg_check(&n) >= 0)
     return 0;
 
@@ -1314,6 +1342,19 @@ int eye_rate_pick(const eye_rate_acc *a, uint32_t nominal_bps, uint32_t *bps, in
 //A rate that differs from the configured one replaces it and the map and counters start again (nothing folded on the
 //wrong grid stays); one set by hand is kept and the difference is the failure. Few edges for EYE_RATE_GIVEUP captures,
 //no standard rate within 5 % and a disagreement with a hand-set rate set EYE_AUTO_RATE_FAIL; either way measuring ends.
+//fw 0.4.7: the data rate is confirmed on the bus, so the data phase has traffic: show it unless the phase was chosen by hand.
+//Returns 1 when the phase changed (the map and counters start again)
+static int auto_phase(eye_cfg *c)
+{
+  if((c->phase == EYE_PHASE_NOMINAL) && !(c->flags & EYE_FLAG_PHASE_HAND) && c->data_bps && (c->data_bps > c->nominal_bps))
+  {
+    c->phase = EYE_PHASE_DATA;
+    return 1;
+  }
+
+  return 0;
+}
+
 static void auto_rate_step(eye_state *s, uint32_t m, uint32_t sample_ps)
 {
   eye_cfg *c = &s->cfg;
@@ -1338,12 +1379,22 @@ static void auto_rate_step(eye_state *s, uint32_t m, uint32_t sample_ps)
     if(bps == c->data_bps)
     {
       c->auto_status = (uint8_t)(st & ~EYE_AUTO_MEASURING);       //the configured rate is the bus's
+
+      if(auto_phase(c))
+      {
+        eye_clear_map(s);
+        eye_clear_counts(s);
+      }
+
       return;
     }
 
     nc.data_bps    = bps;
     eye_preset_follow(&nc, c->nominal_bps, c->data_bps);          //the rate's preset, the same path as a rate change
     nc.auto_status = (uint8_t)(st & ~EYE_AUTO_MEASURING);
+
+    if(!c->rate_hand)
+      (void)auto_phase(&nc);                                       //only a rate Auto setup wrote is confirmed by the bus
 
     if(c->rate_hand)
       why = EYE_RATE_WHY_HAND;

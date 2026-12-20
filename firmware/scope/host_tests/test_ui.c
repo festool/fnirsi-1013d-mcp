@@ -3272,6 +3272,7 @@ static void test_eye_steps(void)
     T_EQ(ui_eye_auto_text(&c, 0, t), UI_EYE_AT_WARN); T_STR(t, "Auto setup: no signal found; levels left as set");
 
     //Levels set: the data rate (P3) follows: measuring, found (auto / matches a hand-set one), set by hand, not read
+    c.flags |= EYE_FLAG_MASK_HAND;                        //(the mask Auto setup centres has its own cases below)
     c.auto_status = EYE_AUTO_PRESET | EYE_AUTO_LEVELS | EYE_AUTO_TRIGGER | EYE_AUTO_MEASURING;
     c.threshold_mv = 1046; c.hysteresis_mv = 209;
     T_EQ(ui_eye_auto_text(&c, 0, t), UI_EYE_AT_INFO);
@@ -3300,6 +3301,43 @@ static void test_eye_steps(void)
     T_STR(t, "Auto setup: Th 1.05 V, hyst 0.21 V; bus rate differs, kept 2M");
     T_EQ(ui_eye_auto_text(&c, 0, t), UI_EYE_AT_WARN);
     T_STR(t, "Auto setup: Th 1.05 V, hyst 0.21 V; data rate unknown, kept 2M");
+
+    //fw 0.4.7: the mask Auto setup centred and the phase it chose are named; set by hand they are not
+    c.flags = 0; c.threshold_mv = 1200; c.hysteresis_mv = 220; c.data_bps = 8000000; c.rate_hand = 0;
+    c.auto_status = EYE_AUTO_PRESET | EYE_AUTO_LEVELS | EYE_AUTO_TRIGGER;
+    T_EQ(ui_eye_auto_text(&c, 0, t), UI_EYE_AT_INFO);
+    T_STR(t, "Auto setup: Th 1.20 V, hyst 0.22 V, trigger set, data 8M (auto), mask auto");
+    c.phase = EYE_PHASE_DATA;
+    ui_eye_auto_text(&c, 0, t);
+    T_STR(t, "Auto setup: Th 1.20 V, hyst 0.22 V, trigger set, data 8M (auto), phase data, mask auto");
+    c.flags = EYE_FLAG_PHASE_HAND;
+    ui_eye_auto_text(&c, 0, t);
+    T_STR(t, "Auto setup: Th 1.20 V, hyst 0.22 V, trigger set, data 8M (auto), mask auto");
+    c.flags = EYE_FLAG_MASK_HAND; c.phase = EYE_PHASE_DATA;
+    ui_eye_auto_text(&c, 0, t);
+    T_STR(t, "Auto setup: Th 1.20 V, hyst 0.22 V, trigger set, data 8M (auto), phase data");
+    c.mask_shape = EYE_MASK_OFF; c.flags = 0;
+    ui_eye_auto_text(&c, 0, t);
+    T_STR(t, "Auto setup: Th 1.20 V, hyst 0.22 V, trigger set, data 8M (auto), phase data");   //no mask: nothing to say
+    c.mask_shape = EYE_MASK_HEX;
+    //Every combination stays within the 88 characters (the trigger text goes when it would not)
+    {
+      uint32 k;
+
+      c.threshold_mv = -1046; c.hysteresis_mv = 2000;
+      for(k = 0; k < 64; k++)
+      {
+        c.flags = (uint8)(((k & 1) ? EYE_FLAG_MASK_HAND : 0) | ((k & 2) ? EYE_FLAG_PHASE_HAND : 0));
+        c.rate_hand = (k >> 2) & 1;
+        c.phase = (k & 8) ? EYE_PHASE_DATA : EYE_PHASE_NOMINAL;
+        c.auto_status = (uint8)(EYE_AUTO_PRESET | EYE_AUTO_LEVELS | ((k & 16) ? EYE_AUTO_TRIGGER : 0) |
+                                ((k & 32) ? EYE_AUTO_MASK_WARN : 0));
+        ui_eye_auto_text(&c, 0, t);
+        T_TRUE(strlen(t) <= 88);
+      }
+    }
+    c.flags = 0; c.rate_hand = 0; c.phase = EYE_PHASE_NOMINAL;
+    c.mask_shape = EYE_MASK_HEX; c.threshold_mv = 1046; c.hysteresis_mv = 209;
 
     //The longest line stays within the screen's 88 characters
     c.threshold_mv = -1046; c.hysteresis_mv = 2000; c.data_bps = 2500000;

@@ -6263,6 +6263,21 @@ static void test_eye_auto_rate(void)
   r = req(PC_CMD_EYE_SET_CFG, b, EYE_CFG_LEN);
   T_EQ(r.h.status, 0); T_EQ(pc_get_u32(r.p + 12), 4000000); T_EQ(pc_get_u16(r.p + 34), 700);
 
+  //fw 0.4.7: CFG byte 53 bits 2 / 3 (read only) report a mask centre / phase set by hand; Defaults clear them
+  pc_put_u32(b, EYE_M_MASK); pc_put_u16(b + 42, 1000);
+  r = req(PC_CMD_EYE_SET_CFG, b, EYE_CFG_LEN);
+  T_EQ(r.h.status, 0); T_EQ(r.p[53] & 0x0C, EYE_FLAG_MASK_HAND);
+  pc_put_u32(b, EYE_M_PHASE); b[16] = EYE_PHASE_DATA;
+  r = req(PC_CMD_EYE_SET_CFG, b, EYE_CFG_LEN);
+  T_EQ(r.h.status, 0); T_EQ(r.p[53] & 0x0C, EYE_FLAG_MASK_HAND | EYE_FLAG_PHASE_HAND);
+  b[53] = 0;                                                                  //a request's bits 2 / 3 are ignored
+  pc_put_u32(b, EYE_M_PERSIST);
+  r = req(PC_CMD_EYE_SET_CFG, b, EYE_CFG_LEN);
+  T_EQ(r.h.status, 0); T_EQ(r.p[53] & 0x0C, EYE_FLAG_MASK_HAND | EYE_FLAG_PHASE_HAND);
+  pc_put_u32(b, EYE_M_DEFAULTS);
+  r = req(PC_CMD_EYE_SET_CFG, b, EYE_CFG_LEN);
+  T_EQ(r.h.status, 0); T_EQ(r.p[53] & 0x0C, 0); T_EQ(pc_get_u16(r.p + 42), 700);
+
   //fw 0.4.6: a start from off begins a new test (map and counters cleared); a resume from paused keeps them
   {
     uint8_t q[4] = { EYE_A_EXIT, 0, 0, 0 };
@@ -6335,7 +6350,7 @@ static void test_eye_auto_preset(void)
   r = req(PC_CMD_EYE_SET_CFG, b, EYE_CFG_LEN);
   T_EQ(r.h.status, 0); T_EQ(pc_get_u32(r.p + 4), 0); T_EQ(r.p[53], EYE_FLAG_AUTO_OFF);
   T_EQ(r.p[63], EYE_AUTO_PRESET | EYE_AUTO_MEASURING);                //a request's byte 63 is ignored
-  b[53] = 4;
+  b[53] = 0x10;                                                       //bits 2 and 3 are read only (fw 0.4.7); 4..7 are refused
   r = req(PC_CMD_EYE_SET_CFG, b, EYE_CFG_LEN);
   T_EQ(r.h.status, PC_E_BAD_ARG); T_EQ(pc_get_u16(r.p), 53);
   mock.ui_run = 0;

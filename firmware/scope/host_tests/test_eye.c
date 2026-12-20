@@ -200,7 +200,8 @@ static void test_cfg(void)
   eye_cfg_defaults(&c, 0); c.mask_margin_pct = 40;                     T_EQ(eye_cfg_check(&c), 38);
   eye_cfg_defaults(&c, 0); c.limit_hi_mv = 0; c.limit_lo_mv = 0;       T_EQ(eye_cfg_check(&c), 48);
   eye_cfg_defaults(&c, 0); c.criterion = 2;                            T_EQ(eye_cfg_check(&c), 52);
-  eye_cfg_defaults(&c, 0); c.flags = 4;                                T_EQ(eye_cfg_check(&c), 53);
+  eye_cfg_defaults(&c, 0); c.flags = 0x10;                             T_EQ(eye_cfg_check(&c), 53);
+  eye_cfg_defaults(&c, 0); c.flags = 0x0F;                             T_EQ(eye_cfg_check(&c), -1);      //bits 2, 3: read only, valid
   eye_cfg_defaults(&c, 0); c.sp_tol_ppm = 50001;                        T_EQ(eye_cfg_check(&c), 60);
   //canfd-render: the display byte (CFG 62): palette 0..2, linear, spread, classic, no guides, lines
   eye_cfg_defaults(&c, 0); T_EQ(c.display, 0);
@@ -1131,11 +1132,22 @@ static void test_auto_setup(void)
   T_EQ(eye_auto_levels(&c, 0, 2000, &out), EYE_AUTO_LEVELS);
   T_EQ(out.threshold_mv, 1000); T_EQ(out.hysteresis_mv, 200); T_EQ(out.band_lo_mv, 800); T_EQ(out.band_hi_mv, 1200);
   T_EQ(out.v_min_mv, -1000); T_EQ(out.v_max_mv, 3000);
-  T_EQ(out.mask_vc_mv, 700);                                                  //the mask is not changed
+  T_EQ(out.mask_vc_mv, 1000); T_EQ(out.mask_hh_mv, 300);                      //fw 0.4.7: a mask nobody set follows: centre on the
+                                                                              //threshold, half height 15 % of the 2000 mV swing
+  T_EQ(eye_auto_levels(&c, 100, 2300, &out), EYE_AUTO_LEVELS);                //the 8 Mb/s bench bus: threshold 1200, mask 870 .. 1530 mV
+  T_EQ(out.threshold_mv, 1200); T_EQ(out.mask_vc_mv, 1200); T_EQ(out.mask_hh_mv, 330);
+  T_EQ(eye_auto_levels(&c, 0, 800, &out), EYE_AUTO_LEVELS);                   //a small swing: 120 mV half height, nothing to warn about
+  T_EQ(out.mask_vc_mv, 400); T_EQ(out.mask_hh_mv, 120);
+  T_EQ(eye_auto_levels(&c, 0, 40, &out) & EYE_AUTO_LEVELS, EYE_AUTO_LEVELS); T_EQ(out.mask_hh_mv, 10);   //at least 10 mV
+  //Set by hand (flag bit 2): the mask is kept and only checked
+  c.flags |= EYE_FLAG_MASK_HAND;
+  T_EQ(eye_auto_levels(&c, 0, 2000, &out), EYE_AUTO_LEVELS);
+  T_EQ(out.mask_vc_mv, 700); T_EQ(out.mask_hh_mv, 300);                       //the mask is not changed
   T_EQ(eye_auto_levels(&c, 0, 800, &out), EYE_AUTO_LEVELS | EYE_AUTO_MASK_WARN);   //centre 300 mV off a 800 mV swing
   T_EQ(out.threshold_mv, 400); T_EQ(out.hysteresis_mv, 80); T_EQ(out.v_min_mv, -400); T_EQ(out.v_max_mv, 1200);
   T_EQ(eye_auto_levels(&c, 2500, 3500, &out), EYE_AUTO_LEVELS | EYE_AUTO_MASK_WARN);
   T_EQ(eye_auto_levels(&c, 100, 100, &out), 0);
+  c.flags &= (uint8_t)~EYE_FLAG_MASK_HAND;
   T_EQ(eye_auto_levels(&c, 37, 1290, &out) & EYE_AUTO_LEVELS, EYE_AUTO_LEVELS);   //odd values: floor / ceil to 100 mV
   T_EQ(out.threshold_mv, 664); T_EQ(out.hysteresis_mv, 125); T_EQ(out.v_min_mv, -600); T_EQ(out.v_max_mv, 2000);
   T_EQ(eye_auto_levels(&c, 0, 100, &out) & EYE_AUTO_LEVELS, EYE_AUTO_LEVELS);
@@ -1229,8 +1241,11 @@ static void test_auto_setup(void)
   T_EQ(out.flags, EYE_FLAG_STOP_ON_FAIL | EYE_FLAG_AUTO_OFF);
   T_EQ(eye_cfg_merge(&cur, EYE_M_DEFAULTS, 0, &req, &out, &eff), -1);
   T_EQ(out.flags, 0);                                                         //DEFAULTS: auto setup back on
-  req.flags = 4;
+  req.flags = 0x10;
   T_EQ(eye_cfg_merge(&cur, EYE_M_PERSIST, 0, &req, &out, &eff), 53);
+  req.flags = EYE_FLAG_MASK_HAND | EYE_FLAG_PHASE_HAND;                   //read only: ignored in a request
+  T_EQ(eye_cfg_merge(&cur, EYE_M_PERSIST, 0, &req, &out, &eff), -1);
+  T_EQ(out.flags & (EYE_FLAG_MASK_HAND | EYE_FLAG_PHASE_HAND), 0);
   T_EQ(eye_cfg_merge(&cur, EYE_M_MASK, 0, &req, &out, &eff), -1);           //flags not masked: not looked at
 
   //Pack: byte 63 is the status; unpack (a request) ignores it
@@ -1484,6 +1499,75 @@ static void test_presets(void)
   T_EQ(out.sp_data_pm, 750); T_EQ(out.mask_hw_pm, 150); T_EQ(eye_preset_hand(&out), 0);
 }
 
+//fw 0.4.7: the mask and the phase Auto setup may set, and the marks (CFG flags bits 2 and 3, read only) that keep it away
+static void test_auto_hand_marks(void)
+{
+  eye_cfg  cur, req, out;
+  uint32_t eff;
+
+  eye_cfg_defaults(&cur, EYE_PROBE_DIFF);
+  T_EQ(cur.flags, 0);
+
+  //A mask centre / half height moved off the probe's defaults is by hand; unchanged values and other mask fields are not
+  req = cur; req.mask_margin_pct = 10; req.mask_shape = EYE_MASK_RECT;
+  T_EQ(eye_cfg_merge(&cur, EYE_M_MASK, 0, &req, &out, &eff), -1);
+  T_EQ(out.flags & EYE_FLAG_MASK_HAND, 0);
+  req = cur; req.mask_vc_mv = 1200;
+  T_EQ(eye_cfg_merge(&cur, EYE_M_MASK, 0, &req, &out, &eff), -1);
+  T_EQ(out.flags & EYE_FLAG_MASK_HAND, EYE_FLAG_MASK_HAND);
+  cur = out;
+  req = cur;                                                                  //the same values again keep the mark
+  T_EQ(eye_cfg_merge(&cur, EYE_M_MASK, 0, &req, &out, &eff), -1);
+  T_EQ(out.flags & EYE_FLAG_MASK_HAND, EYE_FLAG_MASK_HAND);
+  req = cur; req.mask_vc_mv = 700;                                            //back at the defaults: Auto setup's again
+  T_EQ(eye_cfg_merge(&cur, EYE_M_MASK, 0, &req, &out, &eff), -1);
+  T_EQ(out.flags & EYE_FLAG_MASK_HAND, 0);
+  //The setup page's probe step carries the new probe's default mask: not by hand
+  eye_cfg_defaults(&cur, EYE_PROBE_DIFF);
+  eye_cfg_defaults(&req, EYE_PROBE_CH1);
+  T_EQ(eye_cfg_merge(&cur, EYE_M_PROBE | EYE_M_LEVELS | EYE_M_RANGE | EYE_M_MASK, 0, &req, &out, &eff), -1);
+  T_EQ(out.flags & EYE_FLAG_MASK_HAND, 0);
+  //Defaults clear the mark
+  cur.flags |= EYE_FLAG_MASK_HAND | EYE_FLAG_PHASE_HAND;
+  req = cur;
+  T_EQ(eye_cfg_merge(&cur, EYE_M_DEFAULTS, 0, &req, &out, &eff), -1);
+  T_EQ(out.flags, 0);
+
+  //The phase on its own is by hand; with a rate change (the setup page's coupling) it is not
+  eye_cfg_defaults(&cur, EYE_PROBE_DIFF);
+  req = cur; req.phase = EYE_PHASE_DATA;
+  T_EQ(eye_cfg_merge(&cur, EYE_M_PHASE, 0, &req, &out, &eff), -1);
+  T_EQ(out.flags & EYE_FLAG_PHASE_HAND, EYE_FLAG_PHASE_HAND);
+  req = cur; req.phase = EYE_PHASE_NOMINAL;
+  cur.phase = EYE_PHASE_DATA;
+  req.data_bps = 0;
+  T_EQ(eye_cfg_merge(&cur, EYE_M_RATES | EYE_M_PHASE, 0, &req, &out, &eff), -1);
+  T_EQ(out.flags & EYE_FLAG_PHASE_HAND, 0); T_EQ(out.phase, EYE_PHASE_NOMINAL);
+  //The same phase again is not a choice
+  eye_cfg_defaults(&cur, EYE_PROBE_DIFF);
+  req = cur;
+  T_EQ(eye_cfg_merge(&cur, EYE_M_PHASE, 0, &req, &out, &eff), -1);
+  T_EQ(out.flags & EYE_FLAG_PHASE_HAND, 0);
+
+  //The engine: levels set the mask (a mask nobody set), the rate confirms the phase; by hand they stay (test_auto_rate)
+  lut_init();
+  eye_cfg_defaults(&cur, EYE_PROBE_DIFF);
+  cur.auto_status = EYE_AUTO_PRESET | EYE_AUTO_MEASURING;
+  start(&cur);
+  rate_until_done(25.0, 40);
+  T_EQ(st.cfg.data_bps, 8000000); T_EQ(st.cfg.phase, EYE_PHASE_DATA);
+  T_EQ(st.cfg.mask_vc_mv, st.cfg.threshold_mv);
+  T_TRUE(st.cfg.mask_hh_mv > 0);
+  T_EQ(st.cfg.auto_status & EYE_AUTO_MASK_WARN, 0);
+  //A mask set by hand stays, with the warning when it does not fit
+  eye_cfg_defaults(&cur, EYE_PROBE_DIFF);
+  cur.auto_status = EYE_AUTO_PRESET | EYE_AUTO_MEASURING;
+  cur.flags |= EYE_FLAG_MASK_HAND; cur.mask_vc_mv = 300; cur.mask_hh_mv = 100;
+  start(&cur);
+  rate_until_done(25.0, 40);
+  T_EQ(st.cfg.mask_vc_mv, 300); T_EQ(st.cfg.mask_hh_mv, 100);
+}
+
 static void test_auto_rate(void)
 {
   eye_cfg  c, cur, req, out;
@@ -1536,6 +1620,17 @@ static void test_auto_rate(void)
   start(&c);
   n = rate_until_done(100.0, 40);
   T_EQ(st.cfg.data_bps, 2000000); T_EQ(st.cfg.auto_status, lv);
+  T_EQ(st.cfg.phase, EYE_PHASE_DATA);                                       //fw 0.4.7: the bus confirmed it, so the data phase shows
+  T_EQ(st.cfg.flags & EYE_FLAG_PHASE_HAND, 0);
+  T_TRUE(st.captures < n - 1);                                              //and the nominal-phase folds do not stay
+  //With the phase chosen by hand it stays and nothing is cleared
+  eye_cfg_defaults(&c, EYE_PROBE_DIFF);
+  c.auto_status = EYE_AUTO_PRESET | EYE_AUTO_MEASURING;
+  c.flags |= EYE_FLAG_PHASE_HAND;
+  start(&c);
+  n = rate_until_done(100.0, 40);
+  T_EQ(st.cfg.data_bps, 2000000); T_EQ(st.cfg.auto_status, lv);
+  T_EQ(st.cfg.phase, EYE_PHASE_NOMINAL);
   T_TRUE(st.captures >= n - 1);                                             //only the capture that found the levels cleared
   T_TRUE(st.map_max > 0);
 
@@ -1664,6 +1759,7 @@ int main(void)
   test_auto_setup();
   test_rate_functions();
   test_presets();
+  test_auto_hand_marks();
   test_auto_rate();
 
   return t_report("test_eye");

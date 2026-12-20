@@ -62,7 +62,15 @@
 //canfd-render auto setup (docs/plans/canfd-eye-render.md "Auto setup"): flags bit 1 = Auto setup off (0 = on, the
 //default). Set under EYE_M_PERSIST (with the display byte: no clearing); EYE_M_CRITERION sets bit 0 only.
 #define EYE_FLAG_AUTO_OFF  0x02
-#define EYE_FLAGS_ALL      (EYE_FLAG_STOP_ON_FAIL | EYE_FLAG_AUTO_OFF)
+//fw 0.4.7, read only (reported in GET_CFG, ignored in a request): bit 2 = the mask centre / half height were set by hand
+//(MASK request that moved them away from the probe's defaults; Auto setup then keeps the mask and only warns), bit 3 = the
+//phase was chosen by hand (a PHASE request that changed it without a RATES in the same request; Auto setup then keeps it).
+//Both 0 = Auto setup may set them: the mask centre on the measured threshold with a half height of EYE_AUTO_MASK_HH_PCT of
+//the swing, the phase to data once the data rate is confirmed on the bus. The defaults clear both.
+#define EYE_FLAG_MASK_HAND  0x04
+#define EYE_FLAG_PHASE_HAND 0x08
+#define EYE_FLAGS_ALL      (EYE_FLAG_STOP_ON_FAIL | EYE_FLAG_AUTO_OFF | EYE_FLAG_MASK_HAND | EYE_FLAG_PHASE_HAND)
+#define EYE_AUTO_MASK_HH_PCT 15       //Auto setup's mask half height, % of the measured swing (the default 300 mV on a 2 V swing)
 //CFG byte 63 (was reserved 0): the auto setup's status, read only (a request's byte 63 is ignored). The start writes
 //PRESET | MEASURING (auto setup on) or 0 (off); the engine measures the bus levels on the captures that follow.
 #define EYE_AUTO_PRESET    0x01       //the acquisition preset was applied at the last start

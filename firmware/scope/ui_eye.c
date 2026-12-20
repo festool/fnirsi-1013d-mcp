@@ -314,7 +314,8 @@ int ui_eye_value(int row, const eye_cfg *c, char *buf)
 
     case UI_EYE_R_MASK:
       p = put(p, (c->mask_shape == EYE_MASK_RECT) ? "Rectangle" : (c->mask_shape == EYE_MASK_HEX) ? "Hexagon" : "Off");
-      if((c->mask_shape != EYE_MASK_OFF) && (eye_preset_hand(c) & (EYE_PRE_MASK_HW | EYE_PRE_MASK_CORNER)))
+      if((c->mask_shape != EYE_MASK_OFF) && ((c->flags & EYE_FLAG_MASK_HAND) ||
+                                             (eye_preset_hand(c) & (EYE_PRE_MASK_HW | EYE_PRE_MASK_CORNER))))
         put(p, " (hand)");
       return (c->mask_shape == EYE_MASK_OFF) ? UI_SET_T_OFF : UI_SET_T_ON;
 
@@ -633,6 +634,7 @@ int ui_eye_auto_text(const eye_cfg *c, uint8 why, char *buf)
 {
   uint8 st = c->auto_status;
   char *p  = put(buf, "Auto setup: ");
+  char *trig_at = p;
 
   if(st & EYE_AUTO_LEVELS)
   {
@@ -656,6 +658,8 @@ int ui_eye_auto_text(const eye_cfg *c, uint8 why, char *buf)
     }
     else
     {
+      trig_at = p;
+
       p = put(p, (st & EYE_AUTO_TRIGGER) ? ", trigger set" : "");
 
       if(st & EYE_AUTO_MEASURING)
@@ -667,11 +671,29 @@ int ui_eye_auto_text(const eye_cfg *c, uint8 why, char *buf)
         p = put(p, ", data ");
         p = ui_eye_ctrl_value(p, &r);
         p = put(p, c->rate_hand ? " (checked)" : " (auto)");
+
+        //fw 0.4.7: the phase Auto setup chose once the bus confirmed the data rate
+        if((c->phase == EYE_PHASE_DATA) && !(c->flags & EYE_FLAG_PHASE_HAND))
+          p = put(p, ", phase data");
       }
+
+      //fw 0.4.7: the mask Auto setup centred on the levels
+      if((c->mask_shape != EYE_MASK_OFF) && !(c->flags & EYE_FLAG_MASK_HAND) && !(st & EYE_AUTO_MASK_WARN))
+        p = put(p, ", mask auto");
     }
 
     if(st & EYE_AUTO_MASK_WARN)
-      put(p, "; mask does not fit");
+      p = put(p, "; mask does not fit");
+
+    //Too long for the line: the trigger text goes (it is the one the levels line can do without)
+    if(((p - buf) > UI_EYE_AT_MAX) && !(st & EYE_AUTO_RATE_FAIL) && (st & EYE_AUTO_TRIGGER))
+    {
+      char tmp[96];
+      char *trig = trig_at;
+
+      put(tmp, trig + 13);
+      put(trig, tmp);
+    }
 
     return (st & (EYE_AUTO_MASK_WARN | EYE_AUTO_RATE_FAIL)) ? UI_EYE_AT_WARN : UI_EYE_AT_INFO;
   }

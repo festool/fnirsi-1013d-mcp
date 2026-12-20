@@ -164,6 +164,7 @@ char *ui_eye_fmt_bps(char *p, uint32 bps);
 #define UI_EYE_AT_NONE        0
 #define UI_EYE_AT_INFO        1
 #define UI_EYE_AT_WARN        2
+#define UI_EYE_AT_MAX         88     //the line's room: 728 px of 8 px glyphs
 int ui_eye_auto_text(const eye_cfg *c, uint8 why, char *buf);
 
 //The CTRL page's analysis slot while the eye shows: "Eye" / "setup" with the shown phase's rate ("500k", "2M")
