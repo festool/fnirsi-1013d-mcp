@@ -660,7 +660,8 @@ int ui_eye_auto_text(const eye_cfg *c, uint8 why, char *buf)
     {
       trig_at = p;
 
-      p = put(p, (st & EYE_AUTO_TRIGGER) ? ", trigger set" : "");
+      //fw 0.4.9: with a re-estimated rate that is the news: the trigger text stays out (the line has room for about 88)
+      p = put(p, ((st & EYE_AUTO_TRIGGER) && (why != EYE_RATE_WHY_REEST)) ? ", trigger set" : "");
 
       if(st & EYE_AUTO_MEASURING)
         p = put(p, ", measuring rate...");
@@ -668,12 +669,14 @@ int ui_eye_auto_text(const eye_cfg *c, uint8 why, char *buf)
         p = put(p, ", data rate set by hand");
       else
       {
-        p = put(p, ", data ");
+        //fw 0.4.9: the running watch replaced the rate after the bus changed it
+        p = put(p, (why == EYE_RATE_WHY_REEST) ? ", re-estimated data " : ", data ");
         p = ui_eye_ctrl_value(p, &r);
         p = put(p, c->rate_hand ? " (checked)" : " (auto)");
 
         //fw 0.4.7: the phase Auto setup chose once the bus confirmed the data rate
-        if((c->phase == EYE_PHASE_DATA) && !(c->flags & EYE_FLAG_PHASE_HAND))
+        if((c->phase == EYE_PHASE_DATA) && !(c->flags & EYE_FLAG_PHASE_HAND) &&
+           !((why == EYE_RATE_WHY_REEST) && (st & EYE_AUTO_MASK_WARN)))     //the long line's phase text goes first
           p = put(p, ", phase data");
       }
 

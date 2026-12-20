@@ -3261,7 +3261,8 @@ class Device:
         s, ch2 = self.settings, self.eye.cfg.probe == EYE.PROBE_CH2
         s.peak, s.decim = 0, 0
         s.trigger = replace(s.trigger, source=1 if ch2 else 0, edge=1 if ch2 else 0, mode=0,
-                            pretrigger_samples=EYE.PRESET_PRE, total_samples=EYE.PRESET_TOTAL)
+                            pretrigger_samples=EYE.preset_pretrigger(self.eye.cfg.nominal_bps),
+                            total_samples=EYE.PRESET_TOTAL)
         sr = P.TIME_PER_DIV_SAMPLE_RATE[EYE.PRESET_TIMEBASE]
         s.divider, s.tpd_index, s.sr_index, s.long_mode = P.SAMPLE_RATE_DIVIDERS[sr], EYE.PRESET_TIMEBASE, sr, 0
         self.ui_tb = (EYE.PRESET_TIMEBASE, sr)

@@ -109,12 +109,31 @@
 #define EYE_RATE_WHY_FEW   1          //too few data-phase edges (classic CAN traffic, an idle bus, a short record)
 #define EYE_RATE_WHY_SNAP  2          //no standard rate within 5 % of what the intervals say
 #define EYE_RATE_WHY_HAND  3          //the estimate differs from the data rate set by hand (kept)
+#define EYE_RATE_WHY_REEST 4          //fw 0.4.9: not a failure: the running watch found another data rate and replaced it
+//fw 0.4.9, the rate watch: after the first decision (levels set, measuring ended, Auto setup on, a data phase configured) every
+//EYE_WATCH_EVERY-th capture feeds a second estimate. A window ends when it decides (eye_rate_pick) or after EYE_RATE_MAX_N
+//intervals / EYE_RATE_GIVEUP captures without one. A standard rate other than the configured one in EYE_WATCH_CONFIRM windows
+//in a row replaces it (the rate's preset, phase data as at the start, map and counters cleared) when the data rate was not
+//set by hand, else only flags it (EYE_AUTO_RATE_FAIL, why HAND: "bus rate differs"); the same rate, or a window without a
+//decision, starts the count again. After a change the watch waits EYE_WATCH_COOL captures (the new map must fill first).
+#define EYE_WATCH_EVERY    2
+#define EYE_WATCH_CONFIRM  2
+#define EYE_WATCH_COOL     8
 //Acquisition preset (pc_cmds.c pc_eye_ctrl): 200 MS/s (time/div index 28, 500 ns/div), filter off, the longest
 //record, a short pretrigger, Auto trigger mode (records keep coming without traffic or with a wrong level: the eye
 //aligns on its own clock, not on the trigger), the trigger channel's dominant edge, RUN
 #define EYE_PRESET_TIMEBASE 28
 #define EYE_PRESET_TOTAL   16382
-#define EYE_PRESET_PRE     1500
+//fw 0.4.9: the pretrigger follows the nominal rate: 8 nominal bits of idle bus in front of the trigger edge (the engine
+//calls a segment started only when the first edge is more than EYE_IDLE_BITS nominal bits into the record, so a frame's
+//start is folded as a start and not as a ghost run) plus a few samples for the trigger and the threshold crossing not
+//being the same instant. UI samples at 200 MS/s: 125 kb/s 1600, 250 kb/s 800, 500 kb/s 400, 1 Mb/s 200. The record is
+//16382 samples: the pretrigger is at most half of it, so 125 kb/s gets 8192 (5 bits) and not the 12800 it would need
+//(docs/plans/canfd-eye-render.md section 14).
+#define EYE_PRESET_SAMPLE_HZ    200000000u
+#define EYE_PRESET_PRE_MARGIN   16
+#define EYE_PRESET_PRE_MAX      8192
+uint32_t eye_preset_pretrigger(uint32_t nominal_bps);        //even, 8 UI + margin, at most EYE_PRESET_PRE_MAX
 //canfd-render: display style (CFG byte 62, set under EYE_M_PERSIST; 0 = the default: Graded, heat ramp, log intensity,
 //measured samples only (one cell per sample, no lines) painted with glow, guides on). Trace: Glow 0, Dots SHARP,
 //Lines LINES | SHARP (LINES without SHARP: lines with glow, MCP only). The counters and results do not depend
@@ -258,6 +277,13 @@ typedef struct
   eye_rate_acc rate;
   uint32_t rate_caps;
   uint8_t  rate_why;
+
+  //fw 0.4.9: the rate watch (EYE_WATCH_*): the window's estimate, its captures, the windows in a row that disagreed, the
+  //captures to wait; cleared with the counters
+  eye_rate_acc watch;
+  uint32_t watch_caps;
+  uint8_t  watch_miss;
+  uint8_t  watch_cool;
 } eye_state;
 
 typedef struct

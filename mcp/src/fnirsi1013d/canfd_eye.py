@@ -80,12 +80,18 @@ AUTO_NOSIG_CAPS, AUTO_GIVEUP = 8, 64
 #: auto setup P3 (eye_core.h EYE_RATE_*): the data rate from the data phase's edge intervals
 RATE_STD = (1_000_000, 2_000_000, 4_000_000, 5_000_000, 8_000_000)
 RATE_MIN_N, RATE_MAX_N, RATE_GIVEUP, RATE_SNAP_PPM, RATE_MIN_PS = 64, 512, 128, 50_000, 100_000
-RATE_WHY_NONE, RATE_WHY_FEW, RATE_WHY_SNAP, RATE_WHY_HAND = 0, 1, 2, 3
-RATE_WHY_NAMES = {RATE_WHY_FEW: "few_data_edges", RATE_WHY_SNAP: "no_standard_rate", RATE_WHY_HAND: "differs_from_hand_set"}
+RATE_WHY_NONE, RATE_WHY_FEW, RATE_WHY_SNAP, RATE_WHY_HAND, RATE_WHY_REEST = 0, 1, 2, 3, 4
+RATE_WHY_NAMES = {RATE_WHY_FEW: "few_data_edges", RATE_WHY_SNAP: "no_standard_rate", RATE_WHY_HAND: "differs_from_hand_set",
+                  RATE_WHY_REEST: "re_estimated"}
+#: fw 0.4.9, the rate watch (eye_core.h EYE_WATCH_*): after the first decision every WATCH_EVERY-th capture feeds a second
+#: estimate; WATCH_CONFIRM windows in a row that name another standard rate replace a rate not set by hand (else only
+#: flag it); WATCH_COOL captures of waiting after a change
+WATCH_EVERY, WATCH_CONFIRM, WATCH_COOL = 2, 2, 8
 AUTO_BINS, AUTO_LO_MV, AUTO_MIN_SEP_MV, AUTO_MIN_SEP_CODES, AUTO_MIN_SAMPLES = 512, -2048, 300, 8, 64
 #: the acquisition preset a start from off applies (pc_eye_auto_preset): time/div index 28 (500 ns/div, 200 MS/s),
-#: 16382 samples, pretrigger 1500, Auto trigger mode, filter off, RUN
-PRESET_TIMEBASE, PRESET_TOTAL, PRESET_PRE = 28, 16382, 1500
+#: 16382 samples, pretrigger preset_pretrigger(nominal_bps) (fw 0.4.9; 1500 before), Auto trigger mode, filter off, RUN
+PRESET_TIMEBASE, PRESET_TOTAL = 28, 16382
+PRESET_SAMPLE_HZ, PRESET_PRE_MARGIN, PRESET_PRE_MAX = 200_000_000, 16, 8192
 LIMIT_HI_OFF, LIMIT_LO_OFF = 32767, -32768
 #: canfd-render: CFG byte 62, the display style (drawing only; under M_PERSIST). Palette in bits 0-1.
 #: 0 = Graded heat, log, measured samples only painted with glow (a 3 x 3 splat), guides on.
@@ -153,6 +159,15 @@ def div_round(a: int, b: int) -> int:
 
 def floor_div(a: int, b: int) -> int:
     return a // b
+
+
+def preset_pretrigger(nominal_bps: int) -> int:
+    """eye_preset_pretrigger: 8 nominal bits of idle bus in front of the trigger edge at 200 MS/s plus 16 samples, even, at
+    most half the record (8192)."""
+    if nominal_bps < 10000:
+        nominal_bps = 500_000
+    ui = (PRESET_SAMPLE_HZ + nominal_bps // 2) // nominal_bps
+    return min((IDLE_BITS * ui + PRESET_PRE_MARGIN + 1) & ~1, PRESET_PRE_MAX)
 
 
 def bit_q16(bps: int, sample_ps: int) -> int:
@@ -839,6 +854,7 @@ class EyeEngine:
         self.auto_trig_new = 0
         self.rate_why = RATE_WHY_NONE   # P3: why the data rate could not be read (the screen's line; not compared with C)
         self.clear_counts()
+        self.reest = 0   # fw 0.4.9: how many times the rate watch replaced the data rate (simulator and tests; not on the wire)
 
     def clear_map(self) -> None:
         self.map[:] = 0
@@ -866,6 +882,8 @@ class EyeEngine:
         self.auto_caps = 0
         self.rate_caps = 0
         self.rate = RateAcc()
+        self.watch = RateAcc()
+        self.watch_caps = self.watch_miss = self.watch_cool = 0
         self.seq += 1
         if self.state == ST_DONE:
             self.state = ST_RUNNING
@@ -957,6 +975,7 @@ class EyeEngine:
                 self.state = ST_DONE
         self.warn = self._warn
         self._auto_rate_step(et, sample_ps)
+        self._rate_watch(et, sample_ps)
         return self._folded
 
     def _auto_measure(self, tc: np.ndarray) -> None:
@@ -1030,6 +1049,56 @@ class EyeEngine:
             return
         c.auto_status = (st & ~AUTO_MEASURING) | AUTO_RATE_FAIL
         self.rate_why = why
+
+    def _rate_watch(self, et: np.ndarray, sample_ps: int) -> None:
+        """rate_watch (fw 0.4.9): after the first decision the bus is watched; a bus that changes its data rate afterwards
+        is read again (a rate not set by hand replaces the configured one, map and counters start again; one set by hand
+        is kept and flagged)."""
+        c = self.cfg
+        st = c.auto_status
+        if ((st & (AUTO_MEASURING | AUTO_LEVELS)) != AUTO_LEVELS or c.flags & FLAG_AUTO_OFF
+                or c.data_bps <= c.nominal_bps):
+            return
+        if self.watch_cool:
+            self.watch_cool -= 1
+            return
+        if self.captures % WATCH_EVERY:
+            return
+        rate_add(self.watch, et, sample_ps, c.nominal_bps)
+        self.watch_caps += 1
+        r, bps, _err = rate_pick(self.watch, c.nominal_bps)
+        if r == 0:
+            if self.watch.total >= RATE_MAX_N or self.watch_caps >= RATE_GIVEUP:
+                self.watch = RateAcc()
+                self.watch_caps = self.watch_miss = 0
+            return
+        self.watch = RateAcc()
+        self.watch_caps = 0
+        if r < 0 or bps == c.data_bps:
+            self.watch_miss = 0
+            if r > 0 and st & AUTO_RATE_FAIL:
+                c.auto_status = st & ~AUTO_RATE_FAIL
+                self.rate_why = RATE_WHY_NONE
+            return
+        self.watch_miss += 1
+        if self.watch_miss < WATCH_CONFIRM:
+            return
+        self.watch_miss = 0
+        if c.rate_hand:
+            c.auto_status = st | AUTO_RATE_FAIL      # a rate chosen by hand is kept: only said
+            self.rate_why = RATE_WHY_HAND
+            return
+        nc = dataclasses.replace(c, data_bps=bps, auto_status=st & ~(AUTO_MEASURING | AUTO_RATE_FAIL))
+        preset_follow(nc, c.nominal_bps, c.data_bps)
+        _auto_phase(nc)
+        if nc.check() is not None:
+            return
+        self.cfg = nc
+        self.clear_map()
+        self.clear_counts()
+        self.rate_why = RATE_WHY_REEST
+        self.watch_cool = WATCH_COOL
+        self.reest += 1
 
     def _segment(self, j0: int, j1: int, started: bool, ended: bool) -> None:
         a = b = -1

@@ -2307,7 +2307,7 @@ void pc_eye_auto_preset(pc_session *s)
   t.source     = (c.probe == EYE_PROBE_CH2) ? 1 : 0;
   t.edge       = (c.probe == EYE_PROBE_CH2) ? 1 : 0;
   t.ui_mode    = 0;
-  t.pretrigger = EYE_PRESET_PRE;
+  t.pretrigger = eye_preset_pretrigger(c.nominal_bps);   //fw 0.4.9: 8 nominal bits of idle in front of the frame
   t.total      = EYE_PRESET_TOTAL;
   pc_hal_trigger_write(&t, PC_TRG_SOURCE | PC_TRG_EDGE | PC_TRG_MODE | PC_TRG_PRE | PC_TRG_TOTAL);
 

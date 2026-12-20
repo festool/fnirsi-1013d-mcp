@@ -40,7 +40,7 @@ uint32_t pc_auto_deadline_ms(uint32_t samples, uint32_t divider);
 #else
 #define PC_FW_VERSION_MMU ""
 #endif
-#define PC_FW_VERSION       "0.4.8" PC_FW_VERSION_MAP PC_FW_VERSION_MMU
+#define PC_FW_VERSION       "0.4.9" PC_FW_VERSION_MAP PC_FW_VERSION_MMU
 #endif
 
 //The build identity record (build_id.c, pc_ident.h; host tests: mock_hal.c)
@@ -505,7 +505,7 @@ int      pc_eye_cfg_apply(uint32_t mask, uint32_t req_effects, const eye_cfg *re
 //on (CFG flags bit 1 clear) applies the acquisition preset (pc_eye_auto_preset) after pc_hal_eye_ctrl and sets the
 //status (CFG byte 63) to PRESET | MEASURING; with it off the status is 0. Any other action is pc_hal_eye_ctrl's.
 void     pc_eye_ctrl(pc_session *s, uint8_t action);
-//The preset (eye_core.h EYE_PRESET_*): filter off, record EYE_PRESET_TOTAL with EYE_PRESET_PRE before the trigger,
+//The preset (eye_core.h EYE_PRESET_*): filter off, record EYE_PRESET_TOTAL with eye_preset_pretrigger(nominal rate) before the trigger,
 //trigger on the probe's channel (CH2 for probe CH2, else CH1) at its dominant edge (CANL falls, CANH and CH1 - CH2
 //rise) in Auto mode, 200 MS/s at time/div EYE_PRESET_TIMEBASE, RUN. A pending host single is abandoned (as RUN).
 void     pc_eye_auto_preset(pc_session *s);

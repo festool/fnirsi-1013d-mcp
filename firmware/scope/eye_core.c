@@ -318,6 +318,18 @@ void eye_persist_restore(const uint16_t *w, eye_cfg *out)
   *out = t;
 }
 
+uint32_t eye_preset_pretrigger(uint32_t nominal_bps)
+{
+  uint32_t ui, pre;
+
+  if(nominal_bps < 10000)
+    nominal_bps = 500000;
+
+  ui  = (EYE_PRESET_SAMPLE_HZ + nominal_bps / 2) / nominal_bps;
+  pre = (EYE_IDLE_BITS * ui + EYE_PRESET_PRE_MARGIN + 1) & ~1u;
+  return (pre > EYE_PRESET_PRE_MAX) ? EYE_PRESET_PRE_MAX : pre;
+}
+
 void eye_code_lut(int16_t *lut, uint32_t uv_q8, int32_t zero_q8, uint8_t probe)
 {
   static const uint16_t px2[7] = { 1, 2, 20, 40, 100, 200, 2000 };
@@ -692,6 +704,10 @@ void eye_clear_counts(eye_state *s)
   s->auto_caps  = 0;
   s->rate_caps  = 0;
   memset(&s->rate, 0, sizeof(s->rate));
+  memset(&s->watch, 0, sizeof(s->watch));
+  s->watch_caps = 0;
+  s->watch_miss = 0;
+  s->watch_cool = 0;
   s->seq++;
 
   if(s->state == EYE_ST_DONE)
@@ -1550,6 +1566,92 @@ static void auto_rate_step(eye_state *s, uint32_t m, uint32_t sample_ps)
   s->rate_why    = why;
 }
 
+//fw 0.4.9: after the first decision the bus is watched (eye_core.h EYE_WATCH_*): Auto setup read the data rate once, at the start;
+//a bus that changes its rate afterwards (5 Mb/s to 8 Mb/s on the bench) folded to a grid it no longer has until the eye was
+//left and started again
+static void rate_watch(eye_state *s, uint32_t m, uint32_t sample_ps)
+{
+  eye_cfg *c = &s->cfg;
+  uint8_t  st = c->auto_status;
+  uint32_t bps = 0;
+  int32_t  err = 0;
+  int      r;
+  eye_cfg  nc;
+
+  if(((st & (EYE_AUTO_MEASURING | EYE_AUTO_LEVELS)) != EYE_AUTO_LEVELS) || (c->flags & EYE_FLAG_AUTO_OFF) ||
+     (c->data_bps <= c->nominal_bps))
+    return;
+
+  if(s->watch_cool)
+  {
+    s->watch_cool--;
+    return;
+  }
+
+  if(s->captures % EYE_WATCH_EVERY)
+    return;
+
+  eye_rate_add(&s->watch, s->edges, m, sample_ps, c->nominal_bps);
+  s->watch_caps++;
+  r = eye_rate_pick(&s->watch, c->nominal_bps, &bps, &err);
+
+  if(r == 0)
+  {
+    if((s->watch.total >= EYE_RATE_MAX_N) || (s->watch_caps >= EYE_RATE_GIVEUP))
+    {
+      memset(&s->watch, 0, sizeof(s->watch));      //nothing to say about this window: the count of disagreeing ones ends
+      s->watch_caps = 0;
+      s->watch_miss = 0;
+    }
+
+    return;
+  }
+
+  memset(&s->watch, 0, sizeof(s->watch));
+  s->watch_caps = 0;
+
+  if((r < 0) || (bps == c->data_bps))
+  {
+    s->watch_miss = 0;
+
+    //the bus agrees with the configured rate: an earlier "bus rate differs" or "not read" no longer holds
+    if((r > 0) && (st & EYE_AUTO_RATE_FAIL))
+    {
+      c->auto_status = (uint8_t)(st & ~EYE_AUTO_RATE_FAIL);
+      s->rate_why    = EYE_RATE_WHY_NONE;
+    }
+
+    return;
+  }
+
+  if(++s->watch_miss < EYE_WATCH_CONFIRM)
+    return;
+
+  s->watch_miss = 0;
+
+  if(c->rate_hand)
+  {
+    c->auto_status = (uint8_t)(st | EYE_AUTO_RATE_FAIL);     //a rate chosen by hand is kept: only said
+    s->rate_why    = EYE_RATE_WHY_HAND;
+    return;
+  }
+
+  nc = *c;
+  nc.data_bps    = bps;
+  eye_preset_follow(&nc, c->nominal_bps, c->data_bps);
+  nc.auto_status = (uint8_t)(st & ~(EYE_AUTO_MEASURING | EYE_AUTO_RATE_FAIL));
+  (void)auto_phase(&nc);
+
+  if(eye_cfg_check(&nc) >= 0)
+    return;
+
+  s->cfg = nc;
+  eye_clear_map(s);
+  eye_clear_counts(s);
+  s->rate_why   = EYE_RATE_WHY_REEST;
+  s->watch_cool = EYE_WATCH_COOL;
+}
+
 uint32_t eye_add_capture(eye_state *s, const uint8_t *ch1, const uint8_t *ch2, uint32_t n, uint32_t sample_ps,
                          const int16_t *lut1, const int16_t *lut2)
 {
@@ -1686,6 +1788,7 @@ uint32_t eye_add_capture(eye_state *s, const uint8_t *ch1, const uint8_t *ch2, u
 
   s->warn = x.warn;
   auto_rate_step(s, m, sample_ps);
+  rate_watch(s, m, sample_ps);
   return x.folded;
 }
 

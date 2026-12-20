@@ -6326,7 +6326,7 @@ static void test_eye_auto_preset(void)
   r = req(PC_CMD_EYE_CTRL, q, 4);
   T_EQ(r.h.status, 0); T_EQ(r.p[0], EYE_ST_RUNNING);
   T_EQ(mock.decim_setting, 0);
-  T_EQ(mock.trg.total, EYE_PRESET_TOTAL); T_EQ(mock.trg.pretrigger, EYE_PRESET_PRE);
+  T_EQ(mock.trg.total, EYE_PRESET_TOTAL); T_EQ(mock.trg.pretrigger, 3216);                      //fw 0.4.9: 8 bits of 500 kb/s + 16
   T_EQ(mock.trg.ui_mode, 0); T_EQ(mock.trg.source, 0); T_EQ(mock.trg.edge, 0);
   T_EQ(mock.trg.level, 140);                                         //the level waits for the measured bus levels
   T_EQ(mock.tb.timeperdiv, EYE_PRESET_TIMEBASE); T_EQ(mock.fpga_divider, 0);

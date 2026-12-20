@@ -667,6 +667,37 @@ def test_auto_rate_matches_c(eye_cli, name):
     assert E.auto_rate_state(st) == ("failed" if want_flag else "ok")
 
 
+def test_rate_watch_and_pretrigger_match_c(eye_cli):
+    """fw 0.4.9: the bus changes its data rate after Auto setup decided (5 -> 8 -> 2 Mb/s): the watch reads it again,
+    Python = C in the configuration, the estimate sums, the result and the map; a hand-set rate is kept and flagged. The
+    pretrigger table is the C one (test_eye.c test_rate_watch)."""
+    for nom, pre in ((125_000, 8192), (250_000, 6416), (500_000, 3216), (1_000_000, 1616), (2_000_000, 816), (0, 3216),
+                     (83_333, 8192)):
+        assert E.preset_pretrigger(nom) == pre
+    seq = [(5_000_000, 6, 11), (8_000_000, 14, 12), (2_000_000, 14, 13)]
+    caps, l1, l2 = [], None, None
+    for bps, k, seed in seq:
+        c, l1, l2 = make_caps(E.CanFdSignal.from_dict({"data_bps": bps, "noise_mv": 12}), k, seed=seed, ps=5000, start="any")
+        caps += c
+    for hand in (False, True):
+        cfg = E.EyeConfig.defaults()
+        cfg.auto_status = E.AUTO_PRESET | E.AUTO_MEASURING
+        cfg.rate_hand = int(hand)
+        res_c, map_c, cfg_c, code_c, new_c, caps_c, rate_c = run_cli_auto(eye_cli, cfg, caps, 5000, l1, l2, hand=hand)
+        eng = run_py(cfg, caps, 5000, l1, l2)
+        assert cfg_c[8:] == dataclasses.replace(eng.cfg, rate_hand=0).pack()[8:], (hand, E.EyeConfig.unpack(cfg_c), eng.cfg)
+        assert rate_c == rate_of(eng)
+        assert res_c == eng.result().pack()
+        assert np.array_equal(map_c.astype(np.int64), eng.map)
+        if hand:   # 5 and 8 Mb/s differ from the hand-set 2 Mb/s (flagged, kept); the last bus is 2 Mb/s again: said no more
+            assert eng.cfg.data_bps == 2_000_000 and eng.reest == 0
+            assert not eng.cfg.auto_status & E.AUTO_RATE_FAIL and eng.rate_why == E.RATE_WHY_NONE
+        else:
+            assert eng.cfg.data_bps == 2_000_000 and eng.reest >= 2     # 2 -> 5 (start), 5 -> 8, 8 -> 2
+            assert eng.rate_why == E.RATE_WHY_REEST and eng.cfg.auto_status == (
+                E.AUTO_PRESET | E.AUTO_LEVELS | E.AUTO_TRIGGER)
+
+
 def test_auto_rate_classic_can_gives_up_matches_c(eye_cli):
     """No data phase: 128 captures after the levels, FAIL (few edges), the rate left; Python = C."""
     cfg = E.EyeConfig.defaults()

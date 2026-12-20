@@ -295,7 +295,7 @@ def test_auto_setup_preset_and_levels(sim, scope):
     r = scope.eye_ctrl(E.A_START)
     assert r.state == E.ST_RUNNING
     t, tb = scope.get_trigger(cached=False), scope.get_timebase(cached=False)
-    assert (t.source, t.edge, t.mode, t.pretrigger_samples, t.total_samples) == (0, 0, 0, E.PRESET_PRE,
+    assert (t.source, t.edge, t.mode, t.pretrigger_samples, t.total_samples) == (0, 0, 0, E.preset_pretrigger(500_000),
                                                                                  E.PRESET_TOTAL)
     assert tb.timeperdiv_index == E.PRESET_TIMEBASE and tb.sample_rate_hz == 200_000_000
     assert scope.get_decim().filter == 0 and scope.status().run_state == P.RunState.RUN
@@ -417,6 +417,56 @@ def test_auto_rate_from_bus(scope_of, bus, expect):
         r = scope.eye_result()
     if bus != 1_000_000:       # at 1 Mb/s over a 500 kb/s nominal rate a bit run is two nominal-grid intervals: sparse
         assert r.wfm_tested > 0 and r.verdict == E.V_PASS
+
+
+def _poll_until(scope, srv, want, polls=40):
+    for k in range(polls):
+        scope.eye_result()
+        if scope.eye_get_cfg().data_bps == want:
+            return k + 1
+    return polls + 1
+
+
+def test_rate_watch_follows_a_bus_that_changes_its_rate(scope_of):
+    """fw 0.4.9, bench incident: Auto read 5 Mb/s, then the bus went to 8 Mb/s and the eye folded to the 5 Mb/s grid until
+    it was left and started again. Now the watch reads the bus again: 8 -> 5 -> 2 Mb/s mid-run, map and counters start
+    again with each change, the rate's preset follows; the same bus changes nothing."""
+    srv, scope = scope_of(eye_signal={"data_bps": 8_000_000, "noise_mv": 12})
+    c = start_and_poll(scope)
+    assert c.data_bps == 8_000_000 and c.auto_status == LV
+    dev = srv.device
+    assert dev.eye.reest == 0
+    for bus, sp in ((5_000_000, 700), (2_000_000, 750), (8_000_000, 650)):
+        srv.device.eye_set_signal(data_bps=bus)
+        k = _poll_until(scope, srv, bus)
+        assert k <= 40, bus
+        c = scope.eye_get_cfg()
+        assert c.data_bps == bus and c.auto_status == LV and c.sp_data_pm == sp and c.rate_hand == 0
+        assert dev.eye.rate_why == E.RATE_WHY_REEST
+        assert scope.eye_result().captures <= 4       # cleared with the change
+    assert dev.eye.reest == 3
+    for _ in range(10):                               # the same bus: nothing more changes, the map grows
+        r = scope.eye_result()
+    assert dev.eye.reest == 3 and r.captures > 8 and r.wfm_tested > 0 and r.verdict == E.V_PASS
+
+
+def test_rate_watch_hand_set_rate_is_only_flagged(scope_of):
+    srv, scope = scope_of(eye_signal={"data_bps": 5_000_000, "noise_mv": 12})
+    c = scope.eye_get_cfg()
+    scope.eye_set_cfg(dataclasses.replace(c, mask=E.M_RATES, effects=0, data_bps=5_000_000))
+    c = start_and_poll(scope)
+    assert c.data_bps == 5_000_000 and c.auto_status == LV
+    srv.device.eye_set_signal(data_bps=8_000_000)
+    for _ in range(30):
+        scope.eye_result()
+    c = scope.eye_get_cfg()
+    assert c.data_bps == 5_000_000 and c.auto_status == LV | E.AUTO_RATE_FAIL
+    assert srv.device.eye.rate_why == E.RATE_WHY_HAND and srv.device.eye.reest == 0
+    assert scope.eye_result().captures > 20           # nothing was cleared
+    srv.device.eye_set_signal(data_bps=5_000_000)
+    for _ in range(30):
+        scope.eye_result()
+    assert scope.eye_get_cfg().auto_status == LV      # the bus is back: said no more
 
 
 def test_auto_rate_clears_the_wrong_grid(scope_of):

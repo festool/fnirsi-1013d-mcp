@@ -3320,6 +3320,19 @@ static void test_eye_steps(void)
     ui_eye_auto_text(&c, 0, t);
     T_STR(t, "Auto setup: Th 1.20 V, hyst 0.22 V, trigger set, data 8M (auto), phase data");   //no mask: nothing to say
     c.mask_shape = EYE_MASK_HEX;
+    //fw 0.4.9: the running watch replaced the rate: named in the line, still inside the 88 characters
+    c.flags = 0; c.rate_hand = 0; c.phase = EYE_PHASE_DATA; c.threshold_mv = 1200; c.hysteresis_mv = 220;
+    c.auto_status = EYE_AUTO_PRESET | EYE_AUTO_LEVELS | EYE_AUTO_TRIGGER;
+    T_EQ(ui_eye_auto_text(&c, EYE_RATE_WHY_REEST, t), UI_EYE_AT_INFO);
+    T_STR(t, "Auto setup: Th 1.20 V, hyst 0.22 V, re-estimated data 8M (auto), phase data, mask auto");
+    c.phase = EYE_PHASE_NOMINAL;
+    ui_eye_auto_text(&c, EYE_RATE_WHY_REEST, t);
+    T_STR(t, "Auto setup: Th 1.20 V, hyst 0.22 V, re-estimated data 8M (auto), mask auto");
+    c.threshold_mv = -1046; c.hysteresis_mv = 2000; c.phase = EYE_PHASE_DATA;
+    c.auto_status |= EYE_AUTO_MASK_WARN;
+    ui_eye_auto_text(&c, EYE_RATE_WHY_REEST, t);
+    T_TRUE(strlen(t) <= 88);
+    c.auto_status = EYE_AUTO_PRESET | EYE_AUTO_LEVELS | EYE_AUTO_TRIGGER; c.threshold_mv = 1200; c.hysteresis_mv = 220;
     //Every combination stays within the 88 characters (the trigger text goes when it would not)
     {
       uint32 k;
@@ -3333,6 +3346,8 @@ static void test_eye_steps(void)
         c.auto_status = (uint8)(EYE_AUTO_PRESET | EYE_AUTO_LEVELS | ((k & 16) ? EYE_AUTO_TRIGGER : 0) |
                                 ((k & 32) ? EYE_AUTO_MASK_WARN : 0));
         ui_eye_auto_text(&c, 0, t);
+        T_TRUE(strlen(t) <= 88);
+        ui_eye_auto_text(&c, (k & 4) ? 0 : EYE_RATE_WHY_REEST, t);   //a rate the watch replaced was not set by hand
         T_TRUE(strlen(t) <= 88);
       }
     }

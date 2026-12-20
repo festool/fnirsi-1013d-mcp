@@ -485,7 +485,7 @@ static const char *ev_warning(uint8 w)
   if(w & EYE_W_CLIPPED)   return "Signal clipped: increase V/div";
   if(w & EYE_W_FEW_SPU)   return "Few samples per bit: raise the sample rate";
   if(w & EYE_W_NO_EDGES)  return "No edges: check threshold and probe mode";
-  if(w & EYE_W_RATE)      return "Bit rate off: fixed clock used";
+  if(w & EYE_W_RATE)      return "Bit rate off: fixed clock used; check the data rate";   //fw 0.4.9: Auto setup re-reads it unless set by hand
   if(w & EYE_W_OVERFLOW)  return "Too many edges: part of the record skipped";
   return 0;
 }

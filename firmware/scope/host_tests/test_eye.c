@@ -1935,6 +1935,124 @@ static void test_persist(void)
   }
 }
 
+//fw 0.4.9: the pretrigger follows the nominal rate, and the rate watch: a bus that changes its data rate after Auto setup
+//decided is read again (not set by hand), or flagged (set by hand)
+static uint32_t watch_feed(double spb, uint32_t n, uint32_t seed0, uint32_t want)
+{
+  uint32_t k;
+
+  for(k = 0; k < n; k++)
+  {
+    rate_capture(spb, (k % 5) * 3300.0, seed0 + k);
+    eye_add_capture(&st, ch1, ch2, 16000, 5000, lut, lut);
+
+    if(st.cfg.data_bps == want)
+      return k + 1;
+  }
+
+  return n + 1;
+}
+
+static void test_rate_watch(void)
+{
+  static const struct { uint32_t nom, pre; } pre[] =
+  {
+    { 125000, 8192 }, { 250000, 6416 }, { 500000, 3216 }, { 1000000, 1616 }, { 2000000, 816 }, { 0, 3216 }, { 83333, 8192 }
+  };
+  eye_cfg  c;
+  uint32_t i, n, cap;
+  uint8_t  lv = EYE_AUTO_PRESET | EYE_AUTO_LEVELS | EYE_AUTO_TRIGGER;
+
+  for(i = 0; i < sizeof(pre) / sizeof(pre[0]); i++)
+  {
+    T_EQ(eye_preset_pretrigger(pre[i].nom), pre[i].pre);
+    T_EQ(eye_preset_pretrigger(pre[i].nom) & 1, 0);
+    T_TRUE(eye_preset_pretrigger(pre[i].nom) + 2 <= EYE_PRESET_TOTAL);
+  }
+
+  //500 kb/s: more than 8 bits (3200 samples) of idle in front of the trigger edge, so a start is a start
+  T_TRUE(eye_preset_pretrigger(500000) > EYE_IDLE_BITS * 400);
+
+  lut_init();
+
+  //Auto reads 5 Mb/s, then the bus goes to 8 Mb/s, 2 Mb/s and back to 5 Mb/s: each read again, the map starts again
+  eye_cfg_defaults(&c, EYE_PROBE_DIFF);
+  c.auto_status = EYE_AUTO_PRESET | EYE_AUTO_MEASURING;
+  start(&c);
+  rate_until_done(40.0, 40);
+  T_EQ(st.cfg.data_bps, 5000000); T_EQ(st.cfg.auto_status, lv);
+  watch_feed(40.0, 6, 300, 0);
+  T_TRUE(st.map_max > 0);                                                   //folding on the right grid
+  cap = st.captures;
+
+  n = watch_feed(25.0, 40, 400, 8000000);
+  T_TRUE(n <= 40);
+  T_EQ(st.cfg.data_bps, 8000000); T_EQ(st.cfg.auto_status, lv); T_EQ(st.cfg.rate_hand, 0);
+  T_EQ(st.rate_why, EYE_RATE_WHY_REEST);
+  T_EQ(st.cfg.phase, EYE_PHASE_DATA);
+  T_EQ(st.cfg.sp_data_pm, 650); T_EQ(st.cfg.sp_tol_ppm, 3000); T_EQ(eye_preset_hand(&st.cfg), 0);   //the rate's preset
+  T_TRUE(st.captures < 3);                                                  //cleared with the change
+  T_EQ(st.watch_cool, EYE_WATCH_COOL);
+  printf("  rate watch: 5 -> 8 Mb/s read again after %u captures (%u folded before)\n", n, cap);
+  watch_feed(25.0, 10, 500, 0);
+  T_EQ(st.cfg.data_bps, 8000000);                                           //nothing more to change on the same bus
+
+  n = watch_feed(100.0, 60, 600, 2000000);
+  T_TRUE(n <= 60);
+  T_EQ(st.cfg.data_bps, 2000000); T_EQ(st.rate_why, EYE_RATE_WHY_REEST);
+  printf("  rate watch: 8 -> 2 Mb/s after %u captures\n", n);
+  n = watch_feed(40.0, 60, 700, 5000000);
+  T_TRUE(n <= 60);
+  T_EQ(st.cfg.data_bps, 5000000);
+
+  //A short disturbance is not a change: two captures of another rate among the right ones, the rate stays and the map is kept
+  watch_feed(40.0, 30, 800, 0);
+  cap = st.captures;
+  T_TRUE(cap >= 28);
+  watch_feed(25.0, 2, 900, 0);
+  watch_feed(40.0, 30, 1000, 0);
+  T_EQ(st.cfg.data_bps, 5000000);
+  T_TRUE(st.captures >= cap + 30);
+
+  //Set by hand: kept, said (RATE_FAIL, why HAND, the line's "bus rate differs"), the map kept; the bus back: said no more
+  eye_cfg_defaults(&c, EYE_PROBE_DIFF);
+  c.auto_status = EYE_AUTO_PRESET | EYE_AUTO_MEASURING;
+  c.rate_hand = 1;
+  c.data_bps  = 5000000;
+  eye_preset_apply(&c);
+  start(&c);
+  rate_until_done(40.0, 40);
+  T_EQ(st.cfg.data_bps, 5000000); T_EQ(st.cfg.auto_status, lv);
+  watch_feed(25.0, 40, 1100, 0);
+  T_EQ(st.cfg.data_bps, 5000000); T_EQ(st.cfg.rate_hand, 1);
+  T_EQ(st.cfg.auto_status, lv | EYE_AUTO_RATE_FAIL); T_EQ(st.rate_why, EYE_RATE_WHY_HAND);
+  T_TRUE(st.captures >= 30);
+  watch_feed(40.0, 40, 1200, 0);
+  T_EQ(st.cfg.auto_status, lv); T_EQ(st.rate_why, EYE_RATE_WHY_NONE);
+
+  //Auto setup off (status 0): not watched. Classic CAN configured (no data rate): not watched either
+  eye_cfg_defaults(&c, EYE_PROBE_DIFF);
+  c.data_bps = 5000000;
+  c.flags |= EYE_FLAG_AUTO_OFF;
+  c.auto_status = EYE_AUTO_LEVELS;
+  start(&c);
+  watch_feed(25.0, 40, 1300, 0);
+  T_EQ(st.cfg.data_bps, 5000000);
+  eye_cfg_defaults(&c, EYE_PROBE_DIFF);
+  c.data_bps = 0;
+  c.auto_status = EYE_AUTO_LEVELS;
+  start(&c);
+  watch_feed(25.0, 40, 1400, 0);
+  T_EQ(st.cfg.data_bps, 0);
+
+  //Levels not set yet (still measuring them): the watch waits for the start's own estimate
+  eye_cfg_defaults(&c, EYE_PROBE_DIFF);
+  c.data_bps = 5000000;
+  c.auto_status = EYE_AUTO_PRESET | EYE_AUTO_MEASURING;
+  start(&c);
+  T_EQ(st.watch.total, 0);
+}
+
 int main(void)
 {
   printf("test_eye: map %u B, work %u B, edges %u B, cols %u B, state %u B\n", (unsigned)EYE_MEM_MAP,
@@ -1966,6 +2084,7 @@ int main(void)
   test_auto_hand_marks();
   test_auto_rate();
   test_persist();
+  test_rate_watch();
 
   return t_report("test_eye");
 }
