@@ -69,7 +69,9 @@ void ui_skin_led_v(uint32 x, uint32 y, uint32 h, uint32 colour);                
 uint32 ui_skin_led_text(uint32 block);
 uint32 ui_skin_state_text(uint32 led);                                              //text colour for a state word on a slate key (red lifted to 4.5:1)                                              //the colour a chip's name takes for a block colour
 void ui_skin_plot_clear(void);                                                      //replaces the stock clear of x 2..729, y 48..479: same pixel count
-void ui_skin_plot_frame(void);                                                      //per pass, after the plot: the inset bezel over the outer ring only
+void ui_skin_plot_frame(void);
+uint32 ui_skin_plot_cut_pixels(void);                                               //pixels the corner cuts take from the well
+void ui_skin_dot(uint32 cx, uint32 cy, uint32 colour);                              //LED dot in a round recessed socket (13 px footprint)                                                      //per pass, after the plot: the inset bezel over the outer ring only
 
 //Chrome ground: black in the stock look, the slate ground in the skin (the stock code clears chips with BLACK_COLOR)
 uint32 ui_skin_ground(void);

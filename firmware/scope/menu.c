@@ -899,7 +899,7 @@ void scope_measures_button(int mode)
   //Display the text
   if(ui_skin_on) display_set_fg_color(sk_tc);
   display_set_font(&font_3);
-  if(ui_skin_on == 2) sk2_key_text(305, "MEAS", 0); else {
+  if(ui_skin_on == 2) sk2_key_text(305, "MEAS-", "URES"); else {
     display_text(746, 315, "MEAS");
     display_text(746, 330, "URES");
   }

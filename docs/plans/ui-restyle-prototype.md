@@ -274,3 +274,10 @@ Bottom cards are now raised cards (LED socket + name on the face) with the value
 small recessed socket with a glow, label and LED centred as a pair in the key (the RUN chip is a 26 px key). Right-column labels break at word
 boundaries and are centred (T / CURSOR, V / CURSOR, SAVE / PIC, AUTO / SET; MEASURES is shown as MEAS because the word does not fit the 51 px key
 in either font). The slider track and window box take slate colours through `sov_track_color` / `sov_window_color` (defaults unchanged; test_slider_ov passes).
+
+### 12.2 v4 (`ui-restyle-shots/a_scope_normal_v4.png`)
+Plot rectangle stock x 2, y 48, 728 x 432 (314 496 px); v4 the same rectangle, the only plot pixels given up are the four r 5 corner cuts (20 px, 0.006 %). The inset
+bezel is drawn only in margins the stock screen leaves: rows 44..47 above the plot, columns 0..1 left, column 730 right (all event-drawn by `ui_skin_bars`); there is
+no margin below the plot, so it has no bottom rim. The bottom measurements are muse-style pill chips in the stock 118 x 22 card footprint: a raised pill (cached
+frame), a round LED socket in the channel colour, the label, and the value in its own recessed well. MEASURES is shown as MEAS- / URES (no smaller font exists:
+the 13 px font gives 60 px for the word, the key face is about 47 px).

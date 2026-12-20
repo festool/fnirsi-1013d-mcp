@@ -250,10 +250,21 @@ void ui_skin_bars(void)
 {
   if(ui_skin_on == 2)
   {
-    //v2: the bars, the plot's margins and the left strip are one slate ground; the plot's own bezel separates them
+    //v2: the bars are one slate ground. The plot keeps its stock rectangle (x 2..729, y 48..479); its inset bezel is drawn only in the margins the
+    //stock screen leaves: rows 44..47 above it (the shadow the top bar casts into the well), columns 0..1 left of it and column 730 right of it
     display_set_fg_color(SK2_GROUND);
     display_fill_rect(0, 44, 730, 4);
     display_fill_rect(0, 48, 2, 432);
+    display_set_fg_color(0x00232930);
+    display_draw_horz_line(45, 4, 727);
+    display_set_fg_color(SK2_RIM_DK);
+    display_draw_horz_line(46, 3, 728);
+    display_draw_horz_line(47, 2, 729);
+    display_draw_vert_line(1, 50, 479);
+    display_set_fg_color(0x00232930);
+    display_draw_vert_line(0, 52, 479);
+    display_set_fg_color(SK2_RIM_LT);
+    display_draw_vert_line(730, 52, 479);
     return;
   }
 
@@ -479,34 +490,37 @@ uint32 ui_skin_led_text(uint32 block)
   return (block == BLACK_COLOR) ? 0x00AEB8C4 : block;
 }
 
-//Plot well: x 6..724 (719 wide), y 53..473 (421 high), radius 8, in the ground; margins L 6, R 5, top 5, bottom 6
-#define PW_X   6
-#define PW_Y   53
-#define PW_W   719
-#define PW_H   421
+//Plot well: exactly the stock plot rectangle, x 2..729, y 48..479 (728 x 432): no plot pixel is given up to the frame except the four corner
+//cuts (radius 5). The bezel lives in the margins the stock screen leaves (ui_skin_bars).
+#define PW_X   2
+#define PW_Y   48
+#define PW_W   728
+#define PW_H   432
+#define PW_R   5
 
 void ui_skin_plot_clear(void)
 {
-  //The stock clear writes 728 x 432 pixels; this writes the same pixels: the ground on the margin rows and strips, the plot face inside
-  display_set_fg_color(SK2_GROUND);
-  display_fill_rect(2, 48, 728, PW_Y - 48);
-  display_fill_rect(2, PW_Y + PW_H, 728, 480 - PW_Y - PW_H);
-  display_fill_rect(2, PW_Y, PW_X - 2, PW_H);
-  display_fill_rect(PW_X + PW_W, PW_Y, 730 - PW_X - PW_W, PW_H);
+  //One fill, the same pixels as the stock clear
   display_set_fg_color(SK2_PLOT);
   display_fill_rect(PW_X, PW_Y, PW_W, PW_H);
 }
 
+//Pixels the corner cuts take from the well (the whole pixel loss of the frame)
+uint32 ui_skin_plot_cut_pixels(void)
+{
+  uint32 i, n = 0, r = sk_rad(PW_W, PW_H, PW_R);
+
+  for(i = 0; i < r; i++)
+    n += 4 * sk_ins[r][i];
+
+  return n;
+}
+
 void ui_skin_plot_frame(void)
 {
-  uint32 i, ins, r = sk_rad(PW_W, PW_H, 8);
+  uint32 i, ins, r = sk_rad(PW_W, PW_H, PW_R);
 
-  //The margins: anything the pass drew past the well (the slider row runs to x 2 and 727) goes back to the ground
   display_set_fg_color(SK2_GROUND);
-  display_fill_rect(2, PW_Y, PW_X - 2, PW_H);
-  display_fill_rect(PW_X + PW_W, PW_Y, 730 - PW_X - PW_W, PW_H);
-
-  //Corner cut: what the plot drew outside the rounded corners goes back to the ground
   for(i = 0; i < r; i++)
   {
     ins = sk_ins[r][i];
@@ -518,10 +532,18 @@ void ui_skin_plot_frame(void)
       display_draw_horz_line(PW_Y + PW_H - 1 - i, PW_X + PW_W - ins, PW_X + PW_W - 1);
     }
   }
+}
 
-  //Bezel over the plot's outer ring: two dark lines top and left, one light line bottom and right, as ui_skin_inset
-  ui_skin_outline(PW_X, PW_Y, PW_W, PW_H, 8, SK2_RIM_DK, SK2_RIM_LT);
-  ui_skin_outline(PW_X + 1, PW_Y + 1, PW_W - 2, PW_H - 2, 7, SK2_RIM_DK, SK2_PLOT);
+//An LED dot in a round recessed socket, centred on cx, cy (the pill chips' indicator): a glow on the face, a 9 px socket, a 5 px lamp
+void ui_skin_dot(uint32 cx, uint32 cy, uint32 colour)
+{
+  uint32 glow = ui_skin_mix(SK2_FACE_B, colour, 40);
+
+  ui_skin_rrect(cx - 6, cy - 6, 13, 13, 6, glow, glow);
+  ui_skin_inset(cx - 4, cy - 4, 9, 9, 4, 0x0004060A, 0x000A0D12);
+  ui_skin_rrect(cx - 2, cy - 2, 5, 5, 2, ui_skin_mix(colour, 0x00FFFFFF, 70), ui_skin_mix(colour, 0, 60));
+  display_set_fg_color(ui_skin_mix(colour, 0x00FFFFFF, 170));
+  display_draw_horz_line(cy - 2, cx - 1, cx);
 }
 
 //A key that shows a value (not a chip): the recessed value well inside a raised key, drawn after the key

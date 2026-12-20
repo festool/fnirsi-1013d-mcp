@@ -3612,22 +3612,22 @@ void scope_draw_card(uint32 x, uint32 y, uint32 color, const char *name, const c
 
   if(ui_skin_on == 2)
   {
-    //Skin v2: a raised card (cached frame, copied) carrying the source's LED socket and the name on its face; the value sits in its own
-    //recessed cell carved into the card (a small inset fill)
+    //Skin v2 (muse's pill chip): a raised pill (cached frame, copied), a round LED socket in the source colour at its left, the label, and the
+    //value in its own recessed well at its right. 118 x 22, the stock card footprint
     static uint16        store2[UI_CARD_W * UI_CARD_H];
     static ui_skin_cache cache2;
-    uint32               nw = ui_text_width(&font_2, name), wx = x + 14 + nw + 5;
+    uint32               nw = ui_text_width(&font_2, name), wx = x + 19 + nw + 4;
 
-    ui_skin_cache_raised(&cache2, store2, UI_CARD_W, UI_CARD_H, 5, 2, SK2_FACE_T, SK2_FACE_B, SK2_PLOT, 0, 2);
+    ui_skin_cache_raised(&cache2, store2, UI_CARD_W, UI_CARD_H, 9, 2, SK2_FACE_T, SK2_FACE_B, SK2_PLOT, 0, 3);
     ui_skin_blit(&cache2, x, y);
-    ui_skin_led_v(x + 6, y + 5, 8, color);
-    ui_skin_value_well(wx, y + 2, x + UI_CARD_W - 5 - wx, 17, 0);
+    ui_skin_dot(x + 11, y + 10, color);
+    ui_skin_value_well(wx, y + 2, x + UI_CARD_W - 5 - wx, 16, 0);
 
     display_set_font(&font_2);
-    display_set_fg_color(ui_skin_led_text(color));
-    display_text(x + 14, y + 4, (int8 *)name);
+    display_set_fg_color(0x00E3E8EE);
+    display_text(x + 19, y + 3, (int8 *)name);
     display_set_fg_color(ui_card_no_value(value) ? UI_CARD_DIM_COLOR : WHITE_COLOR);
-    display_text(wx + 5, y + 4, (int8 *)value);
+    display_text(wx + 3, y + 3, (int8 *)value);
     return;
   }
   else

@@ -111,7 +111,10 @@ int main(int argc, char **argv)
     line_trace(CHANNEL2_COLOR, 120, 330, 40);
     line_trace(CHANNEL1_COLOR, 135, 322, 30);
     if(ui_skin_on == 2)
+    {
       ui_skin_plot_frame();
+      fprintf(stderr, "plot rect 2,48 728x432 stock; v4 2,48 728x432, corner cut %u px of %u\n", ui_skin_plot_cut_pixels(), 728 * 432);
+    }
 
     ui_ms_scope_layout(n, shown, cap, slot0);
     for(ch = 0; ch < 2; ch++)
