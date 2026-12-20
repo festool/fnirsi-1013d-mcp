@@ -1024,3 +1024,55 @@ the real-capture fixture `fixtures/eye_recw_caps.npz` [12 of the 120 captures pe
 
 **Not benched / honest limits.** Not run on the scope or against the panel; the overlay line was only rendered on the host (fonts and layout on the panel unchecked). The limits are a transceiver test-circuit specification (caveat above), not a bus requirement. Table 13 / 14 are marked optional in the standard. ISO 11898-2:2024 was not read; the 2016 text was
 read from a third-party copy. No limit exists for 8 Mbit/s, so nothing is claimed there. The mean is compared instead of the median. The prototype uses float volts. The Figure 5 levels (500 mV, 900 mV) were read from the figure image, they are not in the text layer. The single-bit window drops pulses near 1.5 UI on long lines (above).
+
+
+## 23. Study pages: the physical-layer reference on the scope (fw 0.4.18, protocol 1.41 unchanged; no MCP change; not benched)
+
+**Why.** The eye and its quality overlay show numbers whose meaning (what is dominant, what the 0.5 / 0.9 V band is, which values are the standard's and which are practice) is spread over this plan, the AGENTS notes and the
+reference of 2026-12-20. The owner asked for a Help / Study page on the instrument itself, so the eye can be read without leaving it. Display only: no engine, mask, margin, grade, wire or setting changes; nothing is saved.
+
+**Where.** A **Study** button on the eye's **setup page**, at (264, 430), 130 x 44, right of Eye defaults and left of the Auto setup row (x 406): the free place of that row. Chosen because the eye screen's bottom row is full (five 84 px
+buttons), the right column slot "Eye setup" already opens this page, and the setup page is a modal page with its own Back, so a second-level page costs nothing on the eye screen: **the eye screen's pixels, buttons and render hashes
+are unchanged** (Classic golden 0x3B7C80A1; `eye_view.c` is not touched). `ui_eye.h` `UI_EYE_STUDY` (target after Back), `UI_EYE_STUDY_X / Y / W / H`; the hit test and `test_ui` check it against every row, the Defaults button and the
+note line. `eye_setup.c` draws the button and calls `eye_study_run()`; on return it reads the configuration again and draws its own page (the Study page saves and changes nothing).
+
+**Pages and touch.** `eye_study.c/.h` (pure): nine pages, a table of const lines; the geometry (header band 52 px, body from y 58 to 400 in the 16 px font with 20 px lines, 22 px headings, 4 px gaps, a two-line 13 px legend at y 402 and
+416, the button row at y 430); `eye_study_nav` **clamps** (no wrap): Prev on page 1 and Next on page 9 do nothing and are drawn grey (the firmware's inert-button convention, as Done); **Close** and the header's **Back** leave (a
+host request leaves as Back does, `PC_UI_YIELD`); the page number sits between Next and Close; the page last shown returns on the next visit. `eye_study_ui.c` draws with the Settings screen's page helpers (`ui_page_header`,
+`ui_page_button`, `ui_page_text`), the touch loop follows `eye_setup_run` (press shown, wait for release, act).
+
+**Font and language.** The panel's fonts (font_2 13 px: 0x20 .. 0x7E; font_3 16 px and font_5 24 px: 0x20 .. 0x7E and 0xA0 .. 0xFF) have **no Hangul**. The on-device text is therefore **English ASCII only** (a test rejects any byte
+outside 0x20 .. 0x7E; ohm is spelled out, no Greek letters), and `docs/custom-features-ko.md` carries the **Korean mirror of every page** (the same lines, the same tags). No MCP copy: nothing in the protocol needed it.
+
+**Content rules.** Allowed facts: the reference `fnirsi-test/can-physical-layer-reference_2026-12-20.md` section A (allow-list) and its latest sections F (ISO/CD 1999, superseded) and G (ISO 11898-2:2016(E), primary-source), G
+overriding the earlier sections; the 2016 text was read again for the tables used (`/tmp/iso2016/iso.txt`: Tables 2, 3, 5, 6, 8, 9, 12, 13, 14, Figure 5 on PDF page 16, clause 1 and 5.1); the instrument's own wording from this plan,
+`firmware/AGENTS.md` sections 118 .. 123 and `docs/mcp-tools.md`. No number is added that is in none of them. Every statement of fact is **one line with a tag at the right edge**:
+
+| Tag | Source class |
+|---|---|
+| `[2016]` | ISO 11898-2:2016(E), the primary text |
+| `[1999]` | ISO/CD 11898-2 September 1999, a superseded committee draft |
+| `[2nd]` | secondary: data sheets, application notes, Bosch papers (summaries of other documents) |
+| `[vendor]` | instrument-vendor practice (Keysight) |
+| `[meas]` | measured with this bench |
+| `[fw]` | this firmware's own definition |
+| `[?]` | unverified: no source, or our own choice |
+
+Consequences of G that the pages carry: receiver thresholds 0.5 / 0.9 V (Table 8) with the 0.5 .. 0.9 V band in neither range; dominant output 1.5 / 2.0 / 3.0 V on a normal load, **up to 5.0 V** during arbitration (RL 2240 ohm), so 3.0 V is not
+by itself a limit under light load; recessive output -0.5 .. +0.05 V as printed (Table 5); **8 Mbit/s is not defined** by ISO 11898-2:2016 (Tables 13 / 14 stop at 5 Mbit/s); tBit(Bus) from Figure 5 (500 mV falling to 900 mV rising); **cable impedance,
+5 ns/m, termination, 40 m and 0.3 m are `[1999]`** (the 2016 scope leaves the medium out); the 2016 text has **no sample point and no eye mask**, so the mask is `[vendor]` practice and its horizontal size (+-0.15 UI, corner 0.05 UI) `[?]`; 0.66 c is `[?]`
+(it is in no document read); 2.38 V / 2.97 V are `[meas]`. The overlay's limits (good / warn) are `[fw]` values and "recommended, not from a standard" is `[?]`. **Not read**: ISO 11898-2:2024, ISO 11898-1, CiA 601-x, Keysight 5992-0437 (page 9 says so).
+
+**Pages.** 1 Dominant, recessive and the differential voltage; 2 Transmitter output levels and loads; 3 Receiver thresholds and bus bias; 4 Bit timing in the CAN FD data phase; 5 Cable, termination, stub and length; 6 The eye diagram and its mask;
+7 Quality overlay: graded metrics (mask margin, eye width, eye height, TIE pk-pk, their limits, how the grade is made); 8 Quality overlay: information only (the dominant label, ACK edges left out, reflection estimate, recessive width tBit(Bus), what is
+left out of the grade by design); 9 Sources and what was not read. The full text of every page is in `docs/custom-features-ko.md` (Korean) and in `eye_study.c` (English).
+
+**Not done (and why).** The live measured value (Dom / Rec, tBit(Bus)) next to a spec range was not added: the setup page has no quality state and the pages are a reference; the same numbers are one tap away on the Quality overlay. A tap-to-scroll
+or swipe was not added (paged, as the other pages are). No MCP tool.
+
+**Tests.** `host_tests/test_study.c` (385 153 checks): every line inside the panel with its tag (font_3 width + gap + tag width <= 776 px), the legend in font_2 and every tag explained in it, each page inside the body area, ASCII only, plain text
+lines without numbers, a tag from the set on every spec line and every class used, no 1999-only value (ns/m, 40 m, 0.3 m, cable / termination triples) under `[2016]`, Keysight lines `[vendor]`, bench values `[meas]`, 0.66 c / mask width / data-phase sample
+point / FD stub / not-read documents `[?]`, the key ISO values present as in section G, the clamp (walking 27 steps forward and back), the grey ends, every pixel of the 800 x 480 screen against the button rectangles, the header text before Back;
+`test_ui.c` the Study button against the setup page's rows and buttons. Host render: `host_tests/study_shot.c` (`make study_shot`, not in `all`) draws a page with `eye_study_ui.c` and the Settings screen's own page helpers (the link ignores
+the symbols those helpers' other pages need); pictures `docs/plans/quality-shots/study_0.4.18_p1.png` .. `p9.png` were opened and read (text and tags in place, the grey Next on page 9, the pressed Close). They are host renders, not the panel.
+**To check on the panel**: the Study button's position and touch, Prev / Next / Close and Back, the grey ends, the font's readability and the line pitch, the tag colours (`[2nd]` light grey against `[fw]` light blue), the return to the setup page.

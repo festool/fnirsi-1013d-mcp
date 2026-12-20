@@ -8402,3 +8402,24 @@ UI: `ui_eye_q_recw` (text and marker OK / OK, some out / OUT; neutral tone in Au
 **Tests**: `test_eye.c` `test_recw`; `test_ui.c`; `test_session.c` / `test_diag.c` (1.41); `check_vectors` (four new vectors; the 1.38..1.40 quality vectors keep their 128-byte bodies); mcp `test_canfd_eye_recwidth.py` (C = Python, fixture `fixtures/eye_recw_caps.npz`). Classic golden hash 0x3B7C80A1 unchanged.
 **Offline** (120 captures per rate, 152 cm line): 2M n 985, 487.3 / 488.6 / 490.5 ns; 5M n 2575, 184.8 / 187.4 / 189.1 ns; 8M n 4084, 109.1 / 111.2 / 113.3 ns (no limit, nominal 125). Prototype (float volts) within 0.3 ns. 8M 6.30 m: mean 182.6 ns, close to the 1.5 UI single-bit window (187.5 ns).
 **To check on the panel** (not benched): the line's fonts and position (pictures `docs/plans/quality-shots/recw_0.4.17_overlay_*.png` are host renders), the value on the real bus, the OK / OUT marker. Not read: ISO 11898-2:2024. `PC_FW_VERSION "0.4.17"`.
+
+
+## 124. CAN FD eye: Study pages, the physical-layer reference on the scope (branch canfd-render, fw 0.4.18, protocol 1.41 unchanged)
+
+**What / where**: nine paged text screens (dominant / recessive and VDiff; transmitter levels; receiver thresholds and bias; CAN FD data-phase timing incl. tBit(Bus) Figure 5; cable / termination / stub / length; the eye mask; the overlay's graded
+metrics; its information-only metrics; sources). Entry: the **Study** button on the eye's setup page (`UI_EYE_STUDY`, (264, 430) 130 x 44, between Eye defaults and the Auto setup row; `ui_eye_hit` order Back, Defaults, Study, rows). The eye screen, its
+button row, `eye_view.c`, the engine, every mask / margin / grade value and every render hash are unchanged. No protocol, no MCP, nothing saved (SD 709 unchanged). Full text, rules, tests: `docs/plans/canfd-eye-render.md` section 23; Korean mirror of every page:
+`docs/custom-features-ko.md`.
+
+**Code**: `eye_study.c/.h` pure (the pages as `eye_study_line` {kind HEAD / SPEC / TEXT / GAP, text, tag}, geometry, `eye_study_nav` clamps, `eye_study_hit`, `eye_study_btn_live` grey ends, tag colours) and `eye_study_ui.c` (`eye_study_draw`, `eye_study_run`, the Settings screen's
+`ui_page_*` helpers; the loop as `eye_setup_run`, `PC_UI_YIELD` leaves as Back). `eye_setup.c` draws the Study button and calls `eye_study_run`, then re-reads the configuration and redraws. Makefile `SRCS += eye_study.c eye_study_ui.c`.
+
+**Font**: font_2 / font_3 / font_5 have no Hangul (0x20 .. 0x7E, font_3 / font_5 also 0xA0 .. 0xFF), so the panel text is English ASCII (checked: no byte outside 0x20 .. 0x7E; "ohm" spelled out). Korean: `docs/custom-features-ko.md` only.
+
+**Content discipline (do not break)**: spec knowledge, hallucination-prone. A fact is one `ES_K_SPEC` line with a source tag (`[2016]` primary ISO 11898-2:2016, `[1999]` superseded ISO/CD draft, `[2nd]` secondary, `[vendor]` Keysight practice, `[meas]` bench, `[fw]` this
+firmware, `[?]` unverified); plain `ES_K_TEXT` lines carry no numbers. Check any new or changed line against the primary text (`/tmp/iso2016/iso.txt` or the PDF) or the reference `fnirsi-test/can-physical-layer-reference_2026-12-20.md` (section G overrides earlier sections), not against these
+notes. 1999-only values (5 ns/m, cable impedance, termination, 40 m, 0.3 m) are never `[2016]`; 8 Mbit/s is not defined by the 2016 edition; the 2016 text has no sample point and no eye mask; 0.66 c, the mask's horizontal size and the overlay's limits are `[?]`/`[fw]`;
+ISO 11898-2:2024, ISO 11898-1, CiA 601-x and Keysight 5992-0437 were not read.
+
+**Tests / render**: `host_tests/test_study.c` (widths with the real fonts, page fit, ASCII, tags, the content rules above, clamp, touch map); `test_ui.c` (Study button geometry and hit areas); `host_tests/study_shot.c` (`make study_shot`, host render with the panel's own code;
+pictures `docs/plans/quality-shots/study_0.4.18_p1.png` .. `p9.png`). `PC_FW_VERSION "0.4.18"`. **Not benched**: touch on the real panel, readability, colours.

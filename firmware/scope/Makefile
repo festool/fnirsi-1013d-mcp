@@ -66,7 +66,7 @@ SRCS += pc_protocol.c pc_cmds.c pc_transport.c pc_hal_scope.c fx_fft.c fx_fft_ta
 # P4 (protocol 1.35, caps bit 30): the CAN / CAN FD eye engine (pure, host_tests/test_eye.c) and its view
 SRCS += eye_core.c eye_view.c
 # canfd-ui: its touch controls: the rows, steps and transitions (ui_eye.c pure, host_tests/test_ui.c), the setup page
-SRCS += ui_eye.c eye_setup.c
+SRCS += ui_eye.c eye_setup.c eye_study.c eye_study_ui.c
 # Calibration wizard: the steps (pure C, host_tests/test_cal_wizard.c) and the view with its measurements
 SRCS += cal_wiz.c cal_wiz_ui.c
 # fw 0.2.61: full-rate capture check and retry after rate changes (pure part host-tested in test_enc_heal.c)

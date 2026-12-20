@@ -3431,6 +3431,8 @@ static void test_eye_page(void)
         want = UI_EYE_BACK;
       else if(in_rect(x, y, UI_EYE_DEF_X, UI_EYE_DEF_Y, UI_EYE_DEF_W, UI_EYE_DEF_H))
         want = UI_EYE_DEFAULTS;
+      else if(in_rect(x, y, UI_EYE_STUDY_X, UI_EYE_STUDY_Y, UI_EYE_STUDY_W, UI_EYE_STUDY_H))
+        want = UI_EYE_STUDY;
       else
         for(i = 0; i < UI_EYE_ROWS; i++)
         {
@@ -3471,6 +3473,24 @@ static void test_eye_page(void)
   for(i = 0; i < 64; i++)
     T_TRUE(UI_EYE_NOTE_X + 2 + ui_text_width(&font_3, ui_eye_refusal(i)) <= 800 - UI_EYE_NOTE_X);
   T_TRUE(ui_text_width(&font_3, ui_eye_defaults_label) + 16 <= UI_EYE_DEF_W);
+
+  //fw 0.4.18: the Study button sits between the Defaults button and the Auto setup row, level with Defaults, on the page, below the
+  //note line; it overlaps no row, no other button and nothing of the right column; its label fits
+  T_TRUE(UI_EYE_STUDY_X >= UI_EYE_DEF_X + UI_EYE_DEF_W + 8);
+  T_TRUE(UI_EYE_STUDY_X + UI_EYE_STUDY_W + 8 <= UI_SET_COL1_X);
+  T_EQ(UI_EYE_STUDY_Y, UI_EYE_DEF_Y);
+  T_EQ(UI_EYE_STUDY_H, UI_EYE_DEF_H);
+  T_TRUE(UI_EYE_STUDY_Y >= UI_EYE_NOTE_Y + 20);
+  T_TRUE(UI_EYE_STUDY_Y + UI_EYE_STUDY_H <= 480);
+  T_TRUE(ui_text_width(&font_3, ui_eye_study_label) + 16 <= UI_EYE_STUDY_W);
+  T_STR(ui_eye_study_label, "Study");
+  T_EQ(ui_eye_hit(UI_EYE_STUDY_X, UI_EYE_STUDY_Y, &part), UI_EYE_STUDY);
+  T_EQ(ui_eye_hit(UI_EYE_STUDY_X + UI_EYE_STUDY_W - 1, UI_EYE_STUDY_Y + UI_EYE_STUDY_H - 1, &part), UI_EYE_STUDY);
+  T_EQ(ui_eye_hit(UI_EYE_STUDY_X - 1, UI_EYE_STUDY_Y, &part), -1);
+  T_EQ(ui_eye_hit(UI_EYE_STUDY_X + UI_EYE_STUDY_W, UI_EYE_STUDY_Y, &part), -1);
+  for(i = 0; i < UI_EYE_ROWS; i++)
+    T_TRUE((ui_eye_rows[i].x + UI_SET_ROW_W <= UI_EYE_STUDY_X) || (ui_eye_rows[i].x >= UI_EYE_STUDY_X + UI_EYE_STUDY_W) ||
+           (ui_eye_rows[i].y + UI_SET_ROW_H <= UI_EYE_STUDY_Y) || (ui_eye_rows[i].y >= UI_EYE_STUDY_Y + UI_EYE_STUDY_H));
   T_TRUE(ui_text_width(&font_5, ui_eye_dlg_defaults.title) + 48 <= UI_DLG_W);
   for(i = 0; i < ui_eye_dlg_defaults.nlines; i++)
     T_TRUE(ui_text_width(&font_3, ui_eye_dlg_defaults.lines[i]) + 48 <= UI_DLG_W);

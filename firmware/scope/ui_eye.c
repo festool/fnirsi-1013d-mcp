@@ -120,6 +120,7 @@ const ui_eye_row ui_eye_rows[UI_EYE_ROWS] =
 
 const char *const ui_eye_title          = "CAN FD eye setup";
 const char *const ui_eye_defaults_label = "Eye defaults";
+const char *const ui_eye_study_label    = "Study";
 const char *const ui_eye_info[UI_EYE_INFO_LINES] =
 {
   "(hand) = not the rates' preset; Eye defaults restores it.",
@@ -148,6 +149,9 @@ int ui_eye_hit(uint32 x, uint32 y, int *part)
 
   if(inside(x, y, UI_EYE_DEF_X, UI_EYE_DEF_Y, UI_EYE_DEF_W, UI_EYE_DEF_H))
     return UI_EYE_DEFAULTS;
+
+  if(inside(x, y, UI_EYE_STUDY_X, UI_EYE_STUDY_Y, UI_EYE_STUDY_W, UI_EYE_STUDY_H))
+    return UI_EYE_STUDY;
 
   for(i = 0; i < UI_EYE_ROWS; i++)
   {

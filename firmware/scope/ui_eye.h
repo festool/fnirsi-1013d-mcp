@@ -78,6 +78,7 @@ uint8       ui_eye_btn_action(int button, uint8 state);
 
 #define UI_EYE_DEFAULTS       UI_EYE_ROWS            //targets that are not rows (Back is UI_SET_BACK's rectangle)
 #define UI_EYE_BACK           (UI_EYE_ROWS + 1)
+#define UI_EYE_STUDY          (UI_EYE_ROWS + 2)      //fw 0.4.18: the Study button (the physical-layer pages, eye_study.h)
 
 #define UI_EYE_K_STEP         0
 #define UI_EYE_K_TAP          1
@@ -87,6 +88,10 @@ uint8       ui_eye_btn_action(int button, uint8 state);
 #define UI_EYE_DEF_Y          430
 #define UI_EYE_DEF_W          240
 #define UI_EYE_DEF_H          44
+#define UI_EYE_STUDY_X        264    //fw 0.4.18: right of the Defaults button, in the gap before the Auto setup row (x 406)
+#define UI_EYE_STUDY_Y        430
+#define UI_EYE_STUDY_W        130
+#define UI_EYE_STUDY_H        44
 #define UI_EYE_NOTE_X         12
 #define UI_EYE_NOTE_Y         410    //a refused step's reason (amber, 16 px), one line across the page
 #define UI_EYE_INFO_Y         393    //right column under its rows: what a change clears (13 px, one line)
@@ -111,6 +116,7 @@ extern const ui_eye_group ui_eye_groups[UI_EYE_GROUPS];
 extern const char *const  ui_eye_title;                       //"CAN FD eye setup" (24 px, no subtitle)
 extern const char *const  ui_eye_info[UI_EYE_INFO_LINES];
 extern const char *const  ui_eye_defaults_label;              //"Eye defaults"
+extern const char *const  ui_eye_study_label;                 //"Study"
 
 //The - button's x of a step row (the + button follows after the gap; both at the row's y + 2), as ui_set_minus_x
 uint32 ui_eye_minus_x(int row);

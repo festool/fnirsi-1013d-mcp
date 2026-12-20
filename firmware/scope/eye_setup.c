@@ -3,7 +3,8 @@
 // the device. Rows, values, steps and hit areas are ui_eye.c's (host-tested); the look is the Settings screen's
 // (ui_settings_ui.c ui_page_*).
 //
-// Reached from the eye screen's Setup button and from the CTRL page's "Eye setup" slot. A modal page like Settings: it
+// Reached from the eye screen's Setup button and from the CTRL page's "Eye setup" slot. fw 0.4.18: its Study button opens the
+// physical-layer pages (eye_study_ui.c). A modal page like Settings: it
 // saves the screen in displaybuffer4, owns it until Back and puts it back; a host request leaves it as Back does
 // (PC_UI_YIELD, docs/ui-guidelines.md section 4). Every change goes through pc_eye_cfg_apply, the function the host's
 // EYE_SET_CFG runs (eye_cfg_merge's check, pc_hal_eye_cfg_set's write and clearing), so GET_CFG shows it at once and the
@@ -21,6 +22,7 @@
 #include "ui_settings.h"
 #include "ui_eye.h"
 #include "eye_view.h"
+#include "eye_study.h"
 
 extern DISPLAYDATA displaydata;          //display_lib.c: current buffers, colours, font
 
@@ -62,6 +64,7 @@ static void es_page(void)
     ui_page_text(UI_SET_COL1_X + 2, UI_EYE_INFO_Y + i * UI_EYE_INFO_DY, UI_PAGE_TEXT_DIM, 13, ui_eye_info[i]);
 
   ui_page_button(UI_EYE_DEF_X, UI_EYE_DEF_Y, UI_EYE_DEF_W, UI_EYE_DEF_H, ui_eye_defaults_label, 0);
+  ui_page_button(UI_EYE_STUDY_X, UI_EYE_STUDY_Y, UI_EYE_STUDY_W, UI_EYE_STUDY_H, ui_eye_study_label, 0);   //fw 0.4.18
   es_note_line();
 }
 
@@ -99,6 +102,22 @@ void eye_setup_run(void)
       ui_page_back(1);
       tp_i2c_wait_for_touch_release();
       break;
+    }
+
+    //fw 0.4.18: the Study pages (eye_study_ui.c); nothing is changed there, the setup page is drawn again on return
+    if(t == UI_EYE_STUDY)
+    {
+      ui_page_button(UI_EYE_STUDY_X, UI_EYE_STUDY_Y, UI_EYE_STUDY_W, UI_EYE_STUDY_H, ui_eye_study_label, 1);
+      tp_i2c_wait_for_touch_release();
+      eye_study_run();
+
+      if(PC_UI_YIELD())
+        break;
+
+      pc_hal_eye_cfg_get(&es_cfg);
+      es_note = 0;
+      es_page();
+      continue;
     }
 
     if(t == UI_EYE_DEFAULTS)

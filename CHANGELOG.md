@@ -211,6 +211,18 @@ share one version from the first tag on. A release tag `vX.Y.Z` requires both to
   5M 187 ns (n 2575, inside 155..210), 8M 111 ns (n 4084, no limit, nominal 125); the floating-point prototype agrees within 0.3 ns. The 8M 6.30 m line reads 183 ns, close to the
   1.5 UI single-bit window. Overlay row pitch 32 -> 30 px so the panel keeps its size. Classic golden hash 0x3B7C80A1 unchanged. Not benched; ISO 11898-2:2024 not read
   (`docs/plans/canfd-eye-render.md` section 22).
+- CAN FD eye Study pages, a physical-layer reference on the scope (branch canfd-render, fw 0.4.18, protocol 1.41 unchanged, no MCP change): a **Study** button on the eye's setup page (right of
+  Eye defaults, the free place before the Auto setup row; the eye screen and its button row are untouched) opens nine paged screens: dominant / recessive and VDiff, transmitter levels and loads,
+  receiver thresholds and bus bias, bit timing in the CAN FD data phase (Figure 5, Tables 12 / 13 / 14; 8 Mbit/s is not defined by ISO 11898-2:2016), cable / termination / stub / length, the eye
+  mask (vendor practice, ISO Fixed against Auto-Track), the quality overlay's graded metrics, its information-only metrics, the sources. Prev / Next clamp at the ends (the end button is grey),
+  Close and the header's Back leave, the page last shown returns. Every statement of fact is one line with a source tag at its right edge: `[2016]` ISO 11898-2:2016 read in the primary text,
+  `[1999]` the superseded ISO/CD draft (the 5 ns/m, 120 ohm, 40 m and 0.3 m values live only there), `[2nd]` secondary sources, `[vendor]` Keysight practice, `[meas]` this bench, `[fw]` this firmware,
+  `[?]` unverified (0.66 c, the mask's horizontal size, the data-phase sample point, the overlay's limits); no number beyond the reference of 2026-12-20 and the firmware itself. The font has no
+  Hangul, so the panel text is English ASCII and `docs/custom-features-ko.md` carries the full Korean mirror. New `eye_study.c/.h` (text as data, layout, Prev / Next, touch targets, host-tested in
+  `host_tests/test_study.c`: widths, page fit, ASCII, a tag on every spec line, 1999 values never tagged 2016) and `eye_study_ui.c` (drawing and the modal loop); `host_tests/study_shot.c` renders a page with
+  the panel's own code (`docs/plans/quality-shots/study_0.4.18_p1..p9.png`). No engine, mask, margin, grade or render change: the eye screen's hashes (Classic golden 0x3B7C80A1) are unchanged. Not
+  benched (touch on the panel; `docs/plans/canfd-eye-render.md` section 23).
+- Firmware version 0.4.18 (`PC_FW_VERSION`; proto stays 1.41).
 - Firmware version 0.4.17 (`PC_FW_VERSION`; proto 1.41).
 - Firmware version 0.4.16 (`PC_FW_VERSION`; proto 1.40).
 - Firmware version 0.4.15 (`PC_FW_VERSION`; proto stays 1.39).
