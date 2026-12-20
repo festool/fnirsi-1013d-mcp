@@ -8207,3 +8207,17 @@ covers the map's lowest 16 px, about -850 .. -1000 mV in the differential defaul
 cards row and slider come back cleanly after Exit (the eye clears y 48..479; the same as the host's exit). No
 screenshots: the repository cannot render firmware screens on the host; `tools/screenshots.py` lists manual states
 `canfd-eye-display`, `canfd-eye`, `canfd-eye-setup` for the bench.
+
+## 114. CAN FD eye settings kept in the settings record (branch canfd-render, fw 0.4.8, protocol 1.37 unchanged)
+
+Words **204..206** of sector 709 (unused until now; the FPGA block ends at 203, 207 is the Scope filter) hold the eye's core
+settings: 204 rates / phase / probe / clock / `rate_hand` (marker 0xE), 205 display / flags / persistence (0xD), 206 the two
+hand sample points (0xC). Layout, priorities, restore rules and the reasons: `docs/plans/canfd-eye-render.md` section 13.
+`eye_persist_pack` / `eye_persist_restore` (eye_core.c) are pure; `eye_view_settings_*` (eye_view.c) keep the restored copy
+until the engine is first used and pack it from the interrupt without initialising the engine; `scope_save_config_data` calls
+`pc_glue_eye_setting_words`, `pc_ui_fix_settings` restores. Rules kept from section 94: the words are **not** in
+`srec_check_fields` (a bad word defaults its item, never the record), words 2..223 stay the dirty CRC, the life record
+224..255 and every other word are untouched, an older firmware keeps unknown words because the save builds on the loaded
+buffer. `rate_hand` decides whether a restored `data_bps` is Auto's (re-estimated at the next start) or the user's. Not
+benched.
+

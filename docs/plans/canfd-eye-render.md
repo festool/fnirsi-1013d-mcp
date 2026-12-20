@@ -68,7 +68,7 @@ carries the display style, so firmware from before this branch ignores it and an
 | 6 | lines between samples (Graded; off by default = dots). The map is cleared (effect MAP_CLEARED, counters kept) only when the fold changes: Graded lines on / off, or Classic with bit 6 set; Classic <-> Graded dots keep the map |
 | 7 | reserved 0 (E_BAD_ARG detail 62) |
 
-0 = Graded heat, log, Glow, guides on; RAM only, so every boot starts there. Trace is three values in two bits: Glow
+0 = Graded heat, log, Glow, guides on; saved with the core settings since fw 0.4.8 (section 13), so a boot starts as the last session ended. Trace is three values in two bits: Glow
 0, Dots bit 3, Lines bits 6 + 3 (bit 6 alone, lines with glow, is accepted and described as lines). Touch: setup rows
 "Display" (Graded heat / green / teal, Classic), "Guides" (On / Off) and "Trace" (Dots -> Glow -> Lines), all through
 `pc_eye_cfg_apply`; the info under the right column is one line now to make room. MCP:
@@ -246,99 +246,7 @@ estimate settles in 1-5 captures for 1 / 2 / 4 / 5 / 8 Mb/s, including from a wr
 gives "no data phase seen, kept". The standard rates are the five above; a bus at another rate (3 Mb/s, 10 Mb/s) is
 refused, not rounded.
 
-**Persistence (research only, not implemented; the configuration stays RAM only, defaults at boot)**: the settings record
-(SD sector 709, 256 words, version + checksum over words 2..255, `settings_check.c` validates every field) is the only
-place the firmware already saves to at power-off and restores at boot. Words 204..206 look unused (202 / 203 trigger Type,
-207 filter, 208..216 spectrum / phosphor / UI / Bode, 217..223 measures, 224..255 life record; to be confirmed by a grep
-before use), enough for rates (two 3-bit indices), probe, phase, clock, sample point and flags; the 64-byte CFG would not
-fit, so only the few fields worth keeping. A change needs a settings-save tracking hook (settings_seq), a restore with a
-range check in `srec_check_fields`, and a fresh checksum; since the version word stays, an older firmware ignores the words
-(it keeps unknown words). Risks: a bad or stale word must not reject the whole record (it would reset every setting, as
-the checksum / field check refuses it whole), so the new words are validated on restore only and fall back to the defaults
-without failing the record (as words 202..223 do); the power-off ISR write is the only save (a crash or battery pull loses
-the change); a saved data rate would hide a bus change (the P3 estimate still corrects it unless the saved rate counts as
-hand-set); SPI flash (the commented-out `sys_spi_flash_write(0x001FD000)` path) is not used by this firmware and would
-wear and risk the boot area, a FAT file would need f_open at boot (about 4 s was measured for a similar probe, section
-on quiet boot) and a FAT partition that may be absent. Recommendation: sector 709 words 204..206.
-
-Also to decide after the bench: re-centre the default mask on the measured threshold when it was never changed (today a
-warning only).
-
-**To check on the panel**: the preset on the real FPGA (200 MS/s with 16382 samples, the Auto trigger's rate, the
-trigger level written after a fold), the levels on a real bus (CANH / CANL single-ended and differential, idle bus,
-bus off), the line's position and colour, and that the Setup row and the touch Start take the same path.
-
-Tests: `host_tests/test_eye.c` `test_auto_setup` (two-level cases, levels, engine on rendered frames: trigger code
-178, no-signal at 8 / 64, merge and wire), `host_tests/test_session.c` `test_eye_auto_preset` (preset on the mock HAL,
-resume, off, probe CH2, byte 63 ignored in a request), `host_tests/test_ui.c` (row, toggle, texts),
-`mcp/tests/test_canfd_eye.py` (C = Python: five bus cases, no signal, the pure functions, merge),
-`mcp/tests/test_canfd_eye_sim.py` (simulator preset and levels, cancel, tools, scope_capture keeps RUN).
-
-## 11. Rate presets (owner request, fw 0.4.6; not benched)
-
-**Why**: the settings that depend on the bit rates (sample points, sample-point tolerance, mask width) were fixed values for
-500 kb/s / 2 Mb/s, and Defaults put the rates back to 2 Mb/s too, so an 8 Mb/s bus needed hand tuning and a Defaults tap
-brought the grid mismatch back. Now a rate pair has a preset, the preset is applied as one set, and a value the user
-changed stays.
-
-**Table** (`eye_preset_for`, `eye_core.c`; Python `preset_for`; values [U], engineering starting points, not from ISO 11898 /
-CiA 601; the measured window and `sp_rec` are the reference once a signal is there):
-
-| data rate (class) | UI at 200 MS/s | sp_data | tolerance | mask half width | corner |
-|---|---|---|---|---|---|
-| <= 1.5 Mb/s (the nominal rate when no data phase) | 200 samples | 80 % | 1000 ppm | 15 % | 5 % |
-| 2 Mb/s (<= 3) | 100 | 75 % (the old fixed default) | 1000 ppm | 15 % | 5 % |
-| 4 Mb/s (<= 4.5) | 50 | 70 % | 1500 ppm | 13 % | 4.5 % |
-| 5 Mb/s (<= 6.5) | 40 | 70 % | 2000 ppm | 12 % | 4 % |
-| 8 Mb/s (above) | 25 | 65 % | 3000 ppm | 10 % | 3 % |
-
-The nominal sample point is 80 % for every nominal rate. 500 kb/s / 2 Mb/s equals the fixed defaults, so `eye_cfg_defaults`
-and the Classic golden / verdict tests are unchanged. Reasons: the transceiver and bus delay is a fixed time, so it is a
-larger part of a short UI (earlier sample point); the 30 MHz front end's rise time (about 12 ns [U]) is 1 % of a 1 Mb/s UI
-and 10 % of an 8 Mb/s one, so more samples sit on the edges (larger tolerance, narrower mask). The simulator (ringing 0.2,
-jitter 2 ns, noise 12 mV) opens the eye at every rate with the old fixed values too (width 0.97 .. 0.78 UI at 1 .. 8 Mb/s,
-window 16 .. 115 to 989 .. 895 per mille), so the table is a convention, not a fit to measured data. Not in the table (not
-rate dependent): threshold, hysteresis, band, range, mask centre / height (probe defaults and Auto setup's levels),
-acquisition filter (Auto setup turns it off), display style. There is no eye-width pass limit; the mask is it.
-
-**Rule**: `eye_preset_follow` on every rate change (EYE_SET_CFG with RATES, the touch rate rows, Auto setup's rate estimate):
-a setting that still equals the OLD rates' preset moves to the NEW rates' preset; one that differs stays. "Set by hand" is
-"differs from the preset of the rates in force" (`eye_preset_hand`): no flag and no wire byte, so every writer, a reboot and
-the host see the same state. A value written equal to the preset is therefore not by hand (per-item restore = write the
-preset's value; `restore_preset` in MCP). Written together (RATES with a setting in one request) the rates go first and the
-setting as sent decides. A merged result that fails `eye_cfg_check` is refused as before (for example a hand-set wide mask
-that no longer fits around an earlier sample point).
-
-**Defaults** (EYE_SET_CFG mask 12, the setup page's Eye defaults, MCP `defaults=true`): the rates in force are kept; every
-other field goes to the probe mode's default and the five rate-dependent ones to the preset; `rate_hand` ends (Auto setup
-follows the bus again); the map and counters clear; the confirmation dialog stays. Earlier firmware put the rates back to
-500 kb/s / 2 Mb/s: a host that wants that sends RATES with the request. A DEFAULTS | RATES request counts a data rate that
-differs from the one in force as set by hand.
-
-**Preview** (touch): a - / + on Nominal rate or Data rate shows the dialog "Preset for 500 kb/s / 8 Mb/s" (sample points,
-tolerance, mask width and corner the new rates bring, and which settings stay because they are by hand) with Cancel / Apply
-(`ui_eye_preset_dialog`, pure and host-tested; the merge is `eye_cfg_merge`, the same as Apply runs). Apply sends the one
-RATES request; Cancel changes nothing. A step that changes none of the five applies at once. The Sample point and Mask rows
-show `(hand)` after a value that is not the preset's; the page's info line is the legend. No per-item restore on the page (no
-room next to the rows): the whole page's Eye defaults, per item through MCP.
-
-**MCP**: `scope_canfd_eye_config` fills the dependent settings when only `data_bps` / `nominal_bps` is given; the answer's
-`preset` has `values`, `applied` (name -> [before, after], what this call moved), `by_hand` (value and the preset's value),
-plus a caveat; `restore_preset` takes the five names or `all`; `scope_canfd_eye_result` `config.preset_by_hand`.
-Firmware before 0.4.6 reports no `preset`.
-
-**Start from off is a new test** (finding of the same request, fixed in 0.4.6): the eye screen counted on after Exit and
-Start. By design `Exit` keeps the data readable ("until the next start or reset", `canfd-eye-design.md` section 7.4), but
-nothing cleared it at the next start; only Auto setup clears when it finds the levels (a second or two later, and only
-when it finds them or the rate changes; with Auto setup off never). So after Exit -> Start the old Wfm count showed
-until then. Now `ui_eye_ctrl_plan` clears map and counters on a start from off (both touch and EYE_CTRL start, one function);
-a resume from paused keeps them; Reset and Exit as before.
-
-Tests: `test_eye.c` `test_presets` (table, follow, by hand, per-item restore by value, Defaults), the engine case in
-`test_auto_rate`; `test_ui.c` (dialog texts and widths, `(hand)` rows, no dialog for a neutral step, plan: clear on start from
-off); `test_session.c` (wire: presets, Defaults keep the rates, start clears); `mcp/tests/test_canfd_eye.py` (table, merge =
-the C rules; Auto setup's case C = Python); `test_canfd_eye_sim.py` (tool answers, restore, defaults, estimate -> preset, new test on
-start).
+**Persistence**: implemented in fw 0.4.8, section 13 (the research notes that were here are folded into it).
 
 ## 12. Auto setup centres the mask and shows the data phase (owner request after the fw 0.4.6 bench, fw 0.4.7; not benched)
 
@@ -376,3 +284,92 @@ Tests: `test_eye.c` `test_auto_hand_marks` (marks, mask following, engine), `tes
 flip, kept by hand); `test_ui.c` (note texts, 88-character combinations); `test_session.c` (flags 2 / 3 over the wire);
 `mcp/tests` (merge like C, C = Python for the three flag cases, simulator: mask / phase follow, kept by hand, defaults, tools).
 
+## 13. Settings persistence (owner approval 2026-12-20, fw 0.4.8; not benched)
+
+**What**: the core CAN FD eye settings are saved with the scope's settings at power-off and restored at boot, in the three
+words of the SD settings record (sector 709) that nothing used. No wire change (proto stays 1.37, GET_CFG and SET_CFG as
+before), no change to the record's version.
+
+**Free words, checked again** (grep `settingsworkbuffer[` over firmware/scope, the FPGA block writes 192..203, the words
+207..223 and 224..255 have owners): **204, 205, 206** are written by nothing, not even with a retired-slot zero; the
+records of 2026-10-18..22 and the bench card of 11-04 hold 0 there (`test_settings.c`). Other legacy blocks have unused
+slots too (for example the cursor and measurement blocks), which were left alone: they are 1.00o5's layout and the record
+check reads some of their neighbours.
+
+**Layout** (`eye_persist_pack` / `eye_persist_restore` in eye_core.c; every word has its own marker in bits 15..12, 0 in
+a record that never held it):
+
+| word | bits | content |
+|---|---|---|
+| 204 | 15..12 marker 0xE | 11..9 nominal rate index (125 / 250 / 500 kb/s, 1 / 2 Mb/s; 7 = not storable), 8..5 data rate index (0 = classic, 1, 2, 3, 4, 5, 6, 8, 10 Mb/s; 15 = not storable), 4 phase = data, 3..2 probe, 1 clock fixed, 0 `rate_hand` |
+| 205 | 15..12 marker 0xD | 11..5 display byte (CFG byte 62: palette, intensity, glow, Classic, guides, lines), 4 phase by hand (flags bit 3), 3 stop on fail, 2 Auto setup off, 1..0 persistence |
+| 206 | 15..12 marker 0xC | 11..6 nominal sample point, 5..0 data sample point: 100 + 25 n pm (n 0..34), 63 = the preset of the rates |
+
+**Priorities** (48 bits cannot hold the 64-byte CFG): first what the user chose at the setup page and what Auto cannot
+re-measure (rates, probe, clock, phase, display, Auto off, stop on fail, persistence), then the two "set by hand" items that
+a restart would silently undo (the data rate by hand, the sample points). Not stored, with the reason: levels, range,
+hysteresis, band and the mask centre / half height (Auto setup measures them at every start; with Auto off they return to
+the probe's defaults), mask shape, width, corner, margin, limits, criterion, fail limit, test waveforms, tolerance
+(rarely changed, only by MCP; they return to the defaults / the preset), the mask-by-hand mark (the mask is not stored, so
+the mark would point at nothing). Rates outside the tables (only reachable through MCP, for example 83.3 kb/s or 3.3
+Mb/s) are not stored: both rates come back as the defaults, with the phase.
+
+**Sample points by hand**: the word keeps a value only where it differs from the preset of the rates in force (the same
+"differs from the preset" rule as flags and the setup page's `(hand)`); 63 = follow the preset. A value is stored in
+25 pm steps (what the touch page makes; an MCP value is rounded, 712 comes back as 700). After a restore
+`eye_preset_hand` therefore reports exactly the items that were by hand.
+
+**Data rate and Auto**: `rate_hand` is stored as it was: Auto's own `data_bps` and the default are 0, so after a boot the
+restored rate is "a value Auto wrote": the next start estimates again and follows the bus (a 5 Mb/s bus after an 8 Mb/s
+session just works). Only a rate the user chose (setup page, MCP `data_bps`) is stored as manual and stays manual.
+
+**Restore** (`eye_view_settings_restore`, from `pc_ui_fix_settings` in the boot after the record was applied): start from
+the defaults of the stored probe; each word is used only with its marker, each field only in range (probe 0..2, rate indexes
+inside the tables, data >= nominal, phase data only with a data phase, palette < 3, sample point code 0..34 or 63); a bad
+field leaves that item at its default (a bad nominal or data index gives both rates and the phase at the defaults, a bad
+word 205 gives display / persistence / flags at the defaults and leaves 204 and 206 alone). The preset of the restored
+rates is applied first, the hand sample points over it. A set that does not pass `eye_cfg_check` (a sample point the
+mask does not fit around) goes back to the preset's points, and if that fails too to the defaults. The result is always
+a valid configuration (tested with 20000 random word triples).
+
+**Record check**: the words are **not** in `srec_check_fields` (a bad new word must not reject the whole record and reset
+every setting: with the record check, the first bad word would have turned all settings to defaults, as on 2026-11-04).
+They are inside words 2..223, so the "changed since the last save" CRC (`pc_diag.c`, GET_HEALTH) sees an eye change; the
+life record (224..255), the calibration centres and every other word are written exactly as before (`test_settings.c`:
+after the save the other words are equal, any value in the three words leaves the record valid).
+
+**Old and new firmware**: an older firmware (the same record version) does not read words 204..206 and does not write
+them either: `scope_save_config_data` builds on the buffer it loaded, so the words survive its saves (and `pc_diag_boot`'s
+boot write). A firmware older than this one loading a record with the words works as before; a new firmware loading an old
+record (words 0) gives the defaults.
+
+**Save path**: `scope_save_config_data` calls `pc_glue_eye_setting_words` (one snapshot of the configuration, no
+initialisation of the engine and no waiting in the power-off interrupt: before the eye was first used the restored copy
+is packed, so the words are written as they were read). That function is also what the dirty evaluation and the
+settings-not-valid path (`scope_reset_config_data` then `scope_save_config_data` into the buffer only) call; the
+power-off interrupt's rules are unchanged (no save before `scope_settings_ready`, a rejected record is kept until a
+setting changes). The write is the same single sector write with the checksum over words 2..255 recomputed.
+A torn read (the main loop in the middle of `eye_set_cfg` at the moment of the interrupt) can pack a mixed
+configuration; every field is range checked on restore, so the worst case is a default item.
+"Restore default settings" in the Settings screen (`pc_glue_settings_defaults`) now also puts the eye's configuration
+back to the defaults (it stayed untouched so far because nothing was saved).
+
+**Visible effects**: after a boot the setup page shows the saved rates, probe, clock, phase, display, Auto and
+stop-on-fail; `scope_canfd_eye_config` (GET_CFG) answers them; Eye defaults, then power off, saves the defaults.
+
+**Limits and risks**: saves only at power-off (a crash or pulled battery loses the session's changes); levels and the
+hand mask are lost (above); a stored hand data rate hides a bus change on purpose (it is a manual choice: Eye defaults
+clears it); the three words cannot be extended without taking more legacy slots; a second firmware that uses 204..206 for
+something else would read ours as its own (none exists in this repository).
+
+**Tests**: `test_eye.c` `test_persist` (defaults, every rate pair x phase x probe, hand rate / Auto rate, flags, display
+byte, sample points exact / rounded / not fitting / following the preset, off-table rates, each marker missing, each field out of range,
+20000 random triples always valid); `test_settings.c` `test_eye_words` (on the real records of 10-18..10-22: empty words
+give the defaults, a save changes words 204..206 and the checksum only, any content keeps `srec_check` at OK).
+Not simulated: the Python simulator keeps the configuration in RAM like the device did (a settings sector is not modelled), and
+the wire is unchanged.
+
+**To check on the device**: set 8 Mb/s by hand and a hand sample point, power off with the key, power on: the setup page
+shows them with `(hand)` on the sample point; set nothing by hand, let Auto find 5 Mb/s, power off / on, start: Auto
+estimates again (the note shows `(auto)`); a record from before (firmware 0.4.7 card) boots with the defaults and the first
+power-off writes the words; `scope_reboot` with `save_settings` (default) is the same save.

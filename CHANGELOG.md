@@ -92,6 +92,16 @@ share one version from the first tag on. A release tag `vX.Y.Z` requires both to
   once the data rate is confirmed on the bus the phase becomes data unless it was chosen by hand. "By hand" is CFG byte 53
   bits 2 (mask) and 3 (phase), read only (ignored in a request; a firmware before 0.4.7 refuses them with detail 53); DEFAULTS
   clear both. The eye screen's note adds ", phase data" and ", mask auto". Host tests only; not benched.
+- CAN FD eye settings are kept over a power cycle (branch canfd-render, fw 0.4.8, owner approval; no protocol change): the
+  power-off save writes the core settings into the three unused words 204..206 of the settings record (SD sector 709;
+  markers 0xE / 0xD / 0xC) and the boot restores them: nominal / data rate, probe, clock, phase, display byte, Auto setup
+  off, stop on fail, persistence, hand-set sample points and whether the data rate was chosen by hand. A data rate Auto
+  wrote is restored as one Auto wrote (the next start estimates again); only the user's choice stays manual. Levels, mask,
+  limits and the tolerance are not stored (Auto measures them at every start). The words are not part of the record
+  check: a bad word or marker defaults that item only, never the record; the checksum and every other word, including the
+  life record, are written as before, and an older firmware keeps the words. "Restore default settings" resets the eye too.
+  Host tests (`test_persist`, `test_eye_words`); not benched.
+- Firmware version 0.4.8 (`PC_FW_VERSION`; proto stays 1.37).
 - Firmware version 0.4.7 (`PC_FW_VERSION`; proto stays 1.37).
 - Firmware version 0.4.6 (`PC_FW_VERSION`; proto stays 1.37) for the data-rate estimate and the rate presets.
 - Changed (bug fix, so also for the MENU > Save picture button): when the card is full and the BMP comes out short
