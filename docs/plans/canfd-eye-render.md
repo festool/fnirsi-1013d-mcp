@@ -340,3 +340,39 @@ off); `test_session.c` (wire: presets, Defaults keep the rates, start clears); `
 the C rules; Auto setup's case C = Python); `test_canfd_eye_sim.py` (tool answers, restore, defaults, estimate -> preset, new test on
 start).
 
+## 12. Auto setup centres the mask and shows the data phase (owner request after the fw 0.4.6 bench, fw 0.4.7; not benched)
+
+**Bench finding** (fw 0.4.6 on the real scope, 8 Mb/s BRS bus, rails 0.1 / 0.8 / 1.9 / 2.3 V): Auto set data 8M and a threshold of
+1.20 V, the eye was wide open, yet 293 of 294 waveforms FAILED (5282 mask hits): the mask stayed at the default centre 700 mV /
+half height 300 mV (0.4 .. 1.0 V), on the bus's 0.8 V middle rail. And the nominal-phase eye stayed empty (0 / 0 after 389
+captures) because the phase stayed nominal on a bus whose frames switch to the data rate.
+
+**Mask**: when Auto setup sets the levels (`eye_auto_levels`) a mask that was not set by hand follows them: centre = the
+threshold (midway between the rails), half height = 15 % of the swing (`EYE_AUTO_MASK_HH_PCT`; at least 10 mV, at most
+5000 mV; the old 300 mV is 15 % of a 2 V swing), shape, margin, width and corner untouched. This bus: threshold 1.20 V, swing
+2.2 V, half height 330 mV: mask 0.87 .. 1.53 V, clear of both the 0.8 V and the 1.9 V rail by arithmetic (the simulator has two levels only:
+there mask_hits stay 0 and the verdict is PASS; the four-rail bus itself is to be checked on the bench). "Set by hand" is CFG flags bit 2 (read only on the wire, so the
+simulator, the host and the touch page see the same state): a MASK request that moves the centre or half height away from
+the probe's defaults sets it, a request back at the defaults (or the probe step, which carries them) clears it, the same
+values again change nothing, DEFAULTS clear it. With it set, Auto setup keeps the mask and only warns (MASK_WARN). Every start
+measures again, so a mask Auto set follows the next bus too; Defaults then a start centres it again. The screen's note adds
+", mask auto" (nothing when the mask is off or by hand; the setup page's Mask row shows "(hand)" as with the preset values).
+
+**Phase**: once the data rate is confirmed (the estimate equals the configured rate, or Auto wrote it) and data_bps >
+nominal_bps, the phase becomes data unless it was chosen by hand (flags bit 3: a PHASE request that changes it without RATES
+in the same request, because the setup page's rate row switches to nominal itself when there is no data phase; DEFAULTS
+clear it). The map and counters start again with the change; the note adds ", phase data". A failed estimate (no standard
+rate, too few data edges, a hand-set rate that differs) or no signal keeps the phase. The estimate already proves data-phase
+traffic (64 intervals off the nominal grid), so the data phase has something to show.
+
+**Why the nominal eye is nearly empty on a BRS bus** (code, `segment` in eye_core.c): in a frame that switches to the data rate
+only the edges before the first data-only interval and after the last one count as nominal, and a nominal run needs 3 edges
+on the grid; the part before needs `started` (an idle gap of more than 8 nominal bits, 16 us at 500 kb/s, in front of the
+first edge), which the Auto preset's 1500-sample pretrigger (7.5 us) can never show, and the part after (ACK, EOF) has too few
+edges. A bus with classic frames (all at the nominal rate) fills it. To change that, the pretrigger would have to cover 8
+nominal bits (3200 samples at 500 kb/s); not done.
+
+Tests: `test_eye.c` `test_auto_hand_marks` (marks, mask following, engine), `test_auto_levels` (mask), `test_auto_rate` (phase
+flip, kept by hand); `test_ui.c` (note texts, 88-character combinations); `test_session.c` (flags 2 / 3 over the wire);
+`mcp/tests` (merge like C, C = Python for the three flag cases, simulator: mask / phase follow, kept by hand, defaults, tools).
+

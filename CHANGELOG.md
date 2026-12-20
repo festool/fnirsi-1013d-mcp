@@ -86,6 +86,13 @@ share one version from the first tag on. A release tag `vX.Y.Z` requires both to
   point / Mask row with `(hand)`; Eye defaults (and CFG mask bit 12, MCP `defaults=true`) now keep the rates in force and
   set everything that depends on them to the preset, instead of putting the rates back to 500 kb/s / 2 Mb/s. Fixed: a
   start from off after Exit kept the old map and counters (a resume still does); it is a new test now.
+- CAN FD eye Auto setup centres the mask and shows the data phase (branch canfd-render, fw 0.4.7, bench finding; no protocol
+  minor): when it sets the levels, a mask nobody set by hand gets centre = the measured threshold and half height = 15 %
+  of the swing (the default 700 / 300 mV sat on a bus's 0.8 V middle rail: 293 of 294 waveforms failed with the eye open);
+  once the data rate is confirmed on the bus the phase becomes data unless it was chosen by hand. "By hand" is CFG byte 53
+  bits 2 (mask) and 3 (phase), read only (ignored in a request; a firmware before 0.4.7 refuses them with detail 53); DEFAULTS
+  clear both. The eye screen's note adds ", phase data" and ", mask auto". Host tests only; not benched.
+- Firmware version 0.4.7 (`PC_FW_VERSION`; proto stays 1.37).
 - Firmware version 0.4.6 (`PC_FW_VERSION`; proto stays 1.37) for the data-rate estimate and the rate presets.
 - Changed (bug fix, so also for the MENU > Save picture button): when the card is full and the BMP comes out short
   (`f_write` answers OK with fewer bytes), the scope now says "Failed to write to file", where it said "saved" for a
@@ -126,6 +133,9 @@ share one version from the first tag on. A release tag `vX.Y.Z` requires both to
   caveat, `restore_preset` gives items (or `all`) back to the preset, `defaults=true` keeps the rates; results carry
   `config.preset_by_hand`. `canfd_eye.preset_for` / `preset_follow` / `preset_hand` mirror the firmware; the simulator
   clears the eye at a start from off.
+- CAN FD eye Auto setup mask and phase: results and `scope_canfd_eye_config` answers carry `mask_set_by` / `phase_set_by`
+  with caveats; `canfd_eye.auto_levels` / `merge_cfg` / the rate step mirror the firmware (C = Python for the hand and auto
+  cases); the simulator follows.
 - `scope_capture` while the CAN FD eye view shows in RUN puts the scope back in RUN after its single (the eye folds
   only in RUN) and says so, instead of leaving it in STOP.
 
