@@ -84,9 +84,13 @@ PROTO_MAJOR = 1
 #: FAT partition; cap SD_SECTORS, no new cap bit: bits 0-31 are all used, detect it by the minor); ``SavePictureResp``
 #: 1.38 (canfd-render, fw 0.4.13, row 81): EYE_GET_QUALITY 0x0605 / EYE_SET_QUALITY 0x0606 (caps bit 30 ``CANFD_EYE``): the eye's
 #: signal quality (``canfd_eye.EyeQuality``) and the overlay / criteria switches
-PROTO_MINOR = 38
+#: 1.39 (canfd-render, fw 0.4.14): the ACK edge filter: EYE_GET_QUALITY bytes 116..127 (``canfd_eye.EyeQuality``: the validity gate, the
+#: filter, ack_edges, ack_hits), EYE_SET_QUALITY mask bit 3 + byte 3 (the filter on / off; a change clears the map and the counters)
+PROTO_MINOR = 39
 #: 1.38: the first protocol minor with EYE_GET_QUALITY / EYE_SET_QUALITY (the CANFD_EYE bit says the eye is there; this the quality)
 QUALITY_MINOR = 38
+#: 1.39: the first protocol minor with the ACK edge filter and the quality's validity gate
+ACK_FILTER_MINOR = 39
 #: 1.30: the first protocol minor with the kept host capture
 KEPT_MINOR = 30
 #: 1.32: the first protocol minor with GET_MEASURES / SET_MEASURES

@@ -215,7 +215,9 @@ void ui_eye_label_ys(const uint32 line_y[3], int mask, uint32 y_top, uint32 y_bo
 #define UI_EYE_Q_WORD_X      370
 #define UI_EYE_Q_VAL_W       (UI_EYE_Q_BAR_X - UI_EYE_Q_VAL_X - 6)     //the room for a value
 
-//The badge text into buf (>= 96 bytes): "GOOD - Margin +35%", "Prov. WARN - Width 0.62 UI", "Quality --"; returns the tone (the grade)
+//The badge text into buf (>= 96 bytes): "GOOD - Margin +35%", "Prov. WARN - Width 0.62 UI", "Quality --"; returns the tone (the grade).
+//fw 0.4.14: with the validity gate shut (eye_quality.gate) "COLLECTING 4/10", "COLLECTING - Auto setup", "COLLECTING - re-measured",
+//"N/A - rate mismatch", "N/A - no data phase", "N/A - clipped", always the neutral tone (EYE_Q_NONE)
 int ui_eye_q_badge(const eye_quality *q, char *buf);
 
 //One metric of the overlay: name, value, the criteria in force, the bar (fill and the two limits as per mille of its length), the
@@ -237,6 +239,7 @@ int ui_eye_q_title(const eye_quality *q, char *buf);      //"Signal quality" and
 int ui_eye_q_levels(const eye_quality *q, char *buf);     //"Levels  Dom 2.37 V  Rec 0.06 V  swing 2.31 V"
 int ui_eye_q_range(const eye_quality *q, char *buf);      //the dominant level against 1.5 .. 3.0 V (a label, never a grade): WARN outside
 int ui_eye_q_count(const eye_quality *q, char *buf);      //"Waveforms 292, mask failed 0 (0.0 %)"
+int ui_eye_q_excluded(const eye_quality *q, char *buf);   //fw 0.4.14: "ACK edges left out: 12 edges, 3 hits (not graded)", or the filter off (WARN)
 int ui_eye_q_refl(const eye_refl *r, int k, char *buf);   //k 0 Rec > Dom, 1 Dom > Rec: WARN with a reflection step, GOOD clean, NONE none yet
 int ui_eye_q_refl_note(const eye_refl *r, char *buf);     //"est. reflection distance ~6.0 m (5 ns/m, round trip), not the bus length"; NONE when none
 

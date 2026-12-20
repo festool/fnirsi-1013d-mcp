@@ -2400,10 +2400,11 @@ static int h_eye_get_result(pc_session *s, const uint8_t *req, uint32_t len, uin
 }
 
 //1.38 (fw 0.4.13, docs/protocol.md row 81): the signal quality. GET: the 128-byte body of eye_quality_pack (the request is empty,
-//extra bytes are ignored as GET_RESULT's). SET (16 bytes: u8 mask EYE_QS_*, u8 overlay 0 / 1, u8 metric EYE_QM_*, u8 0, i16 good,
-//i16 warn, 8 bytes 0): the criteria back to the table first (DEFAULTS), then one criterion by hand (CRITERION), the overlay
-//(OVERLAY); every field is checked before anything changes. E_BAD_ARG detail: 0 unknown mask bit, 1 overlay, 2 metric, 4 good,
-//6 warn (eye_qcrit_check). Answers the GET body.
+//extra bytes are ignored as GET_RESULT's). SET (16 bytes: u8 mask EYE_QS_*, u8 overlay 0 / 1, u8 metric EYE_QM_*, u8 filter 0 / 1
+//(1.39), i16 good, i16 warn, 8 bytes 0): the criteria back to the table first (DEFAULTS), then one criterion by hand (CRITERION), the
+//overlay (OVERLAY), the ACK edge filter (FILTER, 1.39: a change clears the map and the counters); every field is checked before
+//anything changes. E_BAD_ARG detail: 0 unknown mask bit, 1 overlay, 2 metric, 3 filter, 4 good, 6 warn (eye_qcrit_check). Answers
+//the GET body (1.39: bytes 116..127 carry the gate, the filter, ack_edges and ack_hits).
 static int h_eye_get_quality(pc_session *s, const uint8_t *req, uint32_t len, uint8_t *resp, uint32_t *rl)
 {
   (void)s; (void)req; (void)len;
@@ -2426,16 +2427,18 @@ static int h_eye_set_quality(pc_session *s, const uint8_t *req, uint32_t len, ui
   warn = (int16_t)pc_get_u16(req + 6);
 
   if(mask & ~(uint32_t)EYE_QS_ALL)
-    return pc_error(s, PC_E_BAD_ARG, 0, "mask bits 0..2");
+    return pc_error(s, PC_E_BAD_ARG, 0, "mask bits 0..3");
   if((mask & EYE_QS_OVERLAY) && (req[1] > 1))
     return pc_error(s, PC_E_BAD_ARG, 1, "overlay 0 or 1");
+  if((mask & EYE_QS_FILTER) && (req[3] > 1))
+    return pc_error(s, PC_E_BAD_ARG, 3, "filter 0 or 1");
 
   bad = (mask & EYE_QS_CRITERION) ? eye_qcrit_check(req[2], good, warn) : -1;
 
   if(bad >= 0)
     return pc_error(s, PC_E_BAD_ARG, (uint16_t)bad, (bad == 2) ? "metric 0..3" : "criterion: good beyond warn, inside the metric's range");
 
-  pc_hal_eye_quality_set(mask, req[1], req[2], good, warn);
+  pc_hal_eye_quality_set(mask, req[1], req[2], good, warn, req[3]);
   eye_quality_pack(pc_hal_eye_state(), resp);
   *rl = EYE_QUALITY_LEN;
   return PC_OK;

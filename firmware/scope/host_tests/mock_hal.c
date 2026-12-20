@@ -1317,7 +1317,7 @@ void pc_hal_eye_result(eye_result *r) { eye_result_get(mock_eye(), r); }
 
 const eye_state *pc_hal_eye_state(void) { return mock_eye(); }
 
-void pc_hal_eye_quality_set(uint32_t mask, uint8_t overlay, uint8_t metric, int16_t good, int16_t warn)
+void pc_hal_eye_quality_set(uint32_t mask, uint8_t overlay, uint8_t metric, int16_t good, int16_t warn, uint8_t filter)
 {
   eye_state *e = mock_eye();
 
@@ -1327,7 +1327,13 @@ void pc_hal_eye_quality_set(uint32_t mask, uint8_t overlay, uint8_t metric, int1
     eye_qcrit_set(e, metric, good, warn);
   if(mask & EYE_QS_OVERLAY)
     e->q_overlay = overlay ? 1 : 0;
-  if(mask & (EYE_QS_DEFAULTS | EYE_QS_CRITERION))
+  if((mask & EYE_QS_FILTER) && ((filter ? 1 : 0) != e->ack_filter))
+  {
+    e->ack_filter = filter ? 1 : 0;
+    eye_clear_map(e);
+    eye_clear_counts(e);
+  }
+  if(mask & (EYE_QS_DEFAULTS | EYE_QS_CRITERION | EYE_QS_FILTER))
     eye_quality_update(e);
 }
 

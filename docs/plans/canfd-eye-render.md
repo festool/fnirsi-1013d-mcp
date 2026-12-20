@@ -101,7 +101,7 @@ for the percentile; fold as Classic (lines about 3 ms per capture), against a UI
   so most captures lack a started-and-ended data run. Suggestions only, not done: fold partial data runs, a longer
   record or a lower sample rate, a trigger on BRS.
 
-- Short dark strokes right of the crossing, rising from the recessive rail to about 0.5-0.7 V and stopping (5 Mb/s,
+- **해결됨 (0.4.14)** (ACK edge filter, section 19). Short dark strokes right of the crossing, rising from the recessive rail to about 0.5-0.7 V and stopping (5 Mb/s,
   `features-render/current`). Not a DDA or phase-wrap bug: they are measured samples of a run's **last edge**, drawn
   joined by the lines. A run is folded from its first to its last grid edge, up to that edge's threshold crossing
   (`run_fold` s1 = floor(e[i1].t)), so of the last edge only the part below the threshold (0.7 V, hysteresis below)
@@ -117,6 +117,8 @@ for the percentile; fold as Classic (lines about 3 ms per capture), against a UI
   mask hits (late ACK at 5M: 2, the 8M case where the delimiter happens to fit the grid: 4). Proposed: end a data
   run at the last edge whose residual is under T / 10, or at the CRC delimiter; or fold a run only up to the sample
   before its last edge's transition starts.
+  Done in 0.4.14 as the combination of both ends of that proposal (last edge with something after it, or a residual over
+  T / 10): section 19. Simulator scenario `data_5M_late_ack` was named here but missing from `SCENARIOS`; added in 0.4.14.
 
 ## 7. Other fixes
 
@@ -669,3 +671,83 @@ vectors, simulator wire, old firmware, tools, host-rendered pixels); `docs/proto
    near +20 % (watch for flipping).
 5. Compare the reflection lines with the known cable: step present with one termination, clean with both.
 6. Criteria by hand through MCP (`quality_criterion`), `(hand)` shows; `quality_defaults` restores.
+
+## 19. ACK edge filter and validity gate (fw 0.4.14, protocol 1.39; not benched)
+
+**Problem** (real 2 Mb/s bus, fw 0.4.13): a "pillar" at 0.85 UI (-0.15 UI), 0 V up to just under the threshold, 77 hits of 14,830
+and 4 of 499 waveforms, margin -10 %, grade BAD; TIE pk-pk 92 ns (0.18 UI) at rms 4.5 ns. Hypothesis: the last edge of each data
+region is the ACK start edge, off the data grid (receivers drive the ACK on their own sample point plus the loop delay) but inside
+the T / 5 tolerance, so `run_fold` folds its part below the threshold, tests it against the mask and counts it in the TIE.
+
+**Hypothesis checked on the real captures** (Python engine instrumented; the same data as in the tests):
+- Structure confirmed: in 2M one-termination (40 captures + 3-capture fixture) and 8M long wire (300 captures) the last edge of a data
+  region is, where the record holds a frame end, the ACK start edge (recessive to dominant), followed by exactly one nominal bit
+  of dominant. The ACK end edge never ends a data region (its preceding interval is nominal / no data class).
+- The pillar itself is **not in these captures**. The 2M one-termination bus has its ACK on the data grid (0 UI), so nothing sits off
+  the grid; mask hits are 0 with the filter on and off. The only real off-grid ACK is in 8M: one edge at +12.9 ns (0.10 UI) is the TIE
+  maximum outlier (pk-pk 16.4 ns -> 10.0 ns with the filter). The user's bus (-0.15 UI) was not captured: **new 2M captures of that
+  bus, containing a frame end, are needed to confirm the pillar goes away there.**
+- Reproduced in the simulator with the ACK off the grid: `data_2M_late_ack` (ACK edge 150 ns after the data grid): filter off 22 mask
+  hits, 22 of 60 waveforms failed, TIE pk-pk 95 ns, margin -35 %, BAD; filter on 0 hits, TIE pk-pk 24 ns, margin +56 %, GOOD.
+  `data_5M_late_ack` (0..250 ns): off 1 hit, TIE pk-pk 63 ns, margin -4 %, BAD; on 0 hits, 14 ns, +40 %, GOOD.
+
+**Filter** (`run_fold` with the region's tail flag, `ack_drop`; mirror `_run`, `_ack_drop`): applies to the data region of a record
+(not to the nominal regions, not to Classic CAN, whose ACK is on the nominal grid anyway):
+- (a) tail follows: the last edge of a data region is dropped when the record shows something after it (`b + 1 < j1` or the region
+  ended), whatever its residual. That is the ACK start edge in a frame, or an edge of a glitch; on-grid data edges are the price.
+- (b) the region is the last thing in the record: the clock is fitted to the edges up to the one before, and the last edge is
+  dropped when its residual is over T / 10 (`EYE_ACK_RES_DIV` 10). A record that ends right after the ACK edge has no tail for (a).
+- Polarity-agnostic on purpose (a probe may be inverted); (b) alone would have missed the 8M outlier (12.9 vs the 12.5 ns limit),
+  (a) alone cannot see an ACK edge at the end of a record.
+- A dropped edge leaves the clock fit, the TIE, the edge counts and the fold of the map and the mask judgement. Its stub (the samples
+  between the previous edge's grid and its crossing) is tested against the mask / limits only to count `ack_hits`; those hits are
+  never in `mask_hits`, the waveform failures, the verdict or the grade.
+
+**Exclusion rate on the real captures**: 2M one-termination 9 of 1,410 edges (0.64 %), 3-capture fixture 1 per capture, 8M long wire
+4 of 48,372 (0.008 %; ~0.7 % of the 8M records hold a frame end, 23 % at 2M since the record is about 82 us).
+
+**Before / after on the real captures** (Python = C, Auto levels, 500 kb/s / data rate, all captures in the set):
+
+| set | filter | mask hits | TIE pk-pk | TIE rms | margin | grade |
+|---|---|---|---|---|---|---|
+| 2M one-termination, 40 captures | off | 0 | 72.4 ns | 32.2 ns | +16 % | WARN |
+| | on | 0 | 72.5 ns | 32.2 ns | +16 % | WARN (9 edges out) |
+| 8M long wire, 300 captures | off | 0 | 16.4 ns | 3.09 ns | +20 % | GOOD |
+| | on | 0 | 10.0 ns | 3.09 ns | +20 % | GOOD (4 edges out) |
+| 2M fixture x 4 (12) | off / on | 0 / 0 | 70.7 / 70.7 ns | 32.2 ns | +16 % | WARN / WARN |
+| simulator `data_2M_late_ack`, 60 | off | 22 | 95 ns | | -35 % | BAD |
+| | on | 0 | 24 ns | | +56 % | GOOD |
+
+So on the real data the filter changes nothing but the 8M TIE outlier. The 2M one-termination TIE (72 ns) is not an ACK effect.
+
+**Counters and wire** (protocol 1.39): quality body bytes 116 gate, 117 filter, 120 `ack_edges`, 124 `ack_hits` (u32 each; 118..119, were
+reserved, stay 0). `SET_QUALITY` mask bit 3 (`EYE_QS_FILTER`) with byte 3 = 0 / 1 turns the filter off / on; a change clears the map and the
+counters (it changes the fold); E_BAD_ARG detail 3 for a value over 1. Default on, not saved (SD 709 unchanged). MCP: `scope_canfd_eye_result`
+`excluded` {ack_filter, ack_edges, ack_hits, edges_kept, edges_excluded_pct, note}; `scope_canfd_eye_config` `ack_filter`.
+Firmware 1.38 and older: the bytes are zero, `excluded` is absent.
+
+**Validity gate**: the badge shows a neutral `COLLECTING` / `N/A` (grey, `EYE_Q_NONE`, grade / decider / provisional zeroed, values still
+reported) instead of a grade when the measurement is not sound; separate from `Prov.` (the 100-waveform mark of a valid grade):
+
+| gate | badge | when |
+|---|---|---|
+| FEW | `COLLECTING 4/10` | fewer than 10 tested waveforms or 20 TIE edges |
+| AUTO | `COLLECTING - Auto setup` | Auto is measuring the levels |
+| COOL | `COLLECTING - re-measured` | the level / rate watch just measured again (its cooldown) |
+| RATE | `N/A - rate mismatch` | Auto's rate stage failed with a rate reason, or the rate-fit warning in 3 captures in a row |
+| NODATA | `N/A - no data phase` | Auto's rate stage failed with too few data-phase edges |
+| CLIP | `N/A - clipped` | a capture had samples at the converter's end; held 5 captures |
+
+Design note: the first version held the rate gate for 5 captures after any single rate-fit warning; the simulator shows one odd run
+in about 14 captures on a correct bus, which made the badge flicker to N/A. It now needs 3 captures in a row.
+
+**Limits** (honest): a genuine data edge that is last in a region with a tail after it is dropped too (6 of 9 on 2M, 2 of 4 on 8M); harmless
+for the statistics (a few ppm of edges) but not zero. An ACK edge that coincides with a data edge is dropped as well (no harm). Not applied to
+the nominal phase or Classic CAN. The user's pillar was not captured; the simulator reproduces its symptom closely, which is evidence for the
+mechanism but not a proof for that bus. Classic golden hash 0x3B7C80A1 is a pure render hash of a fixed map and cannot change; the
+filter changes the fold in every display mode, so on-device pictures differ by those stubs.
+
+**To check on the device**: (1) on the same 2M bus: the pillar and the FAIL are gone, `ACK edges left out` counts up, the TIE pk-pk loses the 0.18 UI outlier
+(value to be read, not promised), the grade returns to GOOD if nothing else is wrong; (2) the first 10 waveforms show `COLLECTING n/10`; (3) an Auto re-measure shows
+`COLLECTING - re-measured` for its cooldown; (4) a wrong data rate by hand shows `N/A - rate mismatch` after 3 captures; (5) a clipped range
+shows `N/A - clipped`; (6) with the filter off through MCP the pillar returns (A/B on the same bus); (7) the overlay's new line fits.

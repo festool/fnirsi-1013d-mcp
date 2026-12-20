@@ -668,6 +668,7 @@ void eye_init(eye_state *s, uint16_t *map, int16_t *work, eye_edge *edges, eye_c
   s->edges = edges;
   s->cols  = cols;
   eye_cfg_defaults(&s->cfg, EYE_PROBE_DIFF);
+  s->ack_filter = 1;                              //fw 0.4.14: on by default, not saved
   eye_clear_map(s);
   eye_clear_counts(s);
 }
@@ -728,6 +729,8 @@ void eye_clear_counts(eye_state *s)
   s->lvw_n      = 0;
   s->lvw_cool   = 0;
   s->lvw_lo     = s->lvw_hi = 0;
+  s->ack_edges  = s->ack_hits = 0;                //fw 0.4.14 (the filter's on / off stays)
+  s->q_hold[0]  = s->q_hold[1] = 0;
   s->q_scale_pm = EYE_Q_SCALE_MAX;                //fw 0.4.13: signal quality starts again (criteria, overlay and levels stay)
   memset(s->q_prev, 0, sizeof(s->q_prev));
   memset(&s->q, 0, sizeof(s->q));
@@ -962,28 +965,24 @@ static void mask_scale_add(eye_state *s, const mask_geo *g, int32_t dx_q16, int3
   s->q_scale_pm = (uint16_t)((ax > lim) ? ax : lim);
 }
 
-//Fit a constant-frequency clock to the grid edges (use = 1) of i0..i1 and fold every sample between the first and the
-//last edge (also those of skipped glitch edges: the mask test sees them)
-static void run_fold(cap_ctx *x, uint32_t i0, uint32_t i1, uint32_t t)
+//The constant-frequency clock of the grid edges (use = 1) of i0..i1: how many of them the sync setting counts (n, >= 2 or no fit),
+//the fitted bit tf (Q16 samples; t itself with a fixed clock or when the fit is off by more than 1 / EYE_FIT_LIM_DIV), the offset phi
+//of the grid from the run's first edge t0, the index of the last used edge and its bit count k from the first. No side effect.
+typedef struct
 {
-  eye_state      *s = x->s;
+  int64_t  t0, tf, phi, n, k_last;
+  uint32_t last;
+  int      rate_bad;
+} run_fit_t;
+
+static int run_fit(const cap_ctx *x, uint32_t i0, uint32_t i1, uint32_t t, run_fit_t *f)
+{
   const eye_cfg  *c = x->c;
-  const eye_edge *e = s->edges;
-  int64_t  t0 = e[i0].t, k = 0, n = 0, sk = 0, skk = 0, st = 0, st12 = 0, skt12 = 0, tf = t, phi, xs, q, r;
-  uint32_t i, s0, s1, p, step, uis, hit_ui, prev, cnt = 0, wrap;
-  int32_t  pcol = 0, prow = 0;
+  const eye_edge *e = x->s->edges;
+  int64_t  t0 = e[i0].t, k = 0, n = 0, sk = 0, skk = 0, st = 0, st12 = 0, skt12 = 0, tf = t;
+  uint32_t i, prev = i0;
   int      rate_bad = 0;
 
-  if(i1 < i0)
-    return;
-
-  for(i = i0; i <= i1; i++)
-    cnt += e[i].use;
-
-  if((cnt < EYE_MIN_RUN_EDGES) || (t < ((uint32_t)EYE_MIN_T_SAMPLES << 16)))
-    return;
-
-  prev = i0;
   for(i = i0; i <= i1; i++)
   {
     if(!e[i].use)
@@ -1007,7 +1006,7 @@ static void run_fold(cap_ctx *x, uint32_t i0, uint32_t i1, uint32_t t)
   }
 
   if(n < 2)
-    return;
+    return 0;
 
   if(c->clock == EYE_CLOCK_RECOVERED)
   {
@@ -1015,7 +1014,7 @@ static void run_fold(cap_ctx *x, uint32_t i0, uint32_t i1, uint32_t t)
 
     if(den > 0)
     {
-      int64_t num = n * skt12 - sk * st12, rem;
+      int64_t num = n * skt12 - sk * st12, rem, q;
 
       q   = eye_floor_div(num, den);
       rem = num - q * den;
@@ -1029,8 +1028,96 @@ static void run_fold(cap_ctx *x, uint32_t i0, uint32_t i1, uint32_t t)
     }
     else
       rate_bad = 1;
+  }
 
-    if(rate_bad)
+  f->t0       = t0;
+  f->tf       = tf;
+  f->phi      = eye_div_round(st - tf * sk, n);
+  f->n        = n;
+  f->k_last   = k;
+  f->last     = prev;
+  f->rate_bad = rate_bad;
+  return 1;
+}
+
+//fw 0.4.14, the ACK edge filter: is the last edge i1 of a data region's last run to stay out? ack 2: the region is followed by something
+//else in the record (always out); ack 1: only when its residual from the grid of the other edges is over a bit / EYE_ACK_RES_DIV.
+//ip is the used edge before it. The run must have been long enough with it (the caller checked).
+static int ack_drop(const cap_ctx *x, uint32_t i0, uint32_t i1, uint32_t ip, uint32_t t, int ack)
+{
+  const eye_edge *e = x->s->edges;
+  run_fit_t f;
+  int64_t   res, kl;
+
+  if(ack >= 2)
+    return 1;
+
+  if(!run_fit(x, i0, ip, t, &f))
+    return 0;
+
+  kl  = f.k_last + ((int64_t)(e[i1].t - e[f.last].t) + t / 2) / t;
+  res = (e[i1].t - f.t0) - f.phi - kl * f.tf;
+
+  if(res < 0)
+    res = -res;
+
+  return res * EYE_ACK_RES_DIV > (int64_t)t;
+}
+
+//Fit a constant-frequency clock to the grid edges (use = 1) of i0..i1 and fold every sample between the first and the
+//last edge (also those of skipped glitch edges: the mask test sees them). ack (0: not a data region's last run) 1 / 2: the last edge
+//may be left out by the ACK edge filter (ack_drop); it is then dropped from the run (use = 0, the fit, the TIE, the edge counts and
+//the fold stop at the edge before it) and ack_edges counts it; the samples it would have folded are only tested for ack_hits.
+static void run_fold(cap_ctx *x, uint32_t i0, uint32_t i1, uint32_t t, int ack)
+{
+  eye_state      *s = x->s;
+  const eye_cfg  *c = x->c;
+  eye_edge       *e = s->edges;
+  run_fit_t f;
+  int64_t  t0, k = 0, tf, phi, xs, q, r, n, xl = 0;
+  uint32_t i, s0, s1, p, step, uis, hit_ui, prev, cnt = 0, wrap, excl = 0;
+  int32_t  pcol = 0, prow = 0;
+
+  if(i1 < i0)
+    return;
+
+  for(i = i0; i <= i1; i++)
+    cnt += e[i].use;
+
+  if((cnt < EYE_MIN_RUN_EDGES) || (t < ((uint32_t)EYE_MIN_T_SAMPLES << 16)))
+    return;
+
+  if(ack && s->ack_filter && e[i1].use)
+  {
+    uint32_t ip = i1 - 1;
+
+    while(!e[ip].use)
+      ip--;
+
+    if(ack_drop(x, i0, i1, ip, t, ack))
+    {
+      xl = e[i1].t;
+      e[i1].use = 0;
+      i1 = ip;
+      cnt--;
+      excl = 1;
+      s->ack_edges++;
+
+      if(cnt < EYE_MIN_RUN_EDGES)
+        return;
+    }
+  }
+
+  if(!run_fit(x, i0, i1, t, &f))
+    return;
+
+  t0 = f.t0;
+  tf = f.tf;
+  n  = f.n;
+
+  if(c->clock == EYE_CLOCK_RECOVERED)
+  {
+    if(f.rate_bad)
       x->warn |= EYE_W_RATE;
     else
     {
@@ -1040,7 +1127,7 @@ static void run_fold(cap_ctx *x, uint32_t i0, uint32_t i1, uint32_t t)
     }
   }
 
-  phi = eye_div_round(st - tf * sk, n);
+  phi = f.phi;
 
   //TIE of the fitted edges, in ps
   k    = 0;
@@ -1191,11 +1278,38 @@ static void run_fold(cap_ctx *x, uint32_t i0, uint32_t i1, uint32_t t)
 
   s->uis_tested += uis;
   s->cap_uis    += uis;
+
+  //fw 0.4.14: the samples of the edge the filter left out (from the one after the last folded to its crossing) only count what
+  //they would have hit, on the grid of the edges kept
+  if(excl)
+  {
+    uint32_t sx = (uint32_t)(xl >> 16);
+
+    if(sx >= x->n)
+      sx = x->n - 1;
+
+    for(i = s1 + 1; i <= sx; i++)
+    {
+      int32_t v = s->work[i], dx = ((((int32_t)(p >> 16) - x->g.sp) + 32768) & 0xFFFF) - 32768;
+      int     hit = 0;
+
+      if(x->g.on && eye_mask_inside(dx, v - x->g.vc, x->g.w, x->g.c, x->g.h))
+        hit = 1;
+
+      if(((c->limit_hi_mv != EYE_LIMIT_HI_OFF) && (v > c->limit_hi_mv)) || ((c->limit_lo_mv != EYE_LIMIT_LO_OFF) && (v < c->limit_lo_mv)))
+        hit = 1;
+
+      s->ack_hits += (uint32_t)hit;
+      p += step;
+    }
+  }
 }
 
 //Edges r0 .. r1 of one bit-rate region: runs of edges on a grid of t. An edge off the grid is skipped when one of the
 //next EYE_LOOKAHEAD edges is on it (a glitch crossing the threshold adds two such edges); else the run ends there.
-static void region(cap_ctx *x, int32_t r0, int32_t r1, uint32_t t, int32_t kmax, uint8_t phase)
+//tail (fw 0.4.14, data regions only: 0 for the others): 1 the data region is the last thing the record shows, 2 something follows it
+//(its last edge is then a candidate for the ACK edge filter, see run_fold).
+static void region(cap_ctx *x, int32_t r0, int32_t r1, uint32_t t, int32_t kmax, uint8_t phase, int tail)
 {
   eye_edge *e = x->s->edges;
   int32_t   j, start = r0, last = r0;
@@ -1222,7 +1336,7 @@ static void region(cap_ctx *x, int32_t r0, int32_t r1, uint32_t t, int32_t kmax,
 
     if(found < 0)
     {
-      run_fold(x, (uint32_t)start, (uint32_t)last, t);
+      run_fold(x, (uint32_t)start, (uint32_t)last, t, 0);
       start = last = j;
       e[j].use = 1;
       j++;
@@ -1235,7 +1349,7 @@ static void region(cap_ctx *x, int32_t r0, int32_t r1, uint32_t t, int32_t kmax,
     }
   }
 
-  run_fold(x, (uint32_t)start, (uint32_t)last, t);
+  run_fold(x, (uint32_t)start, (uint32_t)last, t, (last == r1) ? tail : 0);
 }
 
 static void segment(cap_ctx *x, int32_t j0, int32_t j1, int started, int ended)
@@ -1262,16 +1376,16 @@ static void segment(cap_ctx *x, int32_t j0, int32_t j1, int started, int ended)
 
   if(a >= 0)
   {
-    region(x, a, b + 1, x->td, EYE_KMAX_D, EYE_PHASE_DATA);
+    region(x, a, b + 1, x->td, EYE_KMAX_D, EYE_PHASE_DATA, ((b + 1 < j1) || ended) ? 2 : 1);   //fw 0.4.14: tail
 
     if(started)
-      region(x, j0, a - 1, x->tn, EYE_KMAX_N, EYE_PHASE_NOMINAL);
+      region(x, j0, a - 1, x->tn, EYE_KMAX_N, EYE_PHASE_NOMINAL, 0);
 
     if(ended)
-      region(x, b + 2, j1, x->tn, EYE_KMAX_N, EYE_PHASE_NOMINAL);
+      region(x, b + 2, j1, x->tn, EYE_KMAX_N, EYE_PHASE_NOMINAL, 0);
   }
   else if(any_n || started || ended)
-    region(x, j0, j1, x->tn, EYE_KMAX_N, EYE_PHASE_NOMINAL);
+    region(x, j0, j1, x->tn, EYE_KMAX_N, EYE_PHASE_NOMINAL, 0);
 }
 
 //----------------------------------------------------------------------------------------------------------------------------------
@@ -1839,6 +1953,7 @@ static void rate_watch(eye_state *s, uint32_t m, uint32_t sample_ps)
 }
 
 static void refl_add(eye_state *s, uint32_t m, uint32_t n, uint32_t sample_ps);      //fw 0.4.13 (below, with the quality)
+static void quality_hold(eye_state *s);                                              //fw 0.4.14 (below)
 
 uint32_t eye_add_capture(eye_state *s, const uint8_t *ch1, const uint8_t *ch2, uint32_t n, uint32_t sample_ps,
                          const int16_t *lut1, const int16_t *lut2)
@@ -1979,6 +2094,7 @@ uint32_t eye_add_capture(eye_state *s, const uint8_t *ch1, const uint8_t *ch2, u
   auto_rate_step(s, m, sample_ps);
   level_watch(s, (c->probe == EYE_PROBE_CH2) ? ch2 : ch1, n);
   rate_watch(s, m, sample_ps);
+  quality_hold(s);
   eye_quality_update(s);
   return x.folded;
 }
@@ -2231,6 +2347,54 @@ uint8_t eye_qgrade(int32_t v, int32_t good, int32_t warn, int32_t hyst, uint8_t 
   return (r > prev) ? prev : r;
 }
 
+//fw 0.4.14: a clip warning of a capture keeps the gate shut for EYE_Q_GATE_HOLD captures; the rate-fit warning counts the captures in a row
+//that have it (one odd run in a good bus is no mismatch; EYE_Q_GATE_RATE_N in a row is). Once per capture, before the evaluation: the
+//evaluation itself may run again on a settings change
+static void quality_hold(eye_state *s)
+{
+  if(s->warn & EYE_W_CLIPPED)
+    s->q_hold[0] = EYE_Q_GATE_HOLD;
+  else if(s->q_hold[0])
+    s->q_hold[0]--;
+
+  if(s->warn & EYE_W_RATE)
+  {
+    if(s->q_hold[1] < 255)
+      s->q_hold[1]++;
+  }
+  else
+    s->q_hold[1] = 0;
+}
+
+//fw 0.4.14: the validity gate. A grade says something about the signal only when the measurement is sound: the levels are known, the
+//rate fits, nothing is clipped, enough was folded. Else the badge says why (COLLECTING: wait; N/A: fix the setup) instead of a grade
+//that would read as a bad signal for what is a setup problem. The order is the order of the reasons a person would fix first.
+static uint8_t quality_gate(const eye_state *s)
+{
+  const eye_cfg *c = &s->cfg;
+  int            data_view = (c->phase == EYE_PHASE_DATA) && (c->data_bps > c->nominal_bps);
+
+  if((c->auto_status & (EYE_AUTO_MEASURING | EYE_AUTO_LEVELS)) == EYE_AUTO_MEASURING)
+    return EYE_QG_AUTO;
+
+  if(s->watch_cool || s->lvw_cool)
+    return EYE_QG_COOL;
+
+  if(s->q_hold[0])
+    return EYE_QG_CLIP;
+
+  if(data_view && (c->auto_status & EYE_AUTO_RATE_FAIL))
+    return (s->rate_why == EYE_RATE_WHY_FEW) ? EYE_QG_NODATA : EYE_QG_RATE;
+
+  if(s->q_hold[1] >= EYE_Q_GATE_RATE_N)
+    return EYE_QG_RATE;
+
+  if((s->wfm_tested < EYE_Q_GATE_WFM) || (s->tie_n < EYE_Q_MIN_TIE_N))
+    return EYE_QG_FEW;
+
+  return EYE_QG_OK;
+}
+
 void eye_quality_update(eye_state *s)
 {
   const eye_cfg *c = &s->cfg;
@@ -2321,6 +2485,20 @@ void eye_quality_update(eye_state *s)
       }
 
     q->provisional = (s->wfm_tested < EYE_Q_MIN_WFM);
+  }
+
+  //fw 0.4.14: the gate. The metrics keep their values (the hysteresis memory above went on); no grade is given while it is shut.
+  q->gate       = quality_gate(s);
+  q->filter     = s->ack_filter;
+  q->ack_edges  = s->ack_edges;
+  q->ack_hits   = s->ack_hits;
+
+  if(q->gate != EYE_QG_OK)
+  {
+    q->grade       = EYE_Q_NONE;
+    q->decider     = 0xFF;
+    q->provisional = 0;
+    memset(q->mgrade, 0, sizeof(q->mgrade));
   }
 }
 
@@ -2544,7 +2722,10 @@ void eye_quality_get(const eye_state *s, eye_quality *q, eye_refl *r)
   uint8_t m;
 
   *q = s->q;
-  q->hand = s->q_hand;
+  q->hand       = s->q_hand;
+  q->filter     = s->ack_filter;                  //fw 0.4.14: live, also right after a switch
+  q->ack_edges  = s->ack_edges;
+  q->ack_hits   = s->ack_hits;
 
   for(m = 0; m < EYE_QM_N; m++)                    //the criteria in force, also before the first waveform and after a change
     eye_qcrit_get(s, m, &q->good[m], &q->warn[m]);
@@ -2605,6 +2786,11 @@ void eye_quality_pack(const eye_state *s, uint8_t *p)
     put32(b + 16, r.width_ps[k]);
     put16(b + 20, r.dist_dm[k]);
   }
+
+  p[116] = q.gate;                                //fw 0.4.14 (protocol 1.39)
+  p[117] = q.filter;
+  put32(p + 120, q.ack_edges);
+  put32(p + 124, q.ack_hits);
 }
 
 //----------------------------------------------------------------------------------------------------------------------------------

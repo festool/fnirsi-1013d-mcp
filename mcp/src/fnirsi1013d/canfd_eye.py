@@ -114,10 +114,20 @@ QCRIT_UNITS = ("%", "per mille UI", "per mille of the swing", "per mille UI")
 QCRIT_LO = (-100, 0, -1000, 0)
 QCRIT_HI = (300, 1000, 1000, 2000)
 QUALITY_LEN, QSET_LEN = 128, 16
+#: fw 0.4.14, the ACK edge filter (eye_core.h EYE_ACK_RES_DIV; docs/plans/canfd-eye-render.md section 19): the last edge of a data
+#: region is left out of the fold, the TIE and the edge statistics when the record shows something after the region, or when its
+#: residual from the grid of the other edges is over a bit / ACK_RES_DIV; ack_edges / ack_hits count what it would have added
+ACK_RES_DIV = 10
+#: the validity gate of the signal quality (eye_core.h EYE_QG_*): why the badge says COLLECTING or N/A instead of a grade
+QG_OK, QG_FEW, QG_AUTO, QG_COOL, QG_RATE, QG_NODATA, QG_CLIP = 0, 1, 2, 3, 4, 5, 6
+QG_NAMES = ("ok", "few_waveforms", "auto_setup_measuring", "re_measure_cooldown", "rate_mismatch", "no_data_phase", "clipped")
+Q_GATE_WFM, Q_GATE_HOLD, Q_GATE_RATE_N = 10, 5, 3
 #: wire units per user unit of a criterion: margin %, width UI, height % of the swing, TIE % of the UI
 QCRIT_SCALE = (1, 1000, 10, 10)
 QS_OVERLAY, QS_CRITERION, QS_DEFAULTS = 0x01, 0x02, 0x04
-QS_ALL = QS_OVERLAY | QS_CRITERION | QS_DEFAULTS
+#: fw 0.4.14 (protocol 1.39): the ACK edge filter on / off (byte 3 of the request); a change clears the map and the counters
+QS_FILTER = 0x08
+QS_ALL = QS_OVERLAY | QS_CRITERION | QS_DEFAULTS | QS_FILTER
 REFL_W, REFL_BINS, REFL_BIN_PM, REFL_LO_BINS = 80, 64, 25, 12
 REFL_AHEAD_PS, REFL_BEHIND_PS, REFL_MIN_N = 150_000, 50_000, 20
 REFL_FLAT, REFL_FAST, REFL_RISE, REFL_MAX_STEP, REFL_MIN_W_PS = 40, 100, 150, 900, 15_000
@@ -781,7 +791,8 @@ def qcrit_check(metric: int, good: int, warn: int) -> int | None:
 
 _Q_HEAD = struct.Struct("<8B4B4x hHhhIHH hhIIhhhhhhhh")   # offsets 0..59 (the reflection blocks follow at 60)
 _Q_REFL = struct.Struct("<4BIIHHIH6x")
-assert _Q_HEAD.size == 60 and _Q_REFL.size == 28 and 60 + 2 * 28 <= QUALITY_LEN
+_Q_TAIL = struct.Struct("<BB2xII")                      # offset 116: gate, filter, ack_edges, ack_hits (fw 0.4.14, protocol 1.39)
+assert _Q_HEAD.size == 60 and _Q_REFL.size == 28 and 60 + 2 * 28 == 116 and 116 + _Q_TAIL.size == QUALITY_LEN
 
 
 @dataclass
@@ -825,6 +836,7 @@ class EyeQuality:
     hand: int = 0
     dom_range: int = QD_UNKNOWN
     dom_low: int = 0
+    gate: int = 0
     mgrade: list = dataclasses.field(default_factory=lambda: [0] * QM_N)
     margin_pct: int = 0
     width_pm: int = 0
@@ -840,6 +852,10 @@ class EyeQuality:
     good: list = dataclasses.field(default_factory=lambda: [0] * QM_N)
     warn: list = dataclasses.field(default_factory=lambda: [0] * QM_N)
     refl: list = dataclasses.field(default_factory=lambda: [EyeRefl(), EyeRefl()])   # [0] Rec -> Dom, [1] Dom -> Rec
+    filter: int = 1            # fw 0.4.14: the ACK edge filter is on
+    ack_edges: int = 0         # fw 0.4.14: left out by the filter since the counters were cleared (not in any grade)
+    ack_hits: int = 0
+    ack_known: int = 1         # not on the wire: 0 for a 1.38 firmware (bytes 116.. mean nothing there); the host client sets it
 
     def pack(self) -> bytes:
         out = bytearray(QUALITY_LEN)
@@ -850,6 +866,7 @@ class EyeQuality:
         for k, r in enumerate(self.refl):
             _Q_REFL.pack_into(out, 60 + 28 * k, r.ok, r.rt_ok, r.step, r.rt_label, r.n, r.rt_ps, r.rt_ui_pm, r.step_pm,
                               r.width_ps, r.dist_dm)
+        _Q_TAIL.pack_into(out, 116, self.gate, self.filter, self.ack_edges, self.ack_hits)
         return bytes(out)
 
     @classmethod
@@ -860,11 +877,26 @@ class EyeQuality:
                 tie_pp_ps=v[16], tie_pp_pm=v[17], scale_pm=v[18], dom_mv=v[19], rec_mv=v[20], wfm_tested=v[21],
                 wfm_failed=v[22], good=list(v[23:27]), warn=list(v[27:31]))
         q.refl = [EyeRefl(*_Q_REFL.unpack_from(data, 60 + 28 * k)) for k in range(2)]
+        q.gate, q.filter, q.ack_edges, q.ack_hits = _Q_TAIL.unpack_from(data, 116)
         return q
 
     @property
     def deciding_metric(self) -> str | None:
         return QM_NAMES[self.decider] if self.decider < QM_N else None
+
+    def excluded_describe(self, edges_kept: int) -> dict[str, Any] | None:
+        """The ``excluded`` object of ``scope_canfd_eye_result`` (fw 0.4.14): what the ACK edge filter left out since the counters
+        were cleared. Never graded: the grade uses the numbers after the filter only. None for a firmware without the filter."""
+        if not self.ack_known:
+            return None
+        total = edges_kept + self.ack_edges
+        return {"ack_filter": "on" if self.filter else "off", "ack_edges": self.ack_edges, "ack_hits": self.ack_hits,
+                "edges_kept": edges_kept, "edges_excluded_pct": round(100 * self.ack_edges / total, 2) if total else None,
+                "note": ("ack_edges: the last edge of a data phase that the record shows something after (or that sits off the data "
+                         "grid by over a tenth of a bit) is left out of the fold, the mask test, the TIE and the edge counts; "
+                         "ack_hits: the mask / limit hits those samples would have added. They are counted apart and never graded"
+                         if self.filter else
+                         "the ACK edge filter is off: the ACK edges are folded, tested against the mask and counted in the TIE")}
 
     def describe(self) -> dict[str, Any]:
         """The ``quality`` object of ``scope_canfd_eye_result``: the grade and what decides it, every metric with its value,
@@ -902,10 +934,18 @@ class EyeQuality:
                                                "not judged: only the differential probe is compared with 1.5 .. 3.0 V")})
         rate = (self.wfm_failed / self.wfm_tested) if self.wfm_tested else None
         grade = Q_NAMES[self.grade] if self.grade else None
+        gate = None
+        if self.ack_known:
+            if self.gate:
+                grade = "COLLECTING" if self.gate in (QG_FEW, QG_AUTO, QG_COOL) else "N/A"
+            gate = {"state": "ok" if not self.gate else "collecting" if self.gate in (QG_FEW, QG_AUTO, QG_COOL) else "n/a",
+                    "reason": QG_NAMES[self.gate] if self.gate < len(QG_NAMES) else self.gate,
+                    "note": QG_NOTES[self.gate] if self.gate < len(QG_NOTES) else None}
         names = ("rec_to_dom", "dom_to_rec")
         return {
             "grade": grade, "provisional": bool(self.provisional and self.grade),
-            "label": quality_label(self), "deciding_metric": self.deciding_metric,
+            "gate": gate,
+            "label": quality_label(self) if self.ack_known or not self.gate else "Quality --", "deciding_metric": self.deciding_metric,
             "mask_margin_pct": self.margin_pct if v & QV_MARGIN else None,
             "metrics": metrics, "levels": lv,
             "waveforms": {"tested": self.wfm_tested, "failed": self.wfm_failed,
@@ -938,9 +978,28 @@ def quality_metric_text(q: EyeQuality, m: int) -> str:
     return f"{q.tie_pp_pm // 10}.{q.tie_pp_pm % 10}% UI"
 
 
+#: what the gate says, per state (the overlay's second line; eye_core.h EYE_QG_*)
+QG_NOTES = (None,
+            "fewer than 10 waveforms (or 20 edges) folded yet: wait",
+            "Auto setup is still measuring the bus levels: wait",
+            "the data rate or the bus levels were just measured again: wait for the new eye to fill",
+            "the bit rate does not fit the bus (rate fit failed, or the data rate was not confirmed): check the rates",
+            "the data phase is shown but Auto setup saw too few data edges (classic CAN, an idle bus, a short record)",
+            "samples outside the display range or at the ADC's end codes: change the range or the probe's scale")
+
+
+def quality_gate_text(q: EyeQuality) -> str:
+    """The badge text while the gate is shut (ui_eye.c ui_eye_q_badge): ``COLLECTING 4/10``, ``N/A - clipped``."""
+    return ("", f"COLLECTING {min(q.wfm_tested, Q_GATE_WFM)}/{Q_GATE_WFM}", "COLLECTING - Auto setup",
+            "COLLECTING - re-measured", "N/A - rate mismatch", "N/A - no data phase", "N/A - clipped")[q.gate]
+
+
 def quality_label(q: EyeQuality) -> str:
     """The badge text of the scope's screen, as ui_eye_q_badge writes it: ``GOOD - Margin +35%``, ``Prov. WARN - Width
-    0.62 UI``, ``Quality --`` (the deciding metric and its value)."""
+    0.62 UI``, ``Quality --`` (the deciding metric and its value), ``COLLECTING 4/10`` / ``N/A - clipped`` while the gate is
+    shut (fw 0.4.14)."""
+    if 0 < q.gate < len(QG_NAMES):
+        return quality_gate_text(q)
     if not q.grade:
         return "Quality --"
     text = ("Prov. " if q.provisional else "") + Q_NAMES[q.grade]
@@ -949,22 +1008,24 @@ def quality_label(q: EyeQuality) -> str:
     return text
 
 
-#: SET_QUALITY request: mask, overlay, metric, 0, good, warn, 8 reserved bytes
+#: SET_QUALITY request: mask, overlay, metric, filter (1.39: the ACK edge filter, 0 / 1), good, warn, 8 reserved bytes
 QSET = struct.Struct("<BBBBhh8x")
 assert QSET.size == QSET_LEN
 
 
-def pack_quality_set(mask: int, overlay: int = 0, metric: int = 0, good: int = 0, warn: int = 0) -> bytes:
-    return QSET.pack(mask, overlay, metric, 0, good, warn)
+def pack_quality_set(mask: int, overlay: int = 0, metric: int = 0, good: int = 0, warn: int = 0, filt: int = 0) -> bytes:
+    return QSET.pack(mask, overlay, metric, filt, good, warn)
 
 
-def quality_set_error(mask: int, overlay: int, metric: int, good: int, warn: int) -> tuple[int, str] | None:
+def quality_set_error(mask: int, overlay: int, metric: int, good: int, warn: int, filt: int = 0) -> tuple[int, str] | None:
     """h_eye_set_quality's checks: None when valid, else (E_BAD_ARG detail, text): 0 an unknown mask bit, 1 the overlay
-    value, 2 the metric, 4 good, 6 warn (``qcrit_check``). Nothing is applied when this is not None."""
+    value, 2 the metric, 3 the filter value (1.39), 4 good, 6 warn (``qcrit_check``). Nothing is applied when this is not None."""
     if mask & ~QS_ALL:
-        return 0, "mask bits 0..2"
+        return 0, "mask bits 0..3"
     if mask & QS_OVERLAY and overlay > 1:
         return 1, "overlay 0 or 1"
+    if mask & QS_FILTER and filt > 1:
+        return 3, "filter 0 or 1"
     bad = qcrit_check(metric, good, warn) if mask & QS_CRITERION else None
     if bad is not None:
         return bad, "metric 0..3" if bad == 2 else "criterion: good beyond warn, inside the metric's range"
@@ -1161,6 +1222,7 @@ class EyeEngine:
         self.q_crit = [[0, 0] for _ in range(QM_N)]
         self.q_overlay = 0
         self.lvl_lo = self.lvl_hi = self.lvl_ok = self.lvl_probe = 0
+        self.ack_filter = 1      # fw 0.4.14: the ACK edge filter (on by default, kept when the counters are cleared, never saved)
         self.clear_counts()
         self.relv = 0    # fw 0.4.12: how many times the level watch measured the levels again (simulator and tests)
         self.reest = 0   # fw 0.4.9: how many times the rate watch replaced the data rate (simulator and tests; not on the wire)
@@ -1202,6 +1264,8 @@ class EyeEngine:
         self.watch = RateAcc()
         self.watch_caps = self.watch_miss = self.watch_cool = 0
         self.lvw_n = self.lvw_cool = self.lvw_lo = self.lvw_hi = 0
+        self.ack_edges = self.ack_hits = 0   # fw 0.4.14: what the ACK edge filter left out since the counters were cleared
+        self.q_hold = [0, 0]                 # fw 0.4.14: captures a clip / rate-fit warning still holds the quality gate
         self.q_scale_pm = Q_SCALE_MAX        # fw 0.4.13: the signal quality starts again
         self.q_prev = [0] * QM_N
         self.q = EyeQuality()
@@ -1302,6 +1366,7 @@ class EyeEngine:
         self._auto_rate_step(et, sample_ps)
         self._level_watch(ch2 if c.probe == PROBE_CH2 else ch1)
         self._rate_watch(et, sample_ps)
+        self._quality_hold()
         self.quality_update()
         return self._folded
 
@@ -1510,17 +1575,50 @@ class EyeEngine:
         self.q_hand = 0
         self.q_crit = [[0, 0] for _ in range(QM_N)]
 
-    def quality_set(self, mask: int, overlay: int = 0, metric: int = 0, good: int = 0, warn: int = 0) -> None:
+    def quality_set(self, mask: int, overlay: int = 0, metric: int = 0, good: int = 0, warn: int = 0,
+                    filt: int = 1) -> None:
         """pc_hal_eye_quality_set (the caller checked the values with ``quality_set_error``): the criteria back to the
-        table, one criterion by hand, the overlay - in that order; a criterion change is judged again at once."""
+        table, one criterion by hand, the overlay, the ACK edge filter - in that order; a criterion change is judged again
+        at once; a filter change clears the map and the counters (what was folded with the other setting must not mix)."""
         if mask & QS_DEFAULTS:
             self.qcrit_defaults()
         if mask & QS_CRITERION:
             self.qcrit_set(metric, good, warn)
         if mask & QS_OVERLAY:
             self.q_overlay = 1 if overlay else 0
-        if mask & (QS_DEFAULTS | QS_CRITERION):
+        if mask & QS_FILTER and (1 if filt else 0) != self.ack_filter:
+            self.ack_filter = 1 if filt else 0
+            self.clear_map()
+            self.clear_counts()
+        if mask & (QS_DEFAULTS | QS_CRITERION | QS_FILTER):
             self.quality_update()
+
+    def _quality_hold(self) -> None:
+        """quality_hold: a clip warning keeps the gate shut for Q_GATE_HOLD captures; the rate-fit warning counts the captures
+        in a row that have it (Q_GATE_RATE_N in a row shut the gate: one odd run of a good bus is no mismatch)."""
+        if self.warn & W_CLIPPED:
+            self.q_hold[0] = Q_GATE_HOLD
+        elif self.q_hold[0]:
+            self.q_hold[0] -= 1
+        self.q_hold[1] = min(self.q_hold[1] + 1, 255) if self.warn & W_RATE else 0
+
+    def _quality_gate(self) -> int:
+        """quality_gate: the validity gate (QG_*): the order is the order of the reasons a person would fix first."""
+        c = self.cfg
+        data_view = c.phase == PHASE_DATA and c.data_bps > c.nominal_bps
+        if c.auto_status & (AUTO_MEASURING | AUTO_LEVELS) == AUTO_MEASURING:
+            return QG_AUTO
+        if self.watch_cool or self.lvw_cool:
+            return QG_COOL
+        if self.q_hold[0]:
+            return QG_CLIP
+        if data_view and c.auto_status & AUTO_RATE_FAIL:
+            return QG_NODATA if self.rate_why == RATE_WHY_FEW else QG_RATE
+        if self.q_hold[1] >= Q_GATE_RATE_N:
+            return QG_RATE
+        if self.wfm_tested < Q_GATE_WFM or self.tie_n < Q_MIN_TIE_N:
+            return QG_FEW
+        return QG_OK
 
     def quality_update(self) -> None:
         """eye_quality_update (after every capture): the four metrics judged against the criteria in force, a hysteresis
@@ -1572,6 +1670,11 @@ class EyeEngine:
         if worst:
             q.decider = q.mgrade.index(worst)
             q.provisional = int(self.wfm_tested < Q_MIN_WFM)
+        # fw 0.4.14: the gate. The metrics keep their values (the hysteresis memory above went on); no grade while it is shut.
+        q.gate = self._quality_gate()
+        q.filter, q.ack_edges, q.ack_hits = self.ack_filter, self.ack_edges, self.ack_hits
+        if q.gate != QG_OK:
+            q.grade, q.decider, q.provisional, q.mgrade = Q_NONE, 0xFF, 0, [0] * QM_N
         self.q = q
 
     def _refl_add(self, et: np.ndarray, ep: np.ndarray, n: int, sample_ps: int) -> None:
@@ -1642,6 +1745,7 @@ class EyeEngine:
         q = dataclasses.replace(self.q, mgrade=list(self.q.mgrade), good=list(self.q.good), warn=list(self.q.warn))
         q.hand = self.q_hand
         q.overlay = self.q_overlay
+        q.filter, q.ack_edges, q.ack_hits = self.ack_filter, self.ack_edges, self.ack_hits   # live, also right after a switch
         for m in range(QM_N):
             q.good[m], q.warn[m] = self.qcrit(m)
         q.refl = self.refl()
@@ -1661,7 +1765,7 @@ class EyeEngine:
         if b < a:
             a = -1
         if a >= 0:
-            self._region(a, b + 1, self._td, KMAX_D, PHASE_DATA)
+            self._region(a, b + 1, self._td, KMAX_D, PHASE_DATA, 2 if (b + 1 < j1 or ended) else 1)   # fw 0.4.14: tail
             if started:
                 self._region(j0, a - 1, self._tn, KMAX_N, PHASE_NOMINAL)
             if ended:
@@ -1669,7 +1773,9 @@ class EyeEngine:
         elif any_n or started or ended:
             self._region(j0, j1, self._tn, KMAX_N, PHASE_NOMINAL)
 
-    def _region(self, r0: int, r1: int, t: int, kmax: int, phase: int) -> None:
+    def _region(self, r0: int, r1: int, t: int, kmax: int, phase: int, tail: int = 0) -> None:
+        """region: runs of edges on a grid of t. ``tail`` (data regions only, fw 0.4.14): 1 the region is the last thing the
+        record shows, 2 something follows it: its last edge is then a candidate for the ACK edge filter (``_run``)."""
         if phase != self.cfg.phase or r1 - r0 + 1 < MIN_RUN_EDGES:
             return
         e, use = self._et, self._use
@@ -1695,20 +1801,17 @@ class EyeEngine:
                 use[found] = 1
                 last = found
                 j = found + 1
-        self._run(start, last, t)
+        self._run(start, last, t, tail if last == r1 else 0)
 
     def _sync_ok(self, pol: int) -> bool:
         s = self.cfg.sync_edge
         return s == SYNC_BOTH or (s == SYNC_RISING and pol) or (s == SYNC_FALLING and not pol)
 
-    def _run(self, i0: int, i1: int, t: int) -> None:
+    def _fit(self, i0: int, i1: int, t: int):
+        """run_fit: the constant-frequency clock of the used edges of i0..i1: (t0, tf, phi, n, k_last, last, rate_bad) or None
+        (fewer than two edges that the sync setting counts). No side effect."""
         c = self.cfg
-        e, ep = self._et, self._ep
-        if i1 < i0 or t < (MIN_T_SAMPLES << 16):
-            return
-        use = self._use
-        if sum(use[i0:i1 + 1]) < MIN_RUN_EDGES:
-            return
+        e, ep, use = self._et, self._ep, self._use
         t0 = e[i0]
         k = n = sk = skk = st = st12 = skt12 = 0
         prev = i0
@@ -1728,10 +1831,10 @@ class EyeEngine:
                 st12 += t12
                 skt12 += k * t12
         if n < 2:
-            return
+            return None
         tf = t
+        rate_bad = False
         if c.clock == CLOCK_RECOVERED:
-            rate_bad = False
             den = n * skk - sk * sk
             if den > 0:
                 num = n * skt12 - sk * st12
@@ -1743,15 +1846,62 @@ class EyeEngine:
                     rate_bad = True
             else:
                 rate_bad = True
+        return t0, tf, div_round(st - tf * sk, n), n, k, prev, rate_bad
+
+    def _ack_drop(self, i0: int, i1: int, ip: int, t: int, ack: int) -> bool:
+        """ack_drop (fw 0.4.14): is the last edge i1 of a data region's last run to stay out? ack 2: something follows the
+        region in the record (always out); ack 1: only when its residual from the grid of the other edges (up to the used
+        edge ip before it) is over a bit / ACK_RES_DIV."""
+        if ack >= 2:
+            return True
+        fit = self._fit(i0, ip, t)
+        if fit is None:
+            return False
+        t0, tf, phi, _n, k_last, last, _bad = fit
+        e = self._et
+        kl = k_last + (e[i1] - e[last] + t // 2) // t
+        return abs((e[i1] - t0) - phi - kl * tf) * ACK_RES_DIV > t
+
+    def _run(self, i0: int, i1: int, t: int, ack: int = 0) -> None:
+        """run_fold: fit a clock to the used edges of i0..i1 and fold every sample between the first and the last edge. ``ack``
+        (0: not a data region's last run) 1 / 2: the last edge may be left out by the ACK edge filter (``_ack_drop``): it is
+        then dropped from the run (the fit, the TIE, the edge counts and the fold stop at the edge before it) and ``ack_edges``
+        counts it; the samples it would have folded are only tested, for ``ack_hits``."""
+        c = self.cfg
+        e = self._et
+        if i1 < i0 or t < (MIN_T_SAMPLES << 16):
+            return
+        use = self._use
+        cnt = sum(use[i0:i1 + 1])
+        if cnt < MIN_RUN_EDGES:
+            return
+        xl = None
+        if ack and self.ack_filter and use[i1]:
+            ip = i1 - 1
+            while not use[ip]:
+                ip -= 1
+            if self._ack_drop(i0, i1, ip, t, ack):
+                xl = e[i1]
+                use[i1] = 0
+                i1 = ip
+                cnt -= 1
+                self.ack_edges += 1
+                if cnt < MIN_RUN_EDGES:
+                    return
+        fit = self._fit(i0, i1, t)
+        if fit is None:
+            return
+        t0, tf, phi, n, _k, _last, rate_bad = fit
+        if c.clock == CLOCK_RECOVERED:
             if rate_bad:
                 self._warn |= W_RATE
             else:
                 self.ppm_sum += div_round((t - tf) * 1_000_000, tf)
                 self.ppm_n += 1
-        phi = div_round(st - tf * sk, n)
 
         k = 0
         prev = i0
+        ep = self._ep
         for i in range(i0, i1 + 1):
             if not use[i]:
                 continue
@@ -1841,6 +1991,22 @@ class EyeEngine:
         self.uis_failed += len(np.unique(ui[hit])) if nh else 0
         self.uis_tested += uis
         self._cap_uis += uis
+        if xl is not None:
+            # fw 0.4.14: the samples of the edge the filter left out (after the last folded one up to its crossing) only count
+            # what they would have hit, on the grid of the edges kept
+            sx = min(xl >> 16, self._n - 1)
+            if sx > s1:
+                m = sx - s1
+                px = ((p0 + (cnt + np.arange(m, dtype=np.int64)) * step) & 0xFFFFFFFF) >> 16
+                vx = self.work[s1 + 1:sx + 1].astype(np.int64)
+                hx = np.zeros(m, bool)
+                if g.on:
+                    hx |= mask_inside((((px - g.sp + 32768) & 0xFFFF) - 32768), vx - g.vc, g.w, g.c, g.h)
+                if c.limit_hi_mv != LIMIT_HI_OFF:
+                    hx |= vx > c.limit_hi_mv
+                if c.limit_lo_mv != LIMIT_LO_OFF:
+                    hx |= vx < c.limit_lo_mv
+                self.ack_hits += int(hx.sum())
 
     def _add_cells(self, flat: np.ndarray) -> None:
         if not len(flat):
@@ -2649,6 +2815,12 @@ SCENARIOS: dict[str, tuple[dict[str, Any], dict[str, Any]]] = {
     "data_5M_marginal": ({"data_bps": 5_000_000, "noise_mv": 12, "ring_amp": 0.2, "ring_mhz": 25, "jitter_ns": 3},
                          {"phase": PHASE_DATA, "data_bps": 5_000_000}),
     "data_2M_glitches_fail": ({"noise_mv": 8, "glitch_prob": 1.0}, {"phase": PHASE_DATA}),
+    # fw 0.4.14: the ACK slot is driven by the receivers behind the loop delay, so its edge is off the data grid (late here); the ACK
+    # edge filter keeps it out of the hits and the TIE
+    "data_5M_late_ack": ({"data_bps": 5_000_000, "noise_mv": 12, "ack_delay_ns": (0, 250)},
+                         {"phase": PHASE_DATA, "data_bps": 5_000_000}),
+    "data_2M_late_ack": ({"noise_mv": 8, "jitter_ns": 3, "ack_delay_ns": (150, 150), "data_bytes": (2, 6)},
+                         {"phase": PHASE_DATA}),
     "data_2M_wrong_rate": ({"data_bps": 2_000_000, "noise_mv": 6}, {"phase": PHASE_DATA, "data_bps": 2_500_000}),
 }
 

@@ -2429,6 +2429,22 @@ static void test_quality_engine(void)
   T_TRUE(q.valid & EYE_QV_WIDTH);
   T_TRUE(q.valid & EYE_QV_HEIGHT);
   T_TRUE(q.valid & EYE_QV_LEVELS);
+
+  //fw 0.4.14: below EYE_Q_GATE_WFM waveforms the badge says COLLECTING, no grade: the values are there, the verdict is not
+  T_TRUE(st.wfm_tested < EYE_Q_GATE_WFM);
+  T_EQ(q.gate, EYE_QG_FEW);
+  T_EQ(q.grade, EYE_Q_NONE);
+  T_EQ(q.decider, 0xFF);
+  T_EQ(q.provisional, 0);
+  for(i = 0; i < EYE_QM_N; i++)
+    T_EQ(q.mgrade[i], EYE_Q_NONE);
+  while((st.wfm_tested < EYE_Q_GATE_WFM) && (more < 400))
+    more += level_feed(2000.0, 2, 2000 + more);
+  T_TRUE(st.wfm_tested >= EYE_Q_GATE_WFM);
+  eye_quality_get(&st, &q, &rf);
+  eye_result_get(&st, &r);
+  T_EQ(q.gate, EYE_QG_OK);
+
   T_TRUE(q.grade != EYE_Q_NONE);
   T_TRUE(q.decider < EYE_QM_N);
   T_EQ(q.mgrade[q.decider], q.grade);                      //the decider has the worst grade
@@ -2502,8 +2518,12 @@ static void test_quality_engine(void)
   T_EQ(pk[60], rf.ok[0]);
   T_EQ(pk[88], rf.ok[1]);
 
-  for(i = 116; i < 128; i++)
-    T_EQ(pk[i], 0);                                        //reserved
+  for(i = 118; i < 120; i++)
+    T_EQ(pk[i], 0);                                        //reserved (1.39: 116 gate, 117 filter, 120..127 the ACK counters)
+  T_EQ(pk[116], q.gate);
+  T_EQ(pk[117], 1);                                        //the filter is on by default
+  T_EQ((uint32_t)pk[120] | ((uint32_t)pk[121] << 8) | ((uint32_t)pk[122] << 16) | ((uint32_t)pk[123] << 24), st.ack_edges);
+  T_EQ((uint32_t)pk[124] | ((uint32_t)pk[125] << 8) | ((uint32_t)pk[126] << 16) | ((uint32_t)pk[127] << 24), st.ack_hits);
 
   //The overlay flag is part of the body but never of the settings
   {
@@ -2585,7 +2605,7 @@ static void test_quality_margin(void)
 
   //A mask that is hit has a negative margin and a BAD grade decided by it
   T_TRUE(mg + 10 <= 100);
-  hits = margin_replay(&c, mg + 10, 6, &scale2);
+  hits = margin_replay(&c, mg + 10, 12, &scale2);            //(12: past the COLLECTING gate of 10 waveforms)
   T_TRUE(hits > 0);
   T_TRUE(scale2 < 1000);
   {
@@ -2725,6 +2745,275 @@ static void test_quality_refl(void)
   }
 }
 
+//----------------------------------------------------------------------------------------------------------------------------------
+// fw 0.4.14: the ACK edge filter and the validity gate
+
+//A frame whose data region ends in the ACK start edge (recessive -> dominant), `delay` samples off the data grid: idle, SOF, nominal bits,
+//100 data bits ending in a recessive one (the CRC delimiter, stretched by `delay`), the ACK slot (dominant, one nominal bit), recessive tail
+static void ack_frame(bitlist *b, double tn, double td, double delay, uint32_t seed)
+{
+  bl_add(b, 0, tn, 3);
+  bl_add(b, 1, tn, 1);
+  bl_random(b, tn, 10, seed);
+  bl_random(b, td, 100, seed * 7 + 1);
+  b->bit[b->nbits - 1] = 0;
+  b->dur[b->nbits - 1] += delay;
+  bl_add(b, 1, tn, 1);
+  bl_add(b, 0, tn, 6);
+}
+
+//One capture of two such frames (`n` samples; the ACK edge of the first is at 8100 + delay), the data phase of a 500 kb/s / 8 Mb/s bus
+static uint32_t ack_capture(double delay, uint32_t n, uint32_t seed, double t0)
+{
+  memset(&bl, 0, sizeof(bl));
+  ack_frame(&bl, 400.0, 25.0, delay, seed);
+  ack_frame(&bl, 400.0, 25.0, delay, seed + 1);
+  render(&bl, t0, n, 6.0, 20.0, seed + 5);
+  return eye_add_capture(&st, ch1, ch2, n, 5000, lut, lut);
+}
+
+static void ack_start(int filter)
+{
+  eye_cfg c;
+
+  lut_init();
+  eye_cfg_defaults(&c, EYE_PROBE_DIFF);
+  c.nominal_bps  = 500000;
+  c.data_bps     = 8000000;
+  c.phase        = EYE_PHASE_DATA;
+  c.auto_status  = EYE_AUTO_PRESET | EYE_AUTO_LEVELS;
+  c.flags       |= EYE_FLAG_AUTO_OFF;
+  start(&c);
+  st.ack_filter = (uint8_t)filter;
+}
+
+//12 captures of the ACK frames; `trunc`: every record ends 100 samples after the ACK edge of its first frame (nothing follows it), else the
+//records go on (the tail follows it) and start at three offsets
+static void ack_feed(double delay, int trunc)
+{
+  uint32_t k;
+
+  for(k = 0; k < 12; k++)
+    ack_capture(delay, trunc ? 8200 : 16000, 30 + k, trunc ? 0.0 : (k % 3) * 1700.0);
+}
+
+static void test_ack_filter(void)
+{
+  eye_result r0, r1;
+  eye_quality q;
+  eye_refl    rf;
+  uint32_t   e_on, h_on;
+  int        t;
+
+  T_EQ(EYE_ACK_RES_DIV, 10);
+
+  //Defaults: the filter is on, nothing is counted
+  ack_start(1);
+  T_EQ(st.ack_filter, 1);
+  T_EQ(st.ack_edges, 0);
+  T_EQ(st.ack_hits, 0);
+
+  //(a) an ACK edge on the data grid or close to it, the record ending right after it: the residual is under T / 10 (2.5 samples of 25): kept
+  for(t = 0; t < 2; t++)
+  {
+    ack_start(1);
+    ack_feed(t ? -1.5 : 0.0, 1);
+    eye_result_get(&st, &r1);
+    T_EQ(st.ack_edges, 0);
+    T_EQ(st.ack_hits, 0);
+    T_EQ(r1.mask_hits, 0);
+  }
+
+  //(b) the same, the edge 2 samples early (0.08 UI): the residual (threshold crossing included) is over T / 10, in the tolerance of T / 5:
+  //left out of the TIE, the map and the mask; its hits are counted apart. The filter off: the hits, the failed waveforms, the TIE
+  for(t = 0; t < 2; t++)
+  {
+    double   d = t ? -3.0 : -2.0;
+    uint32_t pp_on, pp_off;
+
+    ack_start(1);
+    ack_feed(d, 1);
+    eye_result_get(&st, &r1);
+    e_on  = st.ack_edges;
+    h_on  = st.ack_hits;
+    pp_on = r1.tie_pp_ps;
+    T_EQ(e_on, 12);                                                         //one per capture
+    T_TRUE(h_on > 0);                                                        //the stub of its last UI was tested apart
+    T_EQ(r1.mask_hits, 0);                                                   //the grade's numbers do not hold them
+    T_EQ(r1.wfm_failed, 0);
+    T_EQ(r1.verdict, EYE_V_PASS);
+
+    ack_start(0);
+    ack_feed(d, 1);
+    eye_result_get(&st, &r0);
+    pp_off = r0.tie_pp_ps;
+    T_EQ(st.ack_edges, 0);
+    T_EQ(st.ack_hits, 0);
+    T_TRUE(r0.mask_hits > 0);                                                //the pillar
+    T_EQ(r0.wfm_failed, r0.wfm_tested);
+    T_TRUE(pp_off > pp_on + 8000);                                           //the TIE pk-pk without the edge is the real jitter
+    T_EQ(r0.edges_used, r1.edges_used + 12);
+    printf("  ack %.1f smp (record ends after it): off mask hits %u, TIE pp %u ps, %u/%u failed; on: %u edges out (%u hits apart), mask hits %u, "
+           "TIE pp %u ps\n", d, r0.mask_hits, pp_off, r0.wfm_failed, r0.wfm_tested, e_on, h_on, r1.mask_hits, pp_on);
+  }
+
+  //(c) the tail follows the ACK edge (the edge is the last of its data region, whatever its residual): always out. On the grid too
+  for(t = 0; t < 3; t++)
+  {
+    double d = (t == 0) ? 0.0 : (t == 1) ? -1.5 : -3.0;
+
+    ack_start(1);
+    ack_feed(d, 0);
+    eye_result_get(&st, &r1);
+    T_TRUE(st.ack_edges >= 12);
+    T_EQ(r1.mask_hits, 0);
+    T_EQ(r1.verdict, EYE_V_PASS);
+    ack_start(0);
+    ack_feed(d, 0);
+    eye_result_get(&st, &r0);
+    T_EQ(st.ack_edges, 0);
+    T_TRUE(r1.edges_used < r0.edges_used);
+    if(t == 2)
+    {
+      T_TRUE(r0.mask_hits > 0);
+      T_TRUE(r1.tie_pp_ps + 8000 < r0.tie_pp_ps);
+    }
+  }
+
+  //The quality: the pillar made BAD (margin) with the filter off; with it on, GOOD / not BAD. Counters start again with eye_clear_counts
+  ack_start(0);
+  ack_feed(-3.0, 0);
+  eye_quality_get(&st, &q, &rf);
+  T_EQ(q.gate, EYE_QG_OK);
+  T_EQ(q.filter, 0);
+  T_EQ(q.grade, EYE_Q_BAD);
+  T_TRUE(q.margin_pct < 0);
+  ack_start(1);
+  ack_feed(-3.0, 0);
+  eye_quality_get(&st, &q, &rf);
+  T_EQ(q.gate, EYE_QG_OK);
+  T_EQ(q.filter, 1);
+  T_TRUE(q.grade != EYE_Q_BAD);
+  T_TRUE(q.margin_pct > 0);
+  T_EQ(q.ack_edges, st.ack_edges);
+  T_EQ(q.ack_hits, st.ack_hits);
+  T_TRUE(q.ack_edges > 0);
+  printf("  filter on, -3.0 smp ACK: grade %u margin %d %% TIE pp %u ps, %u ACK edges / %u hits left out\n", q.grade, q.margin_pct,
+         q.tie_pp_ps, q.ack_edges, q.ack_hits);
+  eye_clear_counts(&st);
+  T_EQ(st.ack_edges, 0);
+  T_EQ(st.ack_hits, 0);
+  T_EQ(st.ack_filter, 1);                                                    //(the setting stays)
+
+  //Nominal phase: the filter does not look there (the nominal regions have no ACK to take out)
+  {
+    eye_cfg c;
+
+    lut_init();
+    eye_cfg_defaults(&c, EYE_PROBE_DIFF);
+    c.nominal_bps = 500000;
+    c.data_bps    = 8000000;
+    c.phase       = EYE_PHASE_NOMINAL;
+    c.auto_status = EYE_AUTO_PRESET | EYE_AUTO_LEVELS;
+    c.flags      |= EYE_FLAG_AUTO_OFF;
+    start(&c);
+    ack_feed(-3.0, 0);
+    T_EQ(st.ack_edges, 0);
+  }
+}
+
+//The validity gate: the badge shows a neutral state, not a grade, when the measurement is not sound
+static void test_quality_gate(void)
+{
+  eye_quality q;
+  eye_refl    rf;
+  uint32_t    k;
+
+  //COLLECTING: too few waveforms (above); Auto measuring the levels (the gate looks at the stage, not at a grade of a half-known bus)
+  ack_start(1);
+  ack_feed(0.0, 0);
+  eye_quality_get(&st, &q, &rf);
+  T_EQ(q.gate, EYE_QG_OK);
+  st.cfg.auto_status = EYE_AUTO_PRESET | EYE_AUTO_MEASURING;
+  eye_quality_update(&st);
+  eye_quality_get(&st, &q, &rf);
+  T_EQ(q.gate, EYE_QG_AUTO);
+  T_EQ(q.grade, EYE_Q_NONE);
+  T_EQ(q.provisional, 0);
+  st.cfg.auto_status = EYE_AUTO_PRESET | EYE_AUTO_LEVELS;
+
+  //The other reasons, set the way the engine sets them; the grade is back when they are gone
+  eye_quality_update(&st);
+  eye_quality_get(&st, &q, &rf);
+  T_EQ(q.gate, EYE_QG_OK);
+  T_TRUE(q.grade != EYE_Q_NONE);
+
+  st.watch_cool = 2;                                                         //after an Auto re-estimate / re-measure of the levels
+  eye_quality_update(&st);
+  eye_quality_get(&st, &q, &rf);
+  T_EQ(q.gate, EYE_QG_COOL);
+  T_EQ(q.grade, EYE_Q_NONE);
+  T_EQ(q.decider, 0xFF);
+  st.watch_cool = 0;
+  st.lvw_cool   = 1;
+  eye_quality_update(&st);
+  eye_quality_get(&st, &q, &rf);
+  T_EQ(q.gate, EYE_QG_COOL);
+  st.lvw_cool = 0;
+
+  st.q_hold[0] = EYE_Q_GATE_HOLD;                                            //clipped
+  eye_quality_update(&st);
+  eye_quality_get(&st, &q, &rf);
+  T_EQ(q.gate, EYE_QG_CLIP);
+  T_EQ(q.grade, EYE_Q_NONE);
+  st.q_hold[0] = 0;
+
+  st.q_hold[1] = 2;                                                          //rate-fit warnings in a row: not yet
+  eye_quality_update(&st);
+  eye_quality_get(&st, &q, &rf);
+  T_EQ(q.gate, EYE_QG_OK);
+  st.q_hold[1] = EYE_Q_GATE_RATE_N;                                          //rate mismatch
+  eye_quality_update(&st);
+  eye_quality_get(&st, &q, &rf);
+  T_EQ(q.gate, EYE_QG_RATE);
+  st.q_hold[1] = 0;
+
+  st.cfg.auto_status |= EYE_AUTO_RATE_FAIL;                                  //Auto could not find the rate: a mismatch, or no data phase
+  st.rate_why = EYE_RATE_WHY_FEW;
+  eye_quality_update(&st);
+  eye_quality_get(&st, &q, &rf);
+  T_EQ(q.gate, EYE_QG_NODATA);
+  st.rate_why = EYE_RATE_WHY_NONE;
+  eye_quality_update(&st);
+  eye_quality_get(&st, &q, &rf);
+  T_EQ(q.gate, EYE_QG_RATE);
+  st.cfg.auto_status &= (uint8_t)~EYE_AUTO_RATE_FAIL;
+
+  eye_quality_update(&st);
+  eye_quality_get(&st, &q, &rf);
+  T_EQ(q.gate, EYE_QG_OK);
+  T_TRUE(q.grade != EYE_Q_NONE);
+
+  //A clipped capture sets the hold by itself, and it runs out after EYE_Q_GATE_HOLD clean captures
+  rate_capture(25.0, 0, 91);
+  ch1[100] = 255;                                                            //a sample at the converter's end
+  eye_add_capture(&st, ch1, ch2, 16000, 5000, lut, lut);
+  eye_quality_get(&st, &q, &rf);
+  T_EQ(st.q_hold[0], EYE_Q_GATE_HOLD);
+  T_EQ(q.gate, EYE_QG_CLIP);
+  for(k = 0; (k < 12) && (st.q_hold[0] != 0); k++)
+  {
+    rate_capture(25.0, 0, 92 + k);
+    eye_add_capture(&st, ch1, ch2, 16000, 5000, lut, lut);
+  }
+  T_EQ(st.q_hold[0], 0);
+  T_TRUE(k <= EYE_Q_GATE_HOLD);
+
+  //The gate is one byte of the wire body, the grade stays neutral on it
+  eye_quality_get(&st, &q, &rf);
+  printf("  gate after the clip hold: %u (grade %u)\n", q.gate, q.grade);
+}
+
 int main(void)
 {
   printf("test_eye: map %u B, work %u B, edges %u B, cols %u B, state %u B\n", (unsigned)EYE_MEM_MAP,
@@ -2763,6 +3052,8 @@ int main(void)
   test_quality_engine();
   test_quality_margin();
   test_quality_refl();
+  test_ack_filter();
+  test_quality_gate();
 
   return t_report("test_eye");
 }

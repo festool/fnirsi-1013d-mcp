@@ -3018,6 +3018,48 @@ static void test_eye_quality_ui(void)
   T_EQ(ui_eye_q_badge(&q, t), EYE_Q_NONE);
   T_STR(t, "Quality --");
 
+  //fw 0.4.14: the gate: a neutral badge, never a grade, whatever the grade says; "Prov." stays for the 100-waveform mark
+  q = q_make(EYE_Q_BAD, 1, EYE_QM_MARGIN);
+  q.wfm_tested = 4; q.gate = EYE_QG_FEW;
+  T_EQ(ui_eye_q_badge(&q, t), EYE_Q_NONE);
+  T_STR(t, "COLLECTING 4/10");
+  q.wfm_tested = 600;
+  ui_eye_q_badge(&q, t);
+  T_STR(t, "COLLECTING 10/10");                            //(never past the gate's number)
+  q.gate = EYE_QG_AUTO;  T_EQ(ui_eye_q_badge(&q, t), EYE_Q_NONE); T_STR(t, "COLLECTING - Auto setup");
+  q.gate = EYE_QG_COOL;  T_EQ(ui_eye_q_badge(&q, t), EYE_Q_NONE); T_STR(t, "COLLECTING - re-measured");
+  q.gate = EYE_QG_RATE;  T_EQ(ui_eye_q_badge(&q, t), EYE_Q_NONE); T_STR(t, "N/A - rate mismatch");
+  q.gate = EYE_QG_NODATA; T_EQ(ui_eye_q_badge(&q, t), EYE_Q_NONE); T_STR(t, "N/A - no data phase");
+  q.gate = EYE_QG_CLIP;  T_EQ(ui_eye_q_badge(&q, t), EYE_Q_NONE); T_STR(t, "N/A - clipped");
+  q.gate = EYE_QG_OK;    T_EQ(ui_eye_q_badge(&q, t), EYE_Q_BAD);
+  T_TRUE(strncmp(t, "Prov. BAD", 9) == 0);
+
+  //Every gate text, the title lines and the excluded line: 88 characters at most, inside the panel
+  for(k = 0; k < EYE_QG_N; k++)
+  {
+    q = q_make(EYE_Q_BAD, 1, EYE_QM_TIE);
+    q.gate = (uint8)k; q.wfm_tested = 0xFFFFFFFFu; q.filter = (uint8)(k & 1); q.ack_edges = 0xFFFFFFFFu; q.ack_hits = 0xFFFFFFFFu;
+    ui_eye_q_badge(&q, t);
+    T_TRUE(strlen(t) <= UI_EYE_Q_MAX);
+    w = ui_text_width(&font_2, t) + 14;
+    T_TRUE(UI_EYE_Q_BADGE_RIGHT - w >= 426);
+    ui_eye_q_title(&q, t);
+    T_TRUE(strlen(t) <= UI_EYE_Q_MAX);
+    T_TRUE(ui_text_width(&font_2, t) <= UI_EYE_Q_W - 20);
+    tone = ui_eye_q_excluded(&q, t);
+    T_EQ(tone, q.filter ? EYE_Q_NONE : EYE_Q_WARN);
+    T_TRUE(strlen(t) <= UI_EYE_Q_MAX);
+    T_TRUE(ui_text_width(&font_2, t) <= UI_EYE_Q_W - 20);
+  }
+
+  q = q_make(EYE_Q_GOOD, 0, EYE_QM_MARGIN);
+  q.filter = 1; q.ack_edges = 12; q.ack_hits = 3;
+  T_EQ(ui_eye_q_excluded(&q, t), EYE_Q_NONE);
+  T_STR(t, "ACK edges left out: 12 edges, 3 hits (not graded)");
+  q.filter = 0;
+  T_EQ(ui_eye_q_excluded(&q, t), EYE_Q_WARN);
+  T_STR(t, "ACK edge filter off: the ACK edges are in the hits and the TIE");
+
   //The widest badge: clear of the legend's text (x 600) to its left, and of the right bar
   for(m = 0; m < EYE_QM_N; m++)
     for(k = 0; k < 2; k++)

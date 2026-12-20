@@ -934,6 +934,23 @@ int ui_eye_q_badge(const eye_quality *q, char *buf)
 {
   char *p;
 
+  //fw 0.4.14: the gate shut: COLLECTING / N/A in grey, never a grade
+  switch(q->gate)
+  {
+    case EYE_QG_FEW:
+      p = put(buf, "COLLECTING ");
+      p = putu(p, (q->wfm_tested < EYE_Q_GATE_WFM) ? q->wfm_tested : EYE_Q_GATE_WFM);
+      p = put(p, "/");
+      putu(p, EYE_Q_GATE_WFM);
+      return EYE_Q_NONE;
+    case EYE_QG_AUTO:   put(buf, "COLLECTING - Auto setup"); return EYE_Q_NONE;
+    case EYE_QG_COOL:   put(buf, "COLLECTING - re-measured"); return EYE_Q_NONE;
+    case EYE_QG_RATE:   put(buf, "N/A - rate mismatch"); return EYE_Q_NONE;
+    case EYE_QG_NODATA: put(buf, "N/A - no data phase"); return EYE_Q_NONE;
+    case EYE_QG_CLIP:   put(buf, "N/A - clipped"); return EYE_Q_NONE;
+    default: break;
+  }
+
   if(q->grade == EYE_Q_NONE)
   {
     put(buf, "Quality --");
@@ -1062,6 +1079,23 @@ int ui_eye_q_title(const eye_quality *q, char *buf)
 {
   char *p = put(buf, "Quality: ");
 
+  switch(q->gate)
+  {
+    case EYE_QG_FEW:
+      p = put(p, "collecting, ");
+      p = putu(p, (q->wfm_tested < EYE_Q_GATE_WFM) ? q->wfm_tested : EYE_Q_GATE_WFM);
+      p = put(p, " of ");
+      p = putu(p, EYE_Q_GATE_WFM);
+      put(p, " waveforms before a grade");
+      return EYE_Q_NONE;
+    case EYE_QG_AUTO:   put(p, "collecting, Auto setup is measuring the bus levels"); return EYE_Q_NONE;
+    case EYE_QG_COOL:   put(p, "collecting, the rate or the levels were just measured again"); return EYE_Q_NONE;
+    case EYE_QG_RATE:   put(p, "N/A, the bit rate does not fit the bus (check the rates)"); return EYE_Q_NONE;
+    case EYE_QG_NODATA: put(p, "N/A, Auto setup saw no data phase (classic CAN, idle bus)"); return EYE_Q_NONE;
+    case EYE_QG_CLIP:   put(p, "N/A, samples are clipped (change the range or the scale)"); return EYE_Q_NONE;
+    default: break;
+  }
+
   if(q->grade == EYE_Q_NONE)
   {
     put(p, "no data yet");
@@ -1134,6 +1168,24 @@ int ui_eye_q_count(const eye_quality *q, char *buf)
   p = put(p, " (");
   p = put_fix(p, pm, 10);
   put(p, "%)");
+  return EYE_Q_NONE;
+}
+
+int ui_eye_q_excluded(const eye_quality *q, char *buf)
+{
+  char *p;
+
+  if(!q->filter)
+  {
+    put(buf, "ACK edge filter off: the ACK edges are in the hits and the TIE");
+    return EYE_Q_WARN;
+  }
+
+  p = put(buf, "ACK edges left out: ");
+  p = putu(p, q->ack_edges);
+  p = put(p, " edges, ");
+  p = putu(p, q->ack_hits);
+  put(p, " hits (not graded)");
   return EYE_Q_NONE;
 }
 

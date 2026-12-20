@@ -135,7 +135,7 @@ def test_quality_matches_c_single_ended(eye_cli):
 def test_quality_matches_c_hand_criteria_are_not_on_the_wire_of_the_engine(eye_cli):
     """The criteria by hand are outside the CFG body: the C engine in eye_cli never has them, so a Python engine without
     them agrees; with them the grades change but the metrics stay."""
-    caps, l1, l2 = make_caps(E.CanFdSignal(noise_mv=10), 8, seed=3, ps=20000)
+    caps, l1, l2 = make_caps(E.CanFdSignal(noise_mv=10), 12, seed=3, ps=20000)
     cfg = _auto(E.EyeConfig.defaults())
     eng, _ = _same(eye_cli, cfg, caps, 20000, l1, l2)
     q0 = eng.quality()
@@ -155,8 +155,13 @@ def test_quality_matches_c_real_2m(eye_cli):
     cfg.nominal_bps, cfg.data_bps, cfg.phase = 500_000, 2_000_000, E.PHASE_DATA
     eng, _ = _same(eye_cli, cfg, caps, int(d["sample_ps"]), d["lut1"], d["lut2"])
     q = eng.quality()
-    assert q.grade and q.provisional and q.valid & E.QV_LEVELS and q.dom_range == E.QD_INSIDE
+    # three waveforms: the values are there, the badge says COLLECTING (fw 0.4.14 gate), no grade
+    assert q.gate == E.QG_FEW and q.grade == E.Q_NONE and q.valid & E.QV_LEVELS and q.dom_range == E.QD_INSIDE
     assert 2800 < q.dom_mv < 3100 and q.height_pm > 800
+    # the same three captures four times over: past the gate, judged and provisional
+    eng, _ = _same(eye_cli, cfg, caps * 4, int(d["sample_ps"]), d["lut1"], d["lut2"])
+    q = eng.quality()
+    assert q.gate == E.QG_OK and q.grade and q.provisional
 
 
 @pytest.mark.skipif(not (GLOW / "8M_longwire_2026-12-20").is_dir(), reason="the bench captures are not on this machine")
@@ -210,8 +215,10 @@ def test_criteria_table_and_check():
     assert c(E.QM_WIDTH, 1001, 600) == 4 and c(E.QM_WIDTH, 800, -1) == 6
     assert c(E.QM_WIDTH, 600, 600) == 4 and c(E.QM_TIE, 350, 200) == 4 and c(E.QM_TIE, 200, 350) is None
     assert c(E.QM_MARGIN, 301, 0) == 4 and c(E.QM_MARGIN, -100, -101) == 6
-    assert E.quality_set_error(0x08, 0, 0, 0, 0)[0] == 0 and E.quality_set_error(E.QS_OVERLAY, 2, 0, 0, 0)[0] == 1
+    assert E.quality_set_error(0x10, 0, 0, 0, 0)[0] == 0 and E.quality_set_error(E.QS_OVERLAY, 2, 0, 0, 0)[0] == 1
     assert E.quality_set_error(E.QS_CRITERION, 0, 4, 20, 0)[0] == 2
+    assert E.quality_set_error(E.QS_FILTER, 0, 0, 0, 0, 2)[0] == 3 and E.quality_set_error(E.QS_FILTER, 0, 0, 0, 0, 1) is None
+    assert E.quality_set_error(E.QS_OVERLAY, 0, 0, 0, 0, 7) is None    # the filter byte is only read with FILTER
     assert E.quality_set_error(E.QS_CRITERION, 0, E.QM_WIDTH, 500, 600)[0] == 4
     assert E.quality_set_error(E.QS_OVERLAY | E.QS_DEFAULTS, 1, 99, 0, 0) is None   # metric is only read with CRITERION
 
@@ -237,7 +244,7 @@ def test_pack_unpack_and_label_vectors():
                      dom_mv=2350, rec_mv=60, wfm_tested=292, good=[20, 800, 700, 200], warn=[0, 600, 500, 350])
     q.refl[0] = E.EyeRefl(1, 1, 1, 3, 40, 78000, 625, 828, 60000, 60)
     b = q.pack()
-    assert len(b) == E.QUALITY_LEN == 128 and E.EyeQuality.unpack(b) == q and b[116:] == bytes(12)
+    assert len(b) == E.QUALITY_LEN == 128 and E.EyeQuality.unpack(b) == q and b[116:] == bytes([0, 1, 0, 0]) + bytes(8)   # gate OK, filter on (default), no counters
     assert E.quality_label(q) == "GOOD - Margin +35%"
     L = E.quality_label
     q.grade, q.provisional, q.decider, q.width_pm = E.Q_WARN, 1, E.QM_WIDTH, 620
@@ -285,7 +292,7 @@ def test_describe_object():
 def test_constants_and_tables():
     C = P.Cmd
     assert (int(C.EYE_GET_QUALITY), int(C.EYE_SET_QUALITY)) == (0x0605, 0x0606)
-    assert P.PROTO_MINOR == P.QUALITY_MINOR == 38
+    assert P.QUALITY_MINOR == 38 and P.ACK_FILTER_MINOR == P.PROTO_MINOR == 39
     for c in (C.EYE_GET_QUALITY, C.EYE_SET_QUALITY):
         assert P.CMD_CAP[c] == P.Caps.CANFD_EYE
     assert P.REQUEST_SIZES[C.EYE_GET_QUALITY] == 0 and P.REQUEST_SIZES[C.EYE_SET_QUALITY] == 16 == E.QSET.size
@@ -317,7 +324,7 @@ def test_sim_get_set_quality(scope):
         scope._req(P.Cmd.EYE_SET_QUALITY, bytes(15))
     assert e.value.status == P.Status.E_BAD_LEN
     with pytest.raises(DeviceError) as e:
-        scope._req(P.Cmd.EYE_SET_QUALITY, bytes([0x08]) + bytes(15))
+        scope._req(P.Cmd.EYE_SET_QUALITY, bytes([0x10]) + bytes(15))
     assert e.value.status == P.Status.E_BAD_ARG and e.value.detail == 0
     with pytest.raises(DeviceError) as e:
         scope._req(P.Cmd.EYE_SET_QUALITY, bytes([1, 2]) + bytes(14))
@@ -457,7 +464,7 @@ def test_screen_badge_and_overlay(eye_shot):
 
 def test_screen_badge_is_red_with_mask_hits(eye_shot):
     sig, cfg_kw, ps, start = CASES["glitches_fail"]
-    caps, l1, l2 = make_caps(E.CanFdSignal(**sig), 6, seed=21, ps=ps, start=start)
+    caps, l1, l2 = make_caps(E.CanFdSignal(**sig), 12, seed=21, ps=ps, start=start)
     cfg = dataclasses.replace(E.EyeConfig.defaults(), **cfg_kw)
     img = _shot(eye_shot, cfg, caps, ps, l1, l2, False)
     eng = run_py(cfg, caps, ps, l1, l2)

@@ -12,6 +12,7 @@
 // canfd-render auto setup P3: the argument "hand" marks data_bps as set by hand (eye_cfg.rate_hand: not on the wire); the
 //         tail goes on with the data-rate estimate: u32 rate_caps, u32 total, then per standard rate u32 n1, u32 nfit,
 //         u32 sk, u64 sd (EYE_RATE_N of them)
+// fw 0.4.14: the argument "nofilter" turns the ACK edge filter off (it is on otherwise); the argument "acks" ends the plain output with u32 ack_edges, u32 ack_hits
 // fw 0.4.13: the argument "quality" (with or instead of "hand") writes only the signal quality after the captures: the 128-byte
 //         body (eye_quality_pack), the edge histograms (2 x EYE_REFL_W x EYE_REFL_BINS bytes), u32 refl_n[2], i16 lvl_lo, i16
 //         lvl_hi, u8 lvl_ok, u8 q_prev[EYE_QM_N] (3 + 4 + 2 bytes), then the final 64-byte CFG body
@@ -83,6 +84,10 @@ int main(int argc, char **argv)
 
   eye_set_cfg(&s, &c);
   s.state = EYE_ST_RUNNING;
+
+  for(i = 1; i < (uint32_t)argc; i++)
+    if(!strcmp(argv[i], "nofilter"))
+      s.ack_filter = 0;                           //fw 0.4.14: the ACK edge filter off
 
   for(i = 0; i < ncap; i++)
   {
@@ -161,6 +166,13 @@ int main(int argc, char **argv)
     wr32((uint32_t)s.rate.sd[i]);
     wr32((uint32_t)((uint64_t)s.rate.sd[i] >> 32));
   }
+
+  for(i = 1; i < (uint32_t)argc; i++)
+    if(!strcmp(argv[i], "acks"))
+    {
+      wr32(s.ack_edges);                          //fw 0.4.14: what the ACK edge filter left out
+      wr32(s.ack_hits);
+    }
 
   return 0;
 }

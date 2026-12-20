@@ -3344,19 +3344,28 @@ class Device:
     def _cmd_eye_get_quality(self, req: P.Frame) -> P.Frame:
         """EYE_GET_QUALITY (1.38, row 81): the 128-byte signal quality body (the UI loop folds while it runs)."""
         self.eye_fold(self.cfg.eye_per_poll)
-        return self._ok(req, self.eye.quality().pack())
+        return self._ok(req, self._quality_body())
+
+    def _quality_body(self) -> bytes:
+        """The GET body; a 1.38 firmware (``proto_minor`` 38) has nothing at bytes 116..127."""
+        body = self.eye.quality().pack()
+        if self.cfg.proto_minor is not None and self.cfg.proto_minor < P.ACK_FILTER_MINOR:
+            body = body[:116] + bytes(EYE.QUALITY_LEN - 116)
+        return body
 
     def _cmd_eye_set_quality(self, req: P.Frame) -> P.Frame:
         """EYE_SET_QUALITY (1.38, row 81; h_eye_set_quality): the criteria back to the table, one criterion by hand, the
         overlay on / off, every field checked before anything changes; answers the GET body."""
         if self._req_len != EYE.QSET_LEN:
             raise _DevErr(P.Status.E_BAD_LEN, 0, "16 bytes")
-        mask, overlay, metric, _z, good, warn = EYE.QSET.unpack_from(req.payload)
-        bad = EYE.quality_set_error(mask, overlay, metric, good, warn)
+        mask, overlay, metric, filt, good, warn = EYE.QSET.unpack_from(req.payload)
+        if mask & EYE.QS_FILTER and self.cfg.proto_minor is not None and self.cfg.proto_minor < P.ACK_FILTER_MINOR:
+            raise _DevErr(P.Status.E_BAD_ARG, 0, "mask bits 0..2")      # a 1.38 firmware knows no filter bit
+        bad = EYE.quality_set_error(mask, overlay, metric, good, warn, filt)
         if bad is not None:
             raise _DevErr(P.Status.E_BAD_ARG, bad[0], bad[1])
-        self.eye.quality_set(mask, overlay, metric, good, warn)
-        return self._ok(req, self.eye.quality().pack())
+        self.eye.quality_set(mask, overlay, metric, good, warn, filt)
+        return self._ok(req, self._quality_body())
 
     def _cmd_eye_read_map(self, req: P.Frame) -> P.Frame:
         """EYE_READ_MAP (canfd-p4): what 0 map rows (at most MAP_ROWS_MAX per request; nrows 0 = as many as fit), what 1

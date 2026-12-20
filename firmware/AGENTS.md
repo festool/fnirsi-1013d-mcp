@@ -8301,3 +8301,48 @@ the overlay's dimming and the lit Quality button on it. **Tests**: test_eye.c (`
 `test_quality_margin` replays the mask grown by the margin, `test_quality_refl` synthetic edge profiles), test_ui.c, test_session.c
 (`test_eye_quality_cmds`), mcp `test_canfd_eye_quality.py` (C = Python bit for bit on synthetic and the real captures). Reasons, the
 criteria with their rationale, real-capture numbers and limits: `docs/plans/canfd-eye-render.md` section 18. Not benched.
+
+## 120. CAN FD eye: ACK edge filter and validity gate (branch canfd-render, fw 0.4.14, protocol 1.39, row 82)
+
+**Why**: on a real 2 Mb/s bus the last edge of a data region was the ACK start edge, off the data grid (receivers answer on their own sample
+point behind the loop delay) but inside the `eye_compatible` T / 5 tolerance. `run_fold` folded it up to its threshold crossing (`s1 =
+floor(e[i1].t)`), so a "pillar" at 0.85 UI (0 V up to the threshold) entered the map, the mask test (margin -10 %, BAD) and the TIE (pk-pk
+0.18 UI at rms 4.5 ns). Check on the available real captures: the structure holds (ACK start edge last in the region), the pillar itself is
+not in them (2M one-termination ACK is on-grid, 8M has one +12.9 ns outlier = its TIE maximum); the simulator reproduces it
+(`data_2M_late_ack`: 22 hits, BAD -> 0, GOOD). Details and the before / after table: `docs/plans/canfd-eye-render.md` section 19.
+
+**Filter** (eye_core.c; mirror `canfd_eye.py` `_run` / `_ack_drop` / `_fit`): `segment()` passes `tail` to `region()` for the data region
+(2 when `b + 1 < j1` or the region ended: something follows the last edge; 1 when the record ends there; the nominal regions pass 0 and are
+never filtered); only the region's final `run_fold` gets it. `run_fold(x, i0, i1, t, ack)` with `ack && s->ack_filter && e[i1].use`: find the
+previous used edge `ip`; `ack_drop`: `ack >= 2` always drops, else `run_fit` the edges up to `ip` (`run_fit_t`: t0, tf, phi, n, k_last, rate_bad) and
+drop when the residual of `i1` (k = k_last + round(dt / tf)) times `EYE_ACK_RES_DIV` (10) exceeds `t`. A drop: `xl = e[i1].t`, `e[i1].use = 0`,
+`i1 = ip`, `cnt--`, `excl`, `s->ack_edges++` (return when `cnt` falls under `EYE_MIN_RUN_EDGES`). Fit, ppm, TIE, `edges_used`, `runs` and the fold
+then see only the kept edges. After the fold a stub loop over the samples `s1 + 1 .. min(xl >> 16, n - 1)` (the phase continued by `step`) tests
+`eye_mask_inside` and the limits only, adding to `s->ack_hits`; it does not touch the map, `mask_hits`, `uis_failed`, `cap_hits` or the margin scale.
+Choice: (a) alone cannot see an ACK edge at the end of a record, (b) alone missed the 8M outlier (12.9 vs the 12.5 ns limit); polarity-agnostic
+so an inverted probe does not disable it. Cost: a genuine last data edge with a tail after it is dropped too (about 0.6 % of the edges at 2M,
+0.008 % at 8M), and an ACK edge that coincides with a data edge. `eye_state`: `ack_filter` (1 default, set by `eye_init`, kept by `eye_set_cfg`
+and `eye_clear_counts`), `ack_edges`, `ack_hits` (cleared with the counters), `q_hold[2]`.
+
+**Gate** (`quality_hold` once per capture before `eye_quality_update`, `quality_gate` applied at its end): codes `EYE_QG_OK 0, FEW, AUTO, COOL, RATE,
+NODATA, CLIP`; order AUTO (`EYE_AUTO_MEASURING` without LEVELS), COOL (`watch_cool` / `lvw_cool`), CLIP (`q_hold[0]`, 5 captures after a clipped
+one, `EYE_Q_GATE_HOLD`), RATE / NODATA (data view and `EYE_AUTO_RATE_FAIL`, `rate_why == EYE_RATE_WHY_FEW` is NODATA), RATE (`q_hold[1]` counts captures in a row with
+`EYE_W_RATE`, shut at `EYE_Q_GATE_RATE_N` 3; the first version held 5 captures after one warning and flickered on a good simulated bus), FEW
+(`wfm_tested < EYE_Q_GATE_WFM` 10 or `tie_n < EYE_Q_MIN_TIE_N`). A shut gate zeroes grade, decider, provisional and the metric grades; values and
+`valid` stay. `EYE_Q_NONE` tone: grey.
+
+**Wire**: `eye_quality_pack` 116 gate, 117 filter, 120 u32 `ack_edges`, 124 u32 `ack_hits` (live from the state). `SET_QUALITY` mask `EYE_QS_FILTER 0x08`
+(`EYE_QS_ALL 0x0F`), request byte 3 = 0 / 1; `h_eye_set_quality` rejects a value over 1 with E_BAD_ARG detail 3 and an unknown mask bit with detail 0
+("mask bits 0..3"); `pc_hal_eye_quality_set(..., filter)` clears the map and counters when the value changes (and judges again). `PC_PROTO_MINOR` 39,
+`PC_FW_VERSION "0.4.14"`; nothing saved (SD 709 unchanged).
+
+**UI**: `ui_eye_q_badge` / `ui_eye_q_title` gate texts (<= 88 characters, inside the room), `ui_eye_q_excluded` ("ACK edges left out: N edges, M hits (not graded)", or
+the filter-off warning in the WARN tone) as a new overlay line in `eye_view.c` (the panel needs about 270 of 278 px).
+
+**Tests**: test_eye.c `test_ack_filter` (an ACK frame model: on the grid and 1.5 samples off kept at the record's end, 2 and 3 samples dropped, tail
+always dropped, counters, margin / grade BAD off vs not BAD on, nominal phase untouched) and `test_quality_gate` (every gate state, the clip hold running
+out, the rate streak); test_ui.c gate badge / title / excluded strings and widths; test_session.c the filter bit, detail 3, clearing, body bytes 116..127;
+eye_cli args `nofilter` and `acks`; mcp `test_canfd_eye_ack.py`. The Classic golden hash 0x3B7C80A1 is a render hash of a fixed map and is unchanged.
+
+**Limits / to check on the panel**: the pillar bus was not captured (ask for 2M captures with a frame end); the T / 10 limit and the gate numbers are design
+values; on the device: pillar and FAIL gone on the same 2M bus, `ACK edges left out` counts up, GOOD returns, the gate states, the overlay line fits. Not benched.

@@ -176,7 +176,7 @@ static void test_info(void)
   setup(PC_FW_FPGA_VERSION);
   r = req(PC_CMD_GET_INFO, 0, 0);
   T_TRUE(r.ok); T_EQ(r.h.status, 0); T_EQ(r.len, PC_INFO_LEN);
-  T_EQ(r.p[0], 1); T_EQ(r.p[1], 38); T_EQ(pc_get_u16(r.p + 2), 512); T_EQ(pc_get_u32(r.p + 4), 66560);
+  T_EQ(r.p[0], 1); T_EQ(r.p[1], 39); T_EQ(pc_get_u16(r.p + 2), 512); T_EQ(pc_get_u32(r.p + 4), 66560);
   T_EQ(pc_get_u16(r.p + 8), PC_FW_FPGA_VERSION); T_EQ(r.p[10], 2); T_EQ(pc_get_u16(r.p + 12), 8192);
   caps = pc_get_u32(r.p + 20);
   //The capability word is the firmware's (PC_FW_FPGA_VERSION), never derived from the version word read
@@ -310,7 +310,7 @@ static void test_ascii_ver(void)
   pc_poll(&S, PC_CTX_MAIN);
   T_EQ(mock_nresps, 2);
   mock_resps[0].data[mock_resps[0].len - 1] = 0;
-  T_STR((char *)mock_resps[0].data, "#OK,FNIRSI-1013D-AI,fw=" PC_FW_VERSION ",proto=1.38,fpga=0x153f");
+  T_STR((char *)mock_resps[0].data, "#OK,FNIRSI-1013D-AI,fw=" PC_FW_VERSION ",proto=1.39,fpga=0x153f");
   T_MEM(mock_resps[1].data, "#ERR,UNKNOWN\n", 13);
 }
 
@@ -2550,7 +2550,7 @@ static void test_ext_trigger(void)
   r = req(PC_CMD_GET_INFO, 0, 0);
   T_EQ(r.p[10], 2); T_EQ(pc_get_u16(r.p + 12), 8192); T_EQ(pc_get_u16(r.p + 28), 16382);
   T_EQ(pc_get_u32(r.p + 20) & PC_CAP_EXT_TRIGGER, PC_CAP_EXT_TRIGGER);
-  T_EQ(r.p[1], 38);
+  T_EQ(r.p[1], 39);
 
   //Generator on, then EXT: the generator goes off
   memset(g, 0, 20); g[0] = 1; g[1] = 1;
@@ -3129,7 +3129,7 @@ static void test_integration_caps(void)
 
   setup(PC_FW_FPGA_VERSION);
   r = req(PC_CMD_GET_INFO, 0, 0);
-  T_EQ(r.h.status, 0); T_EQ(r.p[0], 1); T_EQ(r.p[1], 38); T_EQ(PC_PROTO_MINOR, 38);
+  T_EQ(r.h.status, 0); T_EQ(r.p[0], 1); T_EQ(r.p[1], 39); T_EQ(PC_PROTO_MINOR, 39);
   caps = pc_get_u32(r.p + 20);
   T_EQ(caps & (PC_CAP_UI_CONTROL | PC_CAP_UI_DISPLAY | PC_CAP_REBOOT),
        PC_CAP_UI_CONTROL | PC_CAP_UI_DISPLAY | PC_CAP_REBOOT);
@@ -3177,7 +3177,7 @@ static void test_fel_reset_stall(void)
   setup(PC_FW_FPGA_VERSION);
   r = req(PC_CMD_GET_INFO, 0, 0);
   T_TRUE(pc_get_u32(r.p + 20) & PC_CAP_ENTER_FEL);
-  T_EQ(r.p[1], 38);
+  T_EQ(r.p[1], 39);
   pc_put_u32(p, 0x12345678);
   r = req(PC_CMD_ENTER_FEL, p, 4);
   T_EQ(r.h.status, PC_E_BAD_ARG); T_EQ(mock.fel_entries, 0);
@@ -3684,7 +3684,7 @@ static void test_decim_fir_protocol(void)
   setup(PC_FW_FPGA_VERSION);
   r = req(PC_CMD_GET_INFO, 0, 0);
   T_EQ(pc_get_u32(r.p + 20) & (PC_CAP_DECIM | PC_CAP_FIR), PC_CAP_DECIM | PC_CAP_FIR);
-  T_EQ(r.p[1], 38);
+  T_EQ(r.p[1], 39);
   set_trigger(0x30, 0, 0, 0, 0, 3000, 6000, 0, 0, &r);
   T_EQ(r.h.status, 0);
   memset(p, 0, 4); p[0] = 2; p[1] = 0x08;
@@ -3791,7 +3791,7 @@ static void test_seq_segments(void)
 
   setup(PC_FW_FPGA_VERSION);
   r = req(PC_CMD_GET_INFO, 0, 0);
-  T_EQ(pc_get_u32(r.p + 20) & PC_CAP_SEQ, PC_CAP_SEQ); T_EQ(r.p[1], 38);
+  T_EQ(pc_get_u32(r.p + 20) & PC_CAP_SEQ, PC_CAP_SEQ); T_EQ(r.p[1], 39);
   r = status();
   //features: bits 0-8 of 1.26, bit 9 PEAK (fw-c6), bit 10 COUNTER (fw-c7), bit 11 LOGGER (fw-d4); 12 / 13 reserved
   T_EQ(r.len, PC_STATUS_LEN); T_EQ(pc_get_u16(r.p + 44), 0x0FFF); T_EQ(r.p[46], 0); T_EQ(r.p[47], 0);
@@ -5342,7 +5342,7 @@ static void test_save_picture(void)
   //GET_INFO: proto 1.38 and the card cap the command is gated on
   setup(PC_FW_FPGA_VERSION);
   r = req(PC_CMD_GET_INFO, 0, 0);
-  T_EQ(r.p[1], 38); T_EQ(pc_get_u32(r.p + 20) & PC_CAP_SD_SECTORS, PC_CAP_SD_SECTORS);
+  T_EQ(r.p[1], 39); T_EQ(pc_get_u32(r.p + 20) & PC_CAP_SD_SECTORS, PC_CAP_SD_SECTORS);
 }
 
 //fw 0.2.66 Bode plot (protocol 1.20, row 60): both commands need the decimation filter (0x1534+); BODE_CTRL passes the
@@ -5785,7 +5785,7 @@ static void test_logger(void)
 
   r = req(PC_CMD_GET_INFO, 0, 0);
   T_EQ(pc_get_u32(r.p + 20) & PC_CAP_LOGGER, PC_CAP_LOGGER);
-  T_EQ(r.p[1], 38);
+  T_EQ(r.p[1], 39);
   r = status();
   T_EQ(pc_get_u16(r.p + 44) & PC_FEAT_W_LOGGER, PC_FEAT_W_LOGGER);
 
@@ -6226,7 +6226,7 @@ static void test_eye_quality_cmds(void)
 
   //Errors, nothing applied: unknown mask bit (detail 0), overlay value (1), metric (2), good (4), warn (6)
   memset(b, 0, sizeof(b));
-  b[0] = 0x08;
+  b[0] = 0x10;
   r = req(PC_CMD_EYE_SET_QUALITY, b, EYE_QSET_LEN);
   T_EQ(r.h.status, PC_E_BAD_ARG); T_EQ(pc_get_u16(r.p), 0);
   b[0] = EYE_QS_OVERLAY; b[1] = 2;
@@ -6278,6 +6278,46 @@ static void test_eye_quality_cmds(void)
   //The overlay is not part of the settings: nothing saved when it toggles (the CFG body's bytes do not change)
   r = req(PC_CMD_EYE_GET_CFG, 0, 0);
   T_EQ(r.len, EYE_CFG_LEN);
+
+  //1.39 (fw 0.4.14): the ACK edge filter. The GET body's bytes 116..127: gate, filter, ack_edges, ack_hits. Nothing folded yet: COLLECTING
+  //(few waveforms), the filter on (the default), nothing left out
+  //(the EYE_QS_ALL request above carried byte 3 = 0: the filter is off here; the default is on, see test_eye)
+  T_EQ(mock_eye()->ack_filter, 0);
+  memset(b, 0, sizeof(b));
+  b[0] = EYE_QS_FILTER; b[3] = 1;
+  r = req(PC_CMD_EYE_SET_QUALITY, b, EYE_QSET_LEN);
+  T_EQ(r.h.status, 0);
+  r = req(PC_CMD_EYE_GET_QUALITY, 0, 0);
+  T_EQ(r.h.status, 0);
+  T_EQ(r.p[116], EYE_QG_FEW); T_EQ(r.p[117], 1); T_EQ(pc_get_u32(r.p + 120), 0); T_EQ(pc_get_u32(r.p + 124), 0);
+  T_EQ(EYE_QS_ALL, 0x0F);
+
+  //The filter off: mask bit 3 with byte 3 = 0; it clears the map and the counters (seq moves), answers the body, the criteria stay
+  mock_eye()->ack_edges = 7;
+  mock_eye()->ack_hits  = 3;
+  memset(b, 0, sizeof(b));
+  b[0] = EYE_QS_FILTER; b[3] = 0;
+  r = req(PC_CMD_EYE_SET_QUALITY, b, EYE_QSET_LEN);
+  T_EQ(r.h.status, 0); T_EQ(r.p[117], 0); T_EQ(mock_eye()->ack_filter, 0);
+  T_EQ(pc_get_u32(r.p + 120), 0); T_EQ(pc_get_u32(r.p + 124), 0);                 //the counters started again
+  T_EQ(pc_get_u16(r.p + 48), 700);                                                  //(the height criterion of the tests above stays by hand off)
+  //The same value again changes nothing (no clearing)
+  mock_eye()->ack_edges = 5;
+  r = req(PC_CMD_EYE_SET_QUALITY, b, EYE_QSET_LEN);
+  T_EQ(r.h.status, 0); T_EQ(pc_get_u32(r.p + 120), 5);
+  //On again; the filter byte is not looked at without the mask bit
+  b[3] = 1;
+  r = req(PC_CMD_EYE_SET_QUALITY, b, EYE_QSET_LEN);
+  T_EQ(r.h.status, 0); T_EQ(r.p[117], 1); T_EQ(pc_get_u32(r.p + 120), 0);
+  b[0] = 0; b[3] = 7;
+  r = req(PC_CMD_EYE_SET_QUALITY, b, EYE_QSET_LEN);
+  T_EQ(r.h.status, 0); T_EQ(r.p[117], 1);
+  //Errors: the filter value (detail 3), nothing applied
+  b[0] = EYE_QS_OVERLAY | EYE_QS_FILTER; b[1] = 0; b[3] = 2;
+  r = req(PC_CMD_EYE_SET_QUALITY, b, EYE_QSET_LEN);
+  T_EQ(r.h.status, PC_E_BAD_ARG); T_EQ(pc_get_u16(r.p), 3);
+  T_EQ(mock_eye()->ack_filter, 1);
+  T_EQ(mock_eye()->q_overlay, 1);                                                   //the overlay of the earlier request stands
 }
 
 static void test_eye_auto_rate(void)

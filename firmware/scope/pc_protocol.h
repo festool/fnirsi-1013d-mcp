@@ -16,7 +16,7 @@
 #define PC_MAGIC0                 0xA5
 #define PC_MAGIC1                 0x13
 #define PC_PROTO_MAJOR            1
-#define PC_PROTO_MINOR            38   //1.1: GET_STATUS pass times (fw 0.1.1); 1.2: GET_LINK_STATS (fw 0.1.4);
+#define PC_PROTO_MINOR            39   //1.1: GET_STATUS pass times (fw 0.1.1); 1.2: GET_LINK_STATS (fw 0.1.4);
                                         //1.3: shared control, SET_ACQ_STATE, GET_CAPTURE_INFO (fw 0.2.0),
                                         //     SD sector commands (fw 0.2.2); 1.4: EXT trigger (FPGA 0x1533, fw 0.2.9);
                                         //1.5: GET_EVENT_LOG (fw 0.2.12); 1.6: FFT_BENCH (fw 0.2.27);
@@ -91,6 +91,9 @@
                                         //1.38 (canfd-render, fw 0.4.13): EYE_GET_QUALITY 0x0605 / EYE_SET_QUALITY 0x0606 (caps bit 30
                                         //      CANFD_EYE): the eye's signal quality (grade, metrics, criteria, edge shape)
                                         //      and the overlay / criteria switches
+                                        //1.39 (canfd-render, fw 0.4.14): the ACK edge filter: EYE_GET_QUALITY bytes 116..127 (the
+                                        //      validity gate, the filter, ack_edges, ack_hits), EYE_SET_QUALITY mask bit 3 +
+                                        //      byte 3 (the filter on / off; a change clears the map and the counters)
 
 #define PC_HDR_SIZE               16
 #define PC_CRC_SIZE               4

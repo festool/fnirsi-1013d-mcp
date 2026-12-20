@@ -152,6 +152,7 @@ def build_host_vectors() -> list[dict[str, Any]]:
     v += build_host_vectors_1_36()
     v += build_host_vectors_1_37()
     v += build_host_vectors_1_38()
+    v += build_host_vectors_1_39()
     return v
 
 
@@ -259,7 +260,7 @@ def build_host_vectors_1_38() -> list[dict[str, Any]]:
     R = P.FLAG_RESPONSE
     q = EYE.EyeQuality(grade=EYE.Q_GOOD, decider=EYE.QM_MARGIN, valid=0x1F, mgrade=[1, 1, 1, 1], margin_pct=35,
                        width_pm=857, height_mv=2030, height_pm=890, tie_pp_ps=16400, tie_pp_pm=131, scale_pm=1350,
-                       dom_mv=2350, rec_mv=60, wfm_tested=292, good=[20, 800, 700, 200], warn=[0, 600, 500, 350])
+                       dom_mv=2350, rec_mv=60, wfm_tested=292, good=[20, 800, 700, 200], warn=[0, 600, 500, 350], filter=0)
     bad = P.error_payload(4, "criterion: good beyond warn, inside the metric's range")
     return [_vec("host_req_eye_get_quality", _f(P.Cmd.EYE_GET_QUALITY, 87).encode(),
                  "1.38 EYE_GET_QUALITY 0x0605: no payload"),
@@ -274,6 +275,30 @@ def build_host_vectors_1_38() -> list[dict[str, Any]]:
             _vec("host_resp_eye_set_quality_e_bad_arg", _f(P.Cmd.EYE_SET_QUALITY, 89, bad, status=P.Status.E_BAD_ARG,
                                                            flags=R).encode(),
                  "1.38 EYE_SET_QUALITY refused: E_BAD_ARG detail 4, good is not beyond warn (nothing applied)")]
+
+
+def build_host_vectors_1_39() -> list[dict[str, Any]]:
+    """Protocol 1.39 (fw 0.4.14): the ACK edge filter and the quality's validity gate in the EYE_GET_QUALITY body (bytes 116..127) and
+    EYE_SET_QUALITY's filter bit."""
+    from . import canfd_eye as EYE
+    R = P.FLAG_RESPONSE
+    q = EYE.EyeQuality(gate=EYE.QG_FEW, valid=0x0B, margin_pct=20, width_pm=845, tie_pp_ps=24000, tie_pp_pm=48, scale_pm=1200,
+                       wfm_tested=4, good=[20, 800, 700, 200], warn=[0, 600, 500, 350], filter=1, ack_edges=12, ack_hits=3)
+    g = EYE.EyeQuality(grade=EYE.Q_GOOD, decider=EYE.QM_MARGIN, valid=0x1F, mgrade=[1, 1, 1, 1], margin_pct=35, width_pm=857,
+                       height_mv=2030, height_pm=890, tie_pp_ps=16400, tie_pp_pm=131, scale_pm=1350, dom_mv=2350, rec_mv=60,
+                       wfm_tested=292, good=[20, 800, 700, 200], warn=[0, 600, 500, 350], filter=1, ack_edges=2, ack_hits=0)
+    bad = P.error_payload(3, "filter 0 or 1")
+    return [_vec("host_resp_eye_get_quality_gate_collecting", _f(P.Cmd.EYE_GET_QUALITY, 90, q.pack(), flags=R).encode(),
+                 "1.39 EYE_GET_QUALITY answer: bytes 116..127 gate 1 (COLLECTING: 4 of 10 waveforms, grade and deciding metric "
+                 "NONE / 0xFF), filter 1, ack_edges 12, ack_hits 3"),
+            _vec("host_resp_eye_get_quality_filter_on", _f(P.Cmd.EYE_GET_QUALITY, 91, g.pack(), flags=R).encode(),
+                 "1.39 EYE_GET_QUALITY answer: gate 0, grade 1 GOOD, filter 1, ack_edges 2, ack_hits 0 (left out, never graded)"),
+            _vec("host_req_eye_set_quality_filter_off", _f(P.Cmd.EYE_SET_QUALITY, 92,
+                                                           EYE.pack_quality_set(EYE.QS_FILTER, 0, 0, 0, 0, 0)).encode(),
+                 "1.39 EYE_SET_QUALITY 0x0606, 16 bytes: mask 8 (ACK edge filter), byte 3 = 0 (off): clears the map and counters"),
+            _vec("host_resp_eye_set_quality_e_bad_arg_filter", _f(P.Cmd.EYE_SET_QUALITY, 93, bad, status=P.Status.E_BAD_ARG,
+                                                                   flags=R).encode(),
+                 "1.39 EYE_SET_QUALITY refused: E_BAD_ARG detail 3, filter must be 0 or 1 (nothing applied)")]
 
 
 def build_host_vectors_1_32() -> list[dict[str, Any]]:

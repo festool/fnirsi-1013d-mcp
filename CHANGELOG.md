@@ -148,6 +148,22 @@ share one version from the first tag on. A release tag `vX.Y.Z` requires both to
   709 is unchanged). `eye_state` grows by about 10 KB (the histograms, RAM). Host tests (grade boundaries, hysteresis, margin
   replayed against the mask, edge shape from synthetic profiles, the wire, the texts and their widths) and the screen rendered on
   the host (`host_tests/eye_shot.c`); not benched.
+- CAN FD eye ACK edge filter and validity gate (branch canfd-render, fw 0.4.14, protocol 1.39 / row 82): the last edge of a data region
+  is left out of the clock fit, the TIE, the edge counts, the map and the mask judgement when the record shows something after it
+  (the ACK start edge of a frame) or, when nothing follows, when it sits off the clock fitted to the edges before it by more than T / 10
+  (`EYE_ACK_RES_DIV`). It fixes the pillar at 0.85 UI that an off-grid ACK edge (receivers answer on their own sample point behind the
+  loop delay, inside the T / 5 tolerance) adds to the eye, drives the margin negative and the grade BAD. The samples of a dropped edge are
+  tested apart and counted (`ack_edges`, `ack_hits`); neither is in the mask hits, the failed waveforms, the verdict or the grade.
+  On the real captures the filter leaves out 0.64 % of the edges at 2 Mb/s and 0.008 % at 8 Mb/s and changes no verdict (the 8M TIE
+  pk-pk loses its one ACK outlier, 16.4 -> 10.0 ns); the simulator reproduces the pillar (22 hits, BAD) and the filter removes it
+  (0 hits, GOOD). The pillar was not in the available captures: confirmation on the failing bus is open
+  (`docs/plans/canfd-eye-render.md` section 19). Validity gate: the badge shows grey `COLLECTING` (fewer than 10 waveforms, Auto
+  measuring, levels or rate measured again) or `N/A` (rate mismatch, no data phase, clipped samples) instead of a grade, separate from
+  `Prov.`. Wire: quality body bytes 116 gate, 117 filter, 120 / 124 the counters; SET_QUALITY mask bit 3 turns the filter off / on (default
+  on, not saved; a change clears the map and counters). The overlay gets a line with the counts. Host tests (filter on / off, the residual
+  boundary, last-edge exclusion, counters, gate states and strings) and C = Python on synthetic and real captures; Classic golden hash
+  0x3B7C80A1 unchanged (it hashes a fixed map; the fold changes by the left-out stubs). Not benched.
+- Firmware version 0.4.14 (`PC_FW_VERSION`; proto 1.39).
 - Firmware version 0.4.13 (`PC_FW_VERSION`; proto 1.38).
 - Firmware version 0.4.12 (`PC_FW_VERSION`; proto stays 1.37).
 - Firmware version 0.4.11 (`PC_FW_VERSION`; proto stays 1.37).
@@ -207,6 +223,11 @@ share one version from the first tag on. A release tag `vX.Y.Z` requires both to
   unit) and `quality_defaults`. `canfd_eye.EyeQuality` / `qgrade` / `quality_label` mirror the firmware (C = Python, bit for bit, on
   synthetic and real captures); the simulator answers EYE_GET_QUALITY / EYE_SET_QUALITY; Scope `eye_quality()` /
   `eye_set_quality()`; four new vectors.
+- CAN FD eye ACK edge filter and validity gate (protocol 1.39): `scope_canfd_eye_result` carries `excluded` (`ack_filter`, `ack_edges`,
+  `ack_hits`, `edges_kept`, `edges_excluded_pct`, note) and `quality.gate` (`COLLECTING` / `N/A` and the reason; the grade is null while
+  the gate is shut); `scope_canfd_eye_config` `ack_filter` (default on; a change clears the map and counters). `canfd_eye.EyeEngine`
+  mirrors the filter and the gate bit for bit (eye_cli `nofilter` / `acks`); simulator scenarios `data_5M_late_ack` and `data_2M_late_ack`;
+  `Scope.eye_set_quality(ack_filter=...)`; four new 1.39 vectors (the 1.38 vector now carries filter 0).
 
 ## [0.4.4] - 2026-11-30
 

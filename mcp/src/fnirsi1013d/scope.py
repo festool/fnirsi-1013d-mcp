@@ -854,21 +854,37 @@ class Scope:
         """EYE_GET_QUALITY (1.38): the signal quality of the eye (``canfd_eye.EyeQuality``): grade, the four metrics, the
         criteria in force, the levels, the edge shape, the overlay flag."""
         self._need_eye_quality("EYE_GET_QUALITY")
-        return EYE.EyeQuality.unpack(self._req(P.Cmd.EYE_GET_QUALITY))
+        return self._ack_known(EYE.EyeQuality.unpack(self._req(P.Cmd.EYE_GET_QUALITY)))
+
+    @property
+    def has_eye_ack_filter(self) -> bool:
+        """Protocol 1.39 (fw 0.4.14): the ACK edge filter and the quality's validity gate."""
+        return self.has_eye and self.info.proto_minor >= P.ACK_FILTER_MINOR
+
+    def _ack_known(self, q: EYE.EyeQuality) -> EYE.EyeQuality:
+        """A 1.38 firmware has neither the filter nor the gate: bytes 116.. of its body are zero and mean nothing."""
+        q.ack_known = int(self.has_eye_ack_filter)
+        return q
 
     def eye_set_quality(self, overlay: bool | None = None, metric: int | None = None, good: int | None = None,
-                        warn: int | None = None, defaults: bool = False) -> EYE.EyeQuality:
+                        warn: int | None = None, defaults: bool = False, ack_filter: bool | None = None) -> EYE.EyeQuality:
         """EYE_SET_QUALITY (1.38): the overlay on / off, one criterion by hand (``metric`` ``canfd_eye.QM_*`` with ``good``
         and ``warn`` in its unit: %, per mille of the UI, per mille of the swing), and / or the criteria back to the table
-        (``defaults``, applied first). Nothing is saved to the card. Returns the quality body afterwards."""
+        (``defaults``, applied first); 1.39 (fw 0.4.14): ``ack_filter`` turns the ACK edge filter on / off (a change clears
+        the map and the counters). Nothing is saved to the card. Returns the quality body afterwards."""
         self._need_eye_quality("EYE_SET_QUALITY")
         mask = (EYE.QS_OVERLAY if overlay is not None else 0) | (EYE.QS_DEFAULTS if defaults else 0)
+        if ack_filter is not None:
+            if not self.has_eye_ack_filter:
+                raise ScopeError(f"the ACK edge filter needs protocol 1.{P.ACK_FILTER_MINOR} (fw 0.4.14); this firmware "
+                                 f"speaks 1.{self.info.proto_minor}")
+            mask |= EYE.QS_FILTER
         if metric is not None or good is not None or warn is not None:
             if metric is None or good is None or warn is None:
                 raise ScopeError("a criterion needs metric, good and warn together")
             mask |= EYE.QS_CRITERION
-        body = EYE.pack_quality_set(mask, int(bool(overlay)), metric or 0, good or 0, warn or 0)
-        return EYE.EyeQuality.unpack(self._req(P.Cmd.EYE_SET_QUALITY, body))
+        body = EYE.pack_quality_set(mask, int(bool(overlay)), metric or 0, good or 0, warn or 0, int(bool(ack_filter)))
+        return self._ack_known(EYE.EyeQuality.unpack(self._req(P.Cmd.EYE_SET_QUALITY, body)))
 
     def capture_info(self, kept: bool = False) -> P.CaptureInfo:
         """GET_CAPTURE_INFO: the settings the latest finished capture (any origin) was taken with. ``kept`` (protocol

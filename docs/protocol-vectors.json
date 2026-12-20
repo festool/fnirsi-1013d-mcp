@@ -10424,6 +10424,84 @@
    ],
    "device_events": [],
    "source": "host"
+  },
+  {
+   "name": "host_resp_eye_get_quality_gate_collecting",
+   "description": "1.39 EYE_GET_QUALITY answer: bytes 116..127 gate 1 (COLLECTING: 4 of 10 waveforms, grade and deciding metric NONE / 0xFF), filter 1, ack_edges 12, ack_hits 3",
+   "hex": "a513010105065a00000080000000eaf80000ff0b00000000000000000000000014004d0300000000c05d00003000b00400000000040000000000000014002003bc02c80000005802f4015e010000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000010100000c00000003000000af68cbf8",
+   "frames": [
+    {
+     "cmd": 1541,
+     "seq": 90,
+     "status": 0,
+     "flags": 1,
+     "len": 128,
+     "payload": "0000ff0b00000000000000000000000014004d0300000000c05d00003000b00400000000040000000000000014002003bc02c80000005802f4015e010000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000010100000c00000003000000"
+    }
+   ],
+   "device_events": [],
+   "source": "host"
+  },
+  {
+   "name": "host_resp_eye_get_quality_filter_on",
+   "description": "1.39 EYE_GET_QUALITY answer: gate 0, grade 1 GOOD, filter 1, ack_edges 2, ack_hits 0 (left out, never graded)",
+   "hex": "a513010105065b0000008000000039bf0100001f00000000010101010000000023005903ee077a0310400000830046052e093c00240100000000000014002003bc02c80000005802f4015e01000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000010000020000000000000073ed2176",
+   "frames": [
+    {
+     "cmd": 1541,
+     "seq": 91,
+     "status": 0,
+     "flags": 1,
+     "len": 128,
+     "payload": "0100001f00000000010101010000000023005903ee077a0310400000830046052e093c00240100000000000014002003bc02c80000005802f4015e010000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000100000200000000000000"
+    }
+   ],
+   "device_events": [],
+   "source": "host"
+  },
+  {
+   "name": "host_req_eye_set_quality_filter_off",
+   "description": "1.39 EYE_SET_QUALITY 0x0606, 16 bytes: mask 8 (ACK edge filter), byte 3 = 0 (off): clears the map and counters",
+   "hex": "a513010006065c0000001000000038d7080000000000000000000000000000001ad4a89f",
+   "frames": [
+    {
+     "cmd": 1542,
+     "seq": 92,
+     "status": 0,
+     "flags": 0,
+     "len": 16,
+     "payload": "08000000000000000000000000000000"
+    }
+   ],
+   "device_events": [
+    {
+     "cmd": 1542,
+     "seq": 92,
+     "status": 0,
+     "flags": 0,
+     "len": 16,
+     "payload": "08000000000000000000000000000000",
+     "event": "frame"
+    }
+   ],
+   "source": "host"
+  },
+  {
+   "name": "host_resp_eye_set_quality_e_bad_arg_filter",
+   "description": "1.39 EYE_SET_QUALITY refused: E_BAD_ARG detail 3, filter must be 0 or 1 (nothing applied)",
+   "hex": "a513010106065d0004000f0000004a81030066696c7465722030206f7220315927c27a",
+   "frames": [
+    {
+     "cmd": 1542,
+     "seq": 93,
+     "status": 4,
+     "flags": 1,
+     "len": 15,
+     "payload": "030066696c7465722030206f722031"
+    }
+   ],
+   "device_events": [],
+   "source": "host"
   }
  ]
 }

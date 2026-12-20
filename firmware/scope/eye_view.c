@@ -680,6 +680,10 @@ static void ev_draw_q_overlay(const eye_quality *q, const eye_refl *rf)
   }
 
   ev_text(tx, ly, WHITE_COLOR, (ui_eye_q_count(q, t), t));
+  ly += UI_EYE_Q_LINE;
+
+  k = ui_eye_q_excluded(q, t);                    //fw 0.4.14
+  ev_text(tx, ly, (k == EYE_Q_WARN) ? EV_Q_WARN : 0x00C0C0C0, t);
   ly += UI_EYE_Q_LINE + 2;
 
   for(k = 0; k < 2; k++)

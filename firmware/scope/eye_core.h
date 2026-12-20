@@ -182,6 +182,26 @@
 #define EYE_REFL_MIN_W_PS  15000      //... lasting at least 15 ns is a reflection step
 #define EYE_REFL_RT_GOOD   150        //RT / UI per mille: good below, bad above EYE_REFL_RT_BAD (reference label only)
 #define EYE_REFL_RT_BAD    300
+//fw 0.4.14, the ACK edge filter (docs/plans/canfd-eye-render.md section 19). The last edge of a data region is, in a frame that ends
+//inside the record, the edge the receivers drive at the ACK slot on their nominal timing behind the loop delay: off the data
+//grid by a random fraction of a UI, yet within the tolerance of eye_compatible (a fifth of a bit) of it. Folded, it left a stub
+//(0 V up to the threshold) near 0.85 UI that hit the mask and widened the TIE. With the filter on (eye_state.ack_filter, the
+//default) the last edge of a data region is left out of the fold, the TIE and the edge statistics when the region is followed by
+//something else in the record (the frame goes on in the nominal phase), or when its residual from the grid of the other edges
+//is more than 1 / EYE_ACK_RES_DIV of a bit. What it would have added is counted apart (ack_edges, ack_hits), never graded.
+#define EYE_ACK_RES_DIV    10
+//fw 0.4.14, the validity gate of the signal quality: why the badge says COLLECTING or N/A instead of a grade
+#define EYE_QG_OK          0
+#define EYE_QG_FEW         1          //COLLECTING: fewer than EYE_Q_GATE_WFM waveforms (or EYE_Q_MIN_TIE_N edges) folded
+#define EYE_QG_AUTO        2          //COLLECTING: Auto setup is still measuring the bus levels
+#define EYE_QG_COOL        3          //COLLECTING: a re-estimate of the rate or a re-measure of the levels just ran (cooldown)
+#define EYE_QG_RATE        4          //N/A: the bit rate does not match the bus (rate fit failed, or the data rate was not confirmed)
+#define EYE_QG_NODATA      5          //N/A: the data phase was asked for and Auto setup saw too few data edges
+#define EYE_QG_CLIP        6          //N/A: samples outside the display range or at the ADC's end codes
+#define EYE_QG_N           7
+#define EYE_Q_GATE_WFM     10         //fewer tested waveforms: COLLECTING (between this and EYE_Q_MIN_WFM: provisional)
+#define EYE_Q_GATE_HOLD    5          //captures a clip warning keeps the gate shut
+#define EYE_Q_GATE_RATE_N  3          //captures in a row with a rate-fit warning before the gate shuts (one odd run is not a mismatch)
 //Acquisition preset (pc_cmds.c pc_eye_ctrl): 200 MS/s (time/div index 28, 500 ns/div), filter off, the longest
 //record, a short pretrigger, Auto trigger mode (records keep coming without traffic or with a wrong level: the eye
 //aligns on its own clock, not on the trigger), the trigger channel's dominant edge, RUN
@@ -310,7 +330,7 @@ typedef struct
   uint8_t  hand;                    //bit per metric: the criterion was set by hand
   uint8_t  dom_range;               //EYE_QD_*
   uint8_t  dom_low;                 //the probe is CH2 (CANL): the dominant level is the lower one
-  uint8_t  pad;
+  uint8_t  gate;                    //fw 0.4.14: EYE_QG_*; not EYE_QG_OK: grade, decider and mgrade are EYE_Q_NONE (COLLECTING / N/A)
   int16_t  margin_pct;              //mask margin (valid MARGIN): the mask can grow by this much % before the first hit; < 0: hits
   uint16_t width_pm;                //eye width, per mille of the UI (valid WIDTH)
   int16_t  height_mv;               //eye height in mV (valid HEIGHT)
@@ -320,6 +340,8 @@ typedef struct
   int16_t  dom_mv, rec_mv;          //measured levels (valid LEVELS)
   int16_t  good[EYE_QM_N], warn[EYE_QM_N];     //the criteria in force (units of the metric)
   uint32_t wfm_tested, wfm_failed;
+  uint8_t  filter;                  //fw 0.4.14: the ACK edge filter is on
+  uint32_t ack_edges, ack_hits;     //fw 0.4.14: left out by the filter since the counters were cleared (not in any grade)
 } eye_quality;
 
 //The edge shape, read from the histograms (eye_refl_read): index 0 = Rec -> Dom, 1 = Dom -> Rec. Information only.
@@ -408,6 +430,12 @@ typedef struct
   int32_t  refl_k;
   uint32_t refl_n[2];
   uint8_t  refl_h[2][EYE_REFL_W][EYE_REFL_BINS];
+
+  //fw 0.4.14: the ACK edge filter (on / off: kept when the counters are cleared, never saved), what it left out since the counters
+  //were cleared, and the captures a clip / rate-fit warning still holds the quality gate (cleared with the counters)
+  uint8_t  ack_filter;
+  uint32_t ack_edges, ack_hits;
+  uint8_t  q_hold[2];
 } eye_state;
 
 typedef struct
@@ -578,7 +606,8 @@ void     eye_result_pack(const eye_result *r, uint8_t *p);
 #define EYE_QS_OVERLAY     0x01       //SET_QUALITY mask bits: the overlay on / off, one criterion, all criteria back to the table
 #define EYE_QS_CRITERION   0x02
 #define EYE_QS_DEFAULTS    0x04
-#define EYE_QS_ALL         0x07
+#define EYE_QS_FILTER      0x08       //fw 0.4.14 (protocol 1.39): the ACK edge filter on / off (byte 3 of the request); clears map and counters
+#define EYE_QS_ALL         0x0F
 void     eye_qcrit_default(uint8_t metric, uint32_t bps, int16_t *good, int16_t *warn);   //the table's pair for a rate
 void     eye_qcrit_get(const eye_state *s, uint8_t metric, int16_t *good, int16_t *warn); //by hand or the table
 int      eye_qcrit_check(uint8_t metric, int32_t good, int32_t warn);                      //-1 valid, else the E_BAD_ARG detail

@@ -389,6 +389,16 @@ warn limit) and `quality_defaults` (all criteria back to the table; applied firs
 restart the table and a hidden overlay are back. A firmware before 0.4.13 has no `quality` object (a caveat says so) and refuses
 the `quality_*` arguments.
 
+**ACK edge filter and validity gate (fw 0.4.14, protocol 1.39).** While the gate is shut `quality.grade` is `null`, `quality.label`
+reads `COLLECTING 4/10`, `COLLECTING - Auto setup`, `COLLECTING - re-measured`, `N/A - rate mismatch`, `N/A - no data phase` or
+`N/A - clipped`, and `quality.gate` gives the state and the reason (a setup problem is not shown as a bad signal; `provisional` stays a
+separate mark of a valid grade). `scope_canfd_eye_result` also carries `excluded`: what the ACK edge filter left out since the counters
+were cleared: `ack_edges` (the last edge of a data region that has something after it in the record, or that sits off the fitted data grid
+by over a tenth of a bit), `ack_hits` (the mask / limit hits their samples would have added), `edges_kept`, `edges_excluded_pct`. They
+are not in the verdict, the mask hits, the failed waveforms, the TIE or the grade. `canfd_eye_config` `ack_filter` (true by default;
+false shows the unfiltered numbers; a change clears the map and counters; not saved). A firmware before 0.4.14 has no `excluded` and
+refuses `ack_filter`.
+
 **`acquisition_control`** (tier 1). Low-level control for agents that want to arm, do something else (e.g.
 fire the detector, or let the person cause the event), then wait. From protocol 1.30 the armed single, once done,
 stays readable with `fetch_waveform` until the next `arm`, even if the person presses RUN or STOP meanwhile.

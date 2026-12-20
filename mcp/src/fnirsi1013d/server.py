@@ -741,6 +741,8 @@ EYE_QUALITY_NOTES = (
     "recommended starting points, not verified against a standard or a conformance test (8 Mb/s relaxes only the eye width "
     "good limit to 0.75 UI; metrics.*.criterion says 'hand' for a limit you set); it is a display aid, never a test verdict "
     "(PASS / FAIL stays the mask test's)",
+    "quality: COLLECTING (fewer than 10 waveforms, Auto setup measuring, or just after a re-measure) and N/A (rate mismatch, no "
+    "data phase, clipping) are validity states, not grades: they say the measurement is not sound yet, never that the signal is bad",
     "quality: provisional below 100 tested waveforms; TIE peak-to-peak is dominated by single outlier edges; the eye height and "
     "the levels need Auto setup's measured levels (with Auto setup off they are not judged)",
     "quality.reflection_info is for reference only and never graded: the estimated reflection distance assumes about 5 ns/m "
@@ -754,6 +756,9 @@ def _eye_quality_extra(q: Any) -> tuple[dict[str, Any], list[str]]:
     """The ``quality`` object of the eye tools and its caveats (a short warning when something deserves one)."""
     d = q.describe()
     cav: list[str] = []
+    if d["gate"] and d["gate"]["state"] != "ok":
+        cav.append(f"quality {d['grade']}: {d['gate']['note']} (no GOOD / WARN / BAD is given while this holds; the metrics below "
+                   "are still the current values)")
     if d["grade"] and d["provisional"]:
         cav.append(f"quality {d['grade']} is provisional ({q.wfm_tested} of {EYE.Q_MIN_WFM} waveforms tested)")
     if q.valid & EYE.QV_LEVELS and q.dom_range in (EYE.QD_BELOW, EYE.QD_ABOVE):
@@ -825,6 +830,9 @@ def _eye_result_dict(r: Any, cfg: Any, rate: bool = True, marks: bool = False, q
     if quality is not None:
         out["quality"], qcav = _eye_quality_extra(quality)
         caveats.extend(qcav)
+        exc = quality.excluded_describe(r.edges_used)
+        if exc is not None:
+            out["excluded"] = exc
     return out
 
 
@@ -3810,6 +3818,12 @@ def build_server(cfg: ServerConfig | None = None) -> tuple[FastMCP, Session]:
         quality_warn: Annotated[float | None, Field(description="the criterion's WARN limit (with quality_criterion)")] = None,
         quality_defaults: Annotated[bool, Field(
             description="give all grading criteria back to the recommended defaults (applied before quality_criterion)")] = False,
+        ack_filter: Annotated[bool | None, Field(
+            description="the ACK edge filter (firmware 0.4.14 and later, on by default): the last edge of a data phase that the "
+                        "record shows something after (the receivers' ACK edge, off the data grid by up to a fifth of a bit) "
+                        "is left out of the fold, the mask test, the TIE and the edge counts; what it would have added is "
+                        "counted apart (scope_canfd_eye_result excluded). false turns it off to see the unfiltered numbers. "
+                        "Changing it clears the map and the counters. Not saved to the card: on again after a restart")] = None,
     ) -> dict[str, Any]:
         """The CAN / CAN FD eye diagram's settings on the scope (caps bit 30 CANFD_EYE): bit rates, the phase
         folded, probe mode, clock, threshold / hysteresis / band, vertical range, sample point, the keep-out mask and
@@ -3829,7 +3843,8 @@ def build_server(cfg: ServerConfig | None = None) -> tuple[FastMCP, Session]:
         points, not from ISO 11898. Start the eye with scope_canfd_eye_control. Firmware 0.4.13 and later (protocol 1.38):
         quality_overlay shows or hides the signal quality detail overlay on the scope, quality_criterion with
         quality_good / quality_warn sets one grading criterion by hand and quality_defaults gives them all back
-        (docs: the defaults are recommended starting points, unverified); the answer then carries `quality`."""
+        (docs: the defaults are recommended starting points, unverified); the answer then carries `quality`. Firmware
+        0.4.14 and later (protocol 1.39): ack_filter turns the ACK edge filter on / off (default on)."""
         given = {k: v for k, v in {
             "nominal_bps": nominal_bps, "data_bps": data_bps, "phase": phase, "probe": probe, "clock": clock,
             "sync_edge": sync_edge, "threshold_mv": threshold_mv, "hysteresis_mv": hysteresis_mv, "band_mv": band_mv,
@@ -3843,7 +3858,7 @@ def build_server(cfg: ServerConfig | None = None) -> tuple[FastMCP, Session]:
             "intensity": intensity, "interp": interp, "guides": guides, "auto_setup": auto_setup,
             "restore_preset": restore_preset, "quality_overlay": quality_overlay,
             "quality_criterion": quality_criterion, "quality_good": quality_good,
-            "quality_warn": quality_warn}.items()
+            "quality_warn": quality_warn, "ack_filter": ack_filter}.items()
             if v is not None}
         if defaults:
             given["defaults"] = True
@@ -3851,7 +3866,7 @@ def build_server(cfg: ServerConfig | None = None) -> tuple[FastMCP, Session]:
             given["limits_off"] = True
         if quality_defaults:
             given["quality_defaults"] = True
-        given_cfg = {k: v for k, v in given.items() if not k.startswith("quality_")}
+        given_cfg = {k: v for k, v in given.items() if not k.startswith("quality_") and k != "ack_filter"}
         tool = "scope_canfd_eye_config"
 
         def go() -> dict[str, Any]:
@@ -3969,7 +3984,11 @@ def build_server(cfg: ServerConfig | None = None) -> tuple[FastMCP, Session]:
                         raise err from e
                     raise
             qual = None
-            if any(a is not None for a in (quality_overlay, quality_criterion, quality_good, quality_warn)) or quality_defaults:
+            if any(a is not None for a in (quality_overlay, quality_criterion, quality_good, quality_warn, ack_filter)) \
+                    or quality_defaults:
+                if ack_filter is not None and not s.has_eye_ack_filter:
+                    raise ToolError(f"{tool}: the ACK edge filter needs firmware 0.4.14 (protocol 1.{P.ACK_FILTER_MINOR}); this "
+                                    f"firmware speaks 1.{s.info.proto_minor}")
                 if not s.has_eye_quality:
                     raise ToolError(f"{tool}: the signal quality needs firmware 0.4.13 (protocol 1.{P.QUALITY_MINOR}); this "
                                     f"firmware speaks 1.{s.info.proto_minor}")
@@ -3985,13 +4004,16 @@ def build_server(cfg: ServerConfig | None = None) -> tuple[FastMCP, Session]:
                                         f"both inside its range; nothing was changed)")
                 try:
                     qual = s.eye_set_quality(overlay=quality_overlay, metric=metric, good=good, warn=warn,
-                                             defaults=quality_defaults)
+                                             defaults=quality_defaults, ack_filter=ack_filter)
                 except DeviceError as e:
                     err = _eye_device_error(tool, e)
                     if err is not None:
                         raise err from e
                     raise
             caveats = list(notes)
+            if ack_filter is not None:
+                caveats.append("the ACK edge filter was turned " + ("on" if ack_filter else "off") + ": the eye's map and counters "
+                               "started again (if the setting changed)")
             eff = [n for b, n in ((EYE.E_MAP_CLEARED, "MAP_CLEARED"), (EYE.E_COUNTS_CLEARED, "COUNTS_CLEARED"))
                    if out.effects & b]
             if eff:
@@ -4023,6 +4045,8 @@ def build_server(cfg: ServerConfig | None = None) -> tuple[FastMCP, Session]:
             if qual is not None:
                 res["quality"], qcav = _eye_quality_extra(qual)
                 caveats.extend(qcav)
+                if qual.ack_known:
+                    res["ack_filter"] = "on" if qual.filter else "off"
             if _eye_fw_rate(s):
                 # the rate presets (firmware 0.4.6): what the rates in force give, what this call moved, what is by hand
                 pd = EYE.preset_describe(out, cur if given_cfg else None)
@@ -4107,7 +4131,14 @@ def build_server(cfg: ServerConfig | None = None) -> tuple[FastMCP, Session]:
         default or set by hand; `levels` (dominant / recessive mV, with the 1.5 .. 3.0 V range as an unverified label);
         `waveforms` (tested, failed, mask failure rate); `reflection_info` (reference only, never graded: rise time, first
         step, flat width and an estimated reflection distance for Rec>Dom and Dom>Rec edges). The criteria are recommended
-        starting points, not verified. Read-only."""
+        starting points, not verified.
+        Firmware 0.4.14 and later (protocol 1.39) add the validity gate and the ACK edge filter. While the gate is shut the grade
+        is null and `quality.gate` says why (COLLECTING: fewer than 10 waveforms, Auto setup measuring, or the levels / rate just
+        measured again; N/A: rate mismatch, no data phase, clipped samples), so a setup problem is not read as a bad signal. The
+        top-level `excluded` object tells what the ACK edge filter left out since the counters were cleared: `ack_edges` (the
+        last edge of a data phase that has something after it in the record, or sits off the data grid by over a tenth of a bit),
+        `ack_hits` (the mask / limit hits their samples would have added), `edges_kept`, `edges_excluded_pct`. They are never in
+        the verdict, the mask hits, the TIE or the grade; `ack_filter` "off" shows the unfiltered numbers. Read-only."""
         tool = "scope_canfd_eye_result"
 
         def go() -> dict[str, Any]:
