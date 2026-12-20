@@ -1641,7 +1641,7 @@ def suggest_sample_ps(cfg: EyeConfig) -> int:
 # --- rendering ----------------------------------------------------------------------------------------------------------
 # Classic: the renderer before canfd-render (one map cell per sample, square-root heat). Graded (canfd-render, the
 # default): line traces in the map, log2 tone mapping normalised to the 99.5th percentile of the lit cells, a step
-# palette, glow (3 x 3 splat, display only), mask fill / hit colour. graded_565 is eye_render cell for cell (mcp/tests compare it with
+# palette, glow (3 x 3 kernel H [1 6 1] x V [1 2 1], display only), mask fill / hit colour. graded_565 is eye_render cell for cell (mcp/tests compare it with
 # eye_cli's render); panel_rgb draws the scope's trace area (728 x 400) around it as eye_view.c does, without the fonts.
 
 LEVELS = 32                      # eye_core.h EYE_LEVELS (the scope's build); the comparison also renders 128
@@ -1708,12 +1708,13 @@ def level(count, top: int, display: int = 0, levels: int = LEVELS):
 
 
 def glow(m: np.ndarray) -> np.ndarray:
-    """The glow eye_render paints with: the 3 x 3 kernel [1 2 1] x [1 2 1] / 16 of the map, rounded up (cells outside
-    the map count 0), so exactly the cells within one cell of a measured one are lit."""
+    """The glow eye_render paints with (fw 0.4.10, docs/plans/glow-ab kernel k): H [1 6 1] / 8 x V [1 2 1] / 4 (sum 32) of the
+    map, rounded to nearest (cells outside the map count 0), and a measured cell is at least 1. Display only."""
     m = np.asarray(m, np.int64)
     p = np.pad(m, 1)
     v = p[:-2] + 2 * p[1:-1] + p[2:]
-    return (v[:, :-2] + 2 * v[:, 1:-1] + v[:, 2:] + 15) >> 4
+    g = (v[:, :-2] + 6 * v[:, 1:-1] + v[:, 2:] + 16) >> 5
+    return np.where(m > 0, np.maximum(g, 1), g)
 
 
 def mask_cells(cfg: EyeConfig) -> np.ndarray:

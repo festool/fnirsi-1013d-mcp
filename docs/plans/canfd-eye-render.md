@@ -19,9 +19,11 @@ carries the display style, so firmware from before this branch ignores it and an
   cell (tested); what changes is the painting (tone, palette, glow, guides). Nothing is drawn between samples unless
   Lines is chosen.
 - **Trace** (setup row Trace, MCP `interp`): **Glow** (default), **Dots**, **Lines**.
-  - Glow (display only): each cell is painted with the 3 x 3 kernel [1 2 1] x [1 2 1] / 16 of the map, rounded up.
-    Exactly the cells within one cell of a measured cell are lit (tested in C and Python: lit set = 3 x 3 dilation of
-    the measured cells, no other cell), a single hit is a faint 3 x 3 spot at step 1, overlaps grade up on the log
+  - Glow (display only; kernel changed in fw 0.4.10, section 15): each cell is painted with the kernel H [1 6 1] / 8 x V [1 2 1] / 4
+    of the map, rounded to nearest, a measured cell at least 1 (up to fw 0.4.9: [1 2 1] x [1 2 1] / 16 rounded up). Cells
+    lit are the measured ones and the neighbours the weights lift to step 1 (tested in C and Python against an independent
+    sum: always within the 3 x 3 dilation of the measured cells, none between samples), a single hit is a faint spot of its
+    own cell at step 1, overlaps grade up on the log
     scale. It fills the 20 mV rows the 40 mV codes skip and the 1-4 columns between samples at 40 samples per UI. The
     mask hit colour stays on measured cells (a sample's glow inside the mask keeps its palette colour). It replaces the
     vertical [1 2 1] / 4 spread of the previous step (bit 3 now means "no glow").
@@ -458,3 +460,35 @@ change needs about 64 intervals (a few captures at 8 Mb/s on a busy bus, more on
 **To check on the panel**: 5 -> 8 Mb/s change of a running bus: the note turns to `re-estimated data 8M (auto)` within a
 second or two and the map restarts; with the data rate set by hand the orange `bus rate differs, kept` appears and the rate
 stays; the pretrigger at 500 kb/s reads 3216 (trigger menu) and the nominal eye of a classic bus shows 0 ghost hits.
+
+## 15. Glow kernel b -> k (owner decision 2026-12-20, fw 0.4.10; not benched)
+
+**Change**: the Graded display's Glow paints with kernel **k** of `docs/plans/glow-ab/` instead of the installed **b**:
+
+| | b (up to fw 0.4.9) | k (fw 0.4.10) |
+|---|---|---|
+| weights | V [1 2 1] x H [1 2 1] / 16 | V [1 2 1] x H [1 6 1] / 32 |
+| rounding | up: `(sum + 15) >> 4` | to nearest: `(sum + 16) >> 5`, a measured cell at least 1 |
+| lit cells | every cell next to a measured one | where the neighbours weigh enough (a lone count of 1 lights only its own cell; a count of 10 its four neighbours) |
+
+Code: `eye_render` (`cnt = (v[x] + (v[x+1] << 2) + (v[x+1] << 1) + v[x+2] + 16) >> 5; if(m[x] && !cnt) cnt = 1`, the vertical sums as
+before) and `glow()` in canfd_eye.py (C = Python pixel for pixel, `test_render_modes_match_c`). Cost: +2 shift-add ops per cell
+(one more shift and add for the 6) and one select, no multiplier, no extra row buffer (about 3 ms -> 3.7 ms per frame on the
+F1C100s by the scaled estimate of `docs/plans/glow-ab/README.md`, not measured).
+
+**Why** (300 real 8 Mb/s long-wire captures, same map, same exposure, display only): the eye opening against Dots, height
+-5 % -> -2 %, width -10 % -> -5 %; the rail stripes of the 36 mV ADC codes stay hidden (peak / valley 1.3, as b); the horizontal
+sigma 0.71 -> 0.50 cells, so edges and data transitions are crisper; painted area +87 % -> +69 %. The measured cell is
+never darker than step 1, so no sample disappears.
+
+**Unchanged**: the map, the counters, the verdict (the display only reads the map; `test_vectors` checks the counts and results
+of Glow against Dots), the exposure (`eye_norm` of the unfiltered map), Dots, Lines and Classic (the Classic golden hash is the
+same), the hit colour on measured cells only, the mask outline and fill.
+
+**Visible differences**: the white core of Dots is lost in both (no cell reaches the top step, as with b); rails look a little
+thinner; a sparse map (few captures) is dimmer around lone samples than before (a lone sample lights its row neighbours (above and below) from a count of 3, its column neighbours (left and right) from 8, its diagonals from 16; neighbouring samples add up). Tests: `test_eye.c` `test_render` (a reference sum for
+every cell of a 300-sample map with clusters, lone 1 and lone 10 cases), `test_canfd_eye.py` `test_glow_lights_only_around_measured_samples`.
+`mcp/tools/glow_ab.py` asserts on each run that its kernel k equals `canfd_eye.glow`.
+
+**To check on the panel**: an 8 Mb/s eye after a few hundred captures: rails continuous, no stripes, the opening at least as
+wide as before; the first captures (sparse map) readable.

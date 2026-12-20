@@ -31,7 +31,7 @@ from fnirsi1013d import canfd_eye as E  # noqa: E402
 # (v + 15) >> 4 is for (b). Map rows are voltage (vertical), map columns are phase (horizontal).
 KERNELS = [
     ("a", "Dots (no glow)", None, None, 1),
-    ("b", "isotropic 3x3 [1 2 1]x[1 2 1]/16 (installed)", [1, 2, 1], [1, 2, 1], 16),
+    ("b", "isotropic 3x3 [1 2 1]x[1 2 1]/16 (installed until fw 0.4.9)", [1, 2, 1], [1, 2, 1], 16),
     ("c", "H [1 6 1]/8 x V [1 2 1]/4", [1, 2, 1], [1, 6, 1], 32),
     ("d", "H [.15 .7 .15] x V [.25 .5 .25]", [1, 2, 1], [3, 14, 3], 80),
     ("e", "V 5-tap [1 4 6 4 1]/16 x H [1 2 1]/4", [1, 4, 6, 4, 1], [1, 2, 1], 64),
@@ -43,7 +43,7 @@ KERNELS = [
     ("i", "extra: H [1 6 1]/8 x V [1 6 1]/8", [1, 6, 1], [1, 6, 1], 64),
     # the ceil rule (every cell next to a measured one is lit) sets the footprint; rounding to nearest keeps (b)'s weights
     ("j", "extra: (b) rounded to nearest, measured cell >= 1", [1, 2, 1], [1, 2, 1], 16),
-    ("k", "extra: (c) rounded to nearest, measured cell >= 1", [1, 2, 1], [1, 6, 1], 32),
+    ("k", "extra: (c) rounded to nearest, measured cell >= 1 (installed since fw 0.4.10)", [1, 2, 1], [1, 6, 1], 32),
 ]
 F_WEIGHTS = np.array([[3, 11, 3], [5, 20, 5], [3, 11, 3]], np.int64)
 
@@ -53,7 +53,7 @@ F_WEIGHTS = np.array([[3, 11, 3], [5, 20, 5], [3, 11, 3]], np.int64)
 # multiplied (symmetry folded: a (l + r) + b c).
 COST = {
     "a": dict(taps="1", passes=0, mul=0, ops=0, note="none: the measured cell only"),
-    "b": dict(taps="3 + 3 (separable)", passes=2, mul=4, ops=9, note="shifts and adds only; installed (eye_render)"),
+    "b": dict(taps="3 + 3 (separable)", passes=2, mul=4, ops=9, note="shifts and adds only; eye_render until fw 0.4.9"),
     "c": dict(taps="3 + 3 (separable)", passes=2, mul=4, ops=11, note="6 = (x << 2) + (x << 1): two more shifts"),
     "d": dict(taps="3 + 3 (separable)", passes=2, mul=4, ops=13, note="14 = (x << 4) - (x << 1); denominator 80 = 5 x 16: one multiply by a reciprocal, or use /64 "
                                                                        "weights [3 10 3] x [1 2 1] (sum 64)"),
@@ -118,7 +118,7 @@ def sig(row) -> str:
 
 
 def display_counts(m: np.ndarray, row) -> np.ndarray:
-    """ceil(m * K / D) with the cells outside the map counting 0 (eye_render's rule for the installed kernel)."""
+    """ceil(m * K / D) with the cells outside the map counting 0 (eye_render's rule for kernel b, the one before fw 0.4.10)."""
     k = kernel_matrix(row)
     if k is None:
         return m.astype(np.int64)
@@ -267,6 +267,8 @@ def main(argv: list[str] | None = None) -> int:
     for row in KERNELS:
         lab = row[0]
         cnt = display_counts(m, row)
+        if row[0] == "k":
+            assert np.array_equal(cnt, E.glow(m)), "kernel k is no longer what canfd_eye.glow paints"
         rgb, lv = paint(m, cnt, cfg_glow, eng.mask_hits, TOP)
         mt = metrics(m, cnt, lv, cfg_glow, rows, cols, ref_h)
         if lab == "a":

@@ -2179,7 +2179,7 @@ void eye_render(const eye_state *s, uint16_t *dst, uint32_t stride, const uint16
     uint16_t       *d0 = dst + 2 * row * stride, *d1 = d0 + stride;
     int             mrow = ((int32_t)row >= hit_top) && ((int32_t)row <= hit_bot), glow = !(disp & EYE_DISP_SHARP);
     int32_t         dy = 0;
-    uint32_t        v[EYE_W + 2];                            //glow: the vertical [1 2 1] sums, a zero column each side
+    uint32_t        v[EYE_W + 2];                            //glow: the vertical [1 2 1] sums, a zero column each side (fw 0.4.10)
 
     if(mrow)
       dy = c->v_max_mv - (int32_t)(((2 * row + 1) * (uint32_t)span) / (2 * EYE_H)) - g.vc;
@@ -2197,10 +2197,16 @@ void eye_render(const eye_state *s, uint16_t *dst, uint32_t stride, const uint16
       uint16_t col;
       int      in = 0;
 
-      //Glow: the 3 x 3 kernel [1 2 1] x [1 2 1] / 16 of the measured cells, rounded up, so every cell next to a measured
-      //one is lit (at least step 1) and no other: a splat around each sample, nothing between samples
+      //Glow (fw 0.4.10, docs/plans/glow-ab): the kernel H [1 6 1] / 8 x V [1 2 1] / 4 (sum 32) of the measured cells, rounded to
+      //nearest, and a measured cell is never darker than step 1 (a lone count of 1 weighs 8 / 32 and would round to nothing).
+      //A cell next to a measured one is lit only where the neighbours' weight is enough: the opening of the eye stays open.
+      //Display only: the map, the counters and the verdict are those of the raw samples. 6 x v = (v << 2) + (v << 1)
       if(glow)
-        cnt = (v[x] + 2 * v[x + 1] + v[x + 2] + 15) >> 4;
+      {
+        cnt = (v[x] + (v[x + 1] << 2) + (v[x + 1] << 1) + v[x + 2] + 16) >> 5;
+        if(m[x] && !cnt)
+          cnt = 1;
+      }
 
       if(!cnt && !mrow)
         continue;

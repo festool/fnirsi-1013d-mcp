@@ -112,6 +112,13 @@ share one version from the first tag on. A release tag `vX.Y.Z` requires both to
   5 -> 8 -> 2 Mb/s is followed in host tests and the simulator. (3) `mcp/tools/glow_ab.py` and `docs/plans/glow-ab/`: A/B of
   display kernels on 300 real 8 Mb/s captures (tool and results only; the firmware kernel is unchanged). Host tests only;
   not benched.
+- CAN FD eye Glow kernel b -> k (branch canfd-render, fw 0.4.10, owner decision after `docs/plans/glow-ab/`; no protocol change):
+  Graded / Glow paints with H [1 6 1] / 8 x V [1 2 1] / 4 rounded to nearest, a measured cell at least 1 (was
+  [1 2 1] x [1 2 1] / 16 rounded up). Against Dots on 300 real 8 Mb/s captures the eye opening loses -2 % in height (was
+  -5 %) and -5 % in width (was -10 %), the rail stripes stay hidden, edges are crisper (sigma H 0.50 against 0.71); cost
+  +2 shift-add ops and a select per cell. Display only: map, counters, verdict, Dots, Lines and Classic unchanged. Host
+  tests (C = Python pixel for pixel, independent reference sum); not benched.
+- Firmware version 0.4.10 (`PC_FW_VERSION`; proto stays 1.37; the string is NUL-padded text in a 16-byte field, no numeric encoding).
 - Firmware version 0.4.9 (`PC_FW_VERSION`; proto stays 1.37).
 - Firmware version 0.4.8 (`PC_FW_VERSION`; proto stays 1.37).
 - Firmware version 0.4.7 (`PC_FW_VERSION`; proto stays 1.37).

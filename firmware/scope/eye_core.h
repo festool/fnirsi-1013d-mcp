@@ -144,7 +144,7 @@ uint32_t eye_preset_pretrigger(uint32_t nominal_bps);        //even, 8 UI + marg
 #define EYE_PAL_LUMA       2
 #define EYE_PAL_COUNT      3
 #define EYE_DISP_LINEAR    0x04       //intensity linear in the count up to map_max instead of logarithmic
-#define EYE_DISP_SHARP     0x08       //Graded: no glow (each measured cell alone); 0 = glow, a 3 x 3 splat around each cell when painting
+#define EYE_DISP_SHARP     0x08       //Graded: no glow (each measured cell alone); 0 = glow, a 3 x 3 kernel around each cell when painting
 #define EYE_DISP_CLASSIC   0x10       //the renderer before canfd-render: one map cell per sample, eye_render_classic
 #define EYE_DISP_NOGUIDES  0x20       //Graded: no decision guides (Dom / Th / Rec, mask extent, SP); drawing only
 #define EYE_DISP_LINES     0x40       //Graded: consecutive samples of a run joined by 1-cell lines in the map (drawn, not measured)
@@ -461,9 +461,10 @@ void     eye_decay(eye_state *s, uint32_t k16, uint32_t seed);
 //everything else down; linear: map_max - 1. 0: every lit cell is step 1.
 //eye_level: the step of a count, 1 hit = step 1, at or above the top = EYE_LEVELS.
 //eye_render paints every lit cell as a 2 x 2 pixel block and leaves empty cells alone (draw the grid first: it stays
-//under the traffic). Unless EYE_DISP_SHARP (glow), the count painted is the 3 x 3 kernel [1 2 1] x [1 2 1] / 16 of the
-//map, rounded up: lit exactly within one cell of a measured cell (the 8-bit codes of CH1 - CH2 land on every other
-//20 mV row at 1 V/div, which stripes the rails, and 40 samples per UI leave columns between them). Display only.
+//under the traffic). Unless EYE_DISP_SHARP (glow), the count painted is (fw 0.4.10) the kernel H [1 6 1] / 8 x V [1 2 1] / 4 of
+//the map, rounded to nearest, a measured cell at least 1: lit within one cell of a measured cell where the neighbours weigh
+//enough, never beyond (the 8-bit codes of CH1 - CH2 land on every other 20 mV row at 1 V/div, which stripes the rails, and
+//40 samples per UI leave columns between them; before 0.4.10: [1 2 1] x [1 2 1] / 16 rounded up). Display only.
 //Inside the drawn mask outline: empty cells EYE_FILL_565, lit cells EYE_HIT_565 while the mask has hits.
 #ifndef EYE_LEVELS
 #define EYE_LEVELS         32         //palette steps (16 .. 255; the comparison PNGs show 32 and 128)

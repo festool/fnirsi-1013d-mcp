@@ -651,37 +651,76 @@ static void test_result_pack_draw(void)
   T_EQ(fb[6], 7);
   T_EQ(fb[399 * 728 + 727], 7);
   T_EQ(fb[2 * 728], 7);                       //the row under the fullest cell: nothing measured there
-  //Glow (0, the default): the 3 x 3 [1 2 1] x [1 2 1] / 16 rounded up; row 0 sums 20, 2, 6 -> (2 x 20 + 2 + 15) / 16 = 3
+  //Glow (0, the default; fw 0.4.10): H [1 6 1] x V [1 2 1] / 32, rounded to nearest, a measured cell at least 1; the vertical
+  //sums of row 0 are 20, 2, 6 -> cell 0: (6 x 20 + 2 + 16) >> 5 = 4, cell 1: (20 + 12 + 6 + 16) >> 5 = 1
   for(i = 0; i < 400 * 728; i++)
     fb[i] = 7;
   st.cfg.display = 0;
   eye_render(&st, fb, 728, pal);
-  T_EQ(fb[0], pal[eye_level(3, eye_norm(&st, 0), 0)]);
-  T_EQ(fb[2 * 3], pal[1]);                    //next to a measured cell: lit, the faintest step
+  T_EQ(fb[0], pal[eye_level(4, eye_norm(&st, 0), 0)]);
+  T_EQ(fb[2 * 1], pal[1]);                    //a measured cell (count 1, weight 8 / 32 + the neighbours): lit
+  T_EQ(fb[2 * 2], pal[1]);                    //(54 >> 5) = 1
+  T_EQ(fb[2 * 3], 7);                         //next to the 3 but the weight is 6 / 32: rounded to nearest, dark (was step 1 before 0.4.10)
   T_EQ(fb[2 * 4], 7);                         //two cells away: nothing
-  T_EQ(fb[2 * 728], pal[eye_level(2, eye_norm(&st, 0), 0)]);  //row 1 under (10, 1): (2 x 10 + 1 + 15) / 16 = 2
+  T_EQ(fb[2 * 728], pal[eye_level(2, eye_norm(&st, 0), 0)]);  //row 1 under 10: (6 x 10 + 1 + 16) >> 5 = 2
   T_EQ(fb[4 * 728], 7);
-  //Lit cells = the 3 x 3 neighbourhoods of the measured ones, nothing else (no cell between samples)
+  //A lone count of 1 is never rounded away (its own weight is 8 / 32 of 1), a lone 10 lights its 4-neighbours only
   {
+    uint32_t c0 = 100 * EYE_W + 100;
+
+    memset(map, 0, sizeof(map));
+    map[c0] = 1;
+    st.map_max = 1;
+    for(i = 0; i < 400 * 728; i++)
+      fb[i] = 7;
+    eye_render(&st, fb, 728, pal);
+    T_EQ(fb[2 * 100 * 728 + 2 * 100], pal[1]);
+    T_EQ(fb[2 * 100 * 728 + 2 * 101], 7);
+    T_EQ(fb[2 * 101 * 728 + 2 * 100], 7);
+    T_EQ(fb[2 * 101 * 728 + 2 * 101], 7);
+    map[c0] = 10;
+    st.map_max = 10;
+    for(i = 0; i < 400 * 728; i++)
+      fb[i] = 7;
+    eye_render(&st, fb, 728, pal);
+    T_TRUE(fb[2 * 100 * 728 + 2 * 100] != 7);
+    T_TRUE(fb[2 * 100 * 728 + 2 * 101] != 7);     //(2 x 10 x ... ): H neighbour weight 2 x 10 = 20 -> (20 + 16) >> 5 = 1
+    T_TRUE(fb[2 * 99 * 728 + 2 * 100] != 7);      //V neighbour weight 6 x 10 = 60 -> 2
+    T_EQ(fb[2 * 99 * 728 + 2 * 99], 7);           //corner: 1 x 10 = 10 -> (10 + 16) >> 5 = 0
+  }
+  //Every cell against an independent 3 x 3 sum of the kernel weights (V [1 2 1] x H [1 6 1], rounded to nearest, a measured
+  //cell at least 1): lit exactly where that is not 0, so no cell between samples and none beyond one cell of a measured one
+  {
+    static const uint32_t wv[3] = {1, 2, 1}, wh[3] = {1, 6, 1};
     uint32_t r2, x2, n_bad = 0;
 
     memset(map, 0, sizeof(map));
     for(i = 0; i < 300; i++)
       map[(i * 7919u) % (EYE_W * EYE_H)] = (uint16_t)(1 + i % 50);
-    st.map_max = 50;
+    for(i = 0; i < 40; i++)                      //a few dense clusters too
+      map[(60 + i / 5) * EYE_W + 100 + i % 5] = (uint16_t)(5 + 7 * i);
+    st.map_max = 400;
     for(i = 0; i < 400 * 728; i++)
       fb[i] = 7;
     eye_render(&st, fb, 728, pal);
     for(r2 = 0; r2 < EYE_H; r2++)
       for(x2 = 0; x2 < EYE_W; x2++)
       {
-        int near = 0, dr, dc;
+        uint32_t acc = 0, ref;
+        int      dr, dc;
 
         for(dr = -1; dr <= 1; dr++)
           for(dc = -1; dc <= 1; dc++)
             if(((int)r2 + dr >= 0) && ((int)r2 + dr < EYE_H) && ((int)x2 + dc >= 0) && ((int)x2 + dc < EYE_W))
-              near |= map[(r2 + dr) * EYE_W + x2 + dc] != 0;
-        n_bad += near != (fb[2 * r2 * 728 + 2 * x2] != 7);
+              acc += wv[dr + 1] * wh[dc + 1] * map[(r2 + dr) * EYE_W + x2 + dc];
+        ref = (acc + 16) / 32;
+        if(map[r2 * EYE_W + x2] && !ref)
+          ref = 1;
+        n_bad += (ref != 0) != (fb[2 * r2 * 728 + 2 * x2] != 7);
+        if(map[r2 * EYE_W + x2])
+          n_bad += fb[2 * r2 * 728 + 2 * x2] == 7;
+        if(ref)
+          n_bad += fb[2 * r2 * 728 + 2 * x2] != pal[eye_level(ref, eye_norm(&st, 0), 0)];
       }
     T_EQ(n_bad, 0);
   }
@@ -888,8 +927,10 @@ static void test_render_hits(void)
   st.cfg.display = 0;
   eye_render(&st, fb, 728, pal);
   T_EQ(fb[2 * row * 728 + 2 * x], EYE_HIT_565);
-  T_TRUE(fb[2 * row * 728 + 2 * (x + 1)] != EYE_HIT_565);
-  T_TRUE(fb[2 * row * 728 + 2 * (x + 1)] != EYE_FILL_565);
+  //the cell under it (V weight 6 x 4 = 24 -> (24 + 16) >> 5 = 1): lit in the palette, not the hit colour, not the fill
+  T_TRUE(fb[2 * (row + 1) * 728 + 2 * x] != EYE_HIT_565);
+  T_TRUE(fb[2 * (row + 1) * 728 + 2 * x] != EYE_FILL_565);
+  T_EQ(fb[2 * (row + 1) * 728 + 2 * x], pal[1]);
 }
 
 //Line traces: a run of a clean capture lights a continuous trace; counts, results and statistics are those of the dots

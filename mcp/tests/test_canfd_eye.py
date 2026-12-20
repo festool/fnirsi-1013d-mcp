@@ -443,19 +443,33 @@ def test_right_margin_labels_clear_of_traces(bps):
 
 
 def test_glow_lights_only_around_measured_samples():
-    """Glow (the default) is display only: the map is the Classic / Dots map (no cell between samples), and the painted
-    cells are exactly those within one cell of a measured cell (no drawn lines); results are those of Dots."""
+    """Glow (the default, kernel k of docs/plans/glow-ab since fw 0.4.10) is display only: the map is the Classic / Dots map
+    (no cell between samples), the painted cells are those where the kernel H [1 6 1] x V [1 2 1] / 32, rounded to nearest,
+    is not 0 (a measured cell is at least 1), always within one cell of a measured cell; results are those of Dots."""
     cfg, caps, ps, l1, l2 = _case(list(CASES)[0], 0)
     g = run_py(cfg, caps, ps, l1, l2)
     d = run_py(dataclasses.replace(cfg, display=E.DISP_SHARP), caps, ps, l1, l2)
     assert np.array_equal(g.map, d.map) and g.result() == d.result()
     _, painted = E.graded_565(g.map, dataclasses.replace(cfg, mask_shape=E.MASK_OFF), 0, g.map_max)
-    p = np.pad(g.map > 0, 1)
-    near = np.zeros_like(g.map, bool)
+    m = g.map.astype(np.int64)
+    pad = np.pad(m, 1)
+    ref = np.zeros_like(m)
+    for dr, wv in enumerate((1, 2, 1)):
+        for dc, wh in enumerate((1, 6, 1)):
+            ref += wv * wh * pad[dr:dr + E.MAP_H, dc:dc + E.MAP_W]
+    ref = (ref + 16) // 32
+    ref = np.where(m > 0, np.maximum(ref, 1), ref)
+    assert np.array_equal(E.glow(m), ref)
+    assert np.array_equal(painted, ref > 0)
+    assert painted[m > 0].all()
+    p = np.pad(m > 0, 1)
+    near = np.zeros_like(m, bool)
     for dr in range(3):
         for dc in range(3):
             near |= p[dr:dr + E.MAP_H, dc:dc + E.MAP_W]
-    assert np.array_equal(painted, near)
+    assert not (painted & ~near).any()
+    # the old [1 2 1] x [1 2 1] / 16 rounded up lit every neighbour; the new rounding leaves faint-tail cells dark
+    assert painted.sum() < near.sum()
     assert E.interp_name(0) == "glow" and E.interp_name(E.DISP_SHARP) == "dots"
     assert E.interp_name(E.INTERP_BITS["lines"]) == "lines"
 

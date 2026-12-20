@@ -8233,3 +8233,11 @@ UI note (`ui_eye_auto_text`, 96-byte buffer, at most 88 characters) drops ", tri
 clears the watch. The Python mirror (`canfd_eye.py`) is bit-exact (`test_rate_watch_and_pretrigger_match_c`). Reasons,
 table and limits: `docs/plans/canfd-eye-render.md` section 14. The Glow kernel A/B (`mcp/tools/glow_ab.py`,
 `docs/plans/glow-ab/`) changed nothing in the firmware. Not benched.
+
+## 116. CAN FD eye: Glow kernel k (branch canfd-render, fw 0.4.10, protocol 1.37 unchanged)
+
+`eye_render` (eye_core.c) paints Glow with H [1 6 1] / 8 x V [1 2 1] / 4: the per-row vertical sums as before, then
+`(v[x] + (v[x+1] << 2) + (v[x+1] << 1) + v[x+2] + 16) >> 5`, and a measured cell is at least 1 (`canfd_eye.glow` is the
+bit-exact mirror; `test_render_modes_match_c`). Replaces [1 2 1] x [1 2 1] / 16 rounded up. Display only: map, counters, verdict,
+Dots, Lines, Classic (golden hash) unchanged. Reasons, numbers: `docs/plans/glow-ab/`, `docs/plans/canfd-eye-render.md`
+section 15. Not benched.
