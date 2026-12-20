@@ -6847,6 +6847,8 @@ void scope_save_config_data(void)
   settingsworkbuffer[PC_SETTING_WORD_PHOS] = pc_glue_phosphor_setting_word();
   //Grid and the spectrum's Display variant (fw 0.2.56)
   settingsworkbuffer[PC_SETTING_WORD_UI] = pc_glue_ui_setting_word();
+  //The CAN FD eye's core settings (fw 0.4.8, words 204..206; not in the record check: a bad one defaults only itself)
+  pc_glue_eye_setting_words(&settingsworkbuffer[PC_SETTING_WORD_EYE]);
   //The spectrum's MEASURES list (fw 0.2.65, words 221..223)
   settingsworkbuffer[UI_MS_SPEC_WORD_CH1]  = ui_ms_spec_word(spectrum_cards(), 0);
   settingsworkbuffer[UI_MS_SPEC_WORD_CH2]  = ui_ms_spec_word(spectrum_cards(), 1);

@@ -21,6 +21,7 @@
 #define PC_SETTING_WORD_SPEC1 209   //fw 0.2.39: spectrum view ref level, dBV (int16)
 #define PC_SETTING_WORD_PHOS  210   //fw 0.2.46: phosphor view persistence, palette (0x9A00 marker); 0.2.56: the switch
 #define PC_SETTING_WORD_UI    211   //fw 0.2.56: Grid, the spectrum's Display variant (0xC700 marker)
+#define PC_SETTING_WORD_EYE   204   //fw 0.4.8: the CAN FD eye's core settings, words 204..206 (markers 0xE / 0xD / 0xC; eye_core.h)
 #define PC_SETTING_WORD_DECIM_SPEC 212   //fw 0.2.64: the Spectrum's Filter (0xD500 marker; 207 is the Scope's)
 #define PC_SETTING_WORD_BODE0 219   //fw 0.2.66: Bode plot start, stop, points (0xB000 marker)
 #define PC_SETTING_WORD_BODE1 220   //fw 0.2.66: Bode plot settle, CH2 range (0xB100 marker); fw 0.2.69: Display variant,
@@ -114,6 +115,7 @@ uint16 pc_glue_decim_spec_setting_word(void);    //fw 0.2.64: word 212, the Spec
 uint16 pc_glue_spectrum_setting_word(int i);     //settings sector words 208, 209 (scope_save_config_data)
 uint16 pc_glue_phosphor_setting_word(void);      //settings sector word 210 (scope_save_config_data)
 uint16 pc_glue_ui_setting_word(void);            //settings sector word 211 (scope_save_config_data)
+void   pc_glue_eye_setting_words(uint16 *w);     //fw 0.4.8: words 204..206, the CAN FD eye's core settings (one snapshot)
 //ui-type: the trigger menu's Type row (trig_ui.h; docs/plans/ui-rows.md section 2)
 uint32 pc_glue_trig_tw5(void);                   //the trigger stream's word period for the UI acquisition now, 5 ns units
 void   pc_glue_trig_ui_apply(void);              //the menu changed the row: the registers through fpga_trig_write (SET_TRIGGER2's path)

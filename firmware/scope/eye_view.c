@@ -44,6 +44,8 @@ static int16_t   ev_lut[2][256];
 static uint16_t  ev_pal[EYE_PAL_COUNT][256];     //canfd-render: the graded ramps (EYE_LEVELS steps, eye_palette)
 static uint16_t  ev_pal_classic[256];             //the Classic renderer's palette, as before canfd-render
 static eye_state ev;
+static eye_cfg   ev_boot;              //fw 0.4.8: the restored configuration until the engine is first used
+static uint8_t   ev_boot_set;
 
 static struct
 {
@@ -101,6 +103,8 @@ eye_state *eye_view_engine(void)
 
     eye_init(&ev, ev_map, ev_work, ev_edges, ev_cols);
     eye_cfg_defaults(&c, EYE_PROBE_DIFF);
+    if(ev_boot_set)
+      c = ev_boot;                      //fw 0.4.8: what the settings record held (eye_persist_restore)
     eye_set_cfg(&ev, &c);
     uint32 p;
 
@@ -111,6 +115,46 @@ eye_state *eye_view_engine(void)
   }
 
   return &ev;
+}
+
+void eye_view_settings_restore(const uint16_t *w)
+{
+  eye_persist_restore(w, &ev_boot);
+  ev_boot_set = 1;
+
+  if(evs.ready)
+    eye_set_cfg(&ev, &ev_boot);
+}
+
+//Also called from the power-off interrupt: no initialisation of the engine, no waiting
+void eye_view_settings_pack(uint16_t *w)
+{
+  eye_cfg c;
+
+  if(evs.ready)
+    c = ev.cfg;
+  else if(ev_boot_set)
+    c = ev_boot;
+  else
+    eye_cfg_defaults(&c, EYE_PROBE_DIFF);
+
+  eye_persist_pack(&c, w);
+}
+
+void eye_view_settings_defaults(void)
+{
+  eye_cfg c;
+
+  eye_cfg_defaults(&c, EYE_PROBE_DIFF);
+  ev_boot     = c;
+  ev_boot_set = 1;
+
+  if(evs.ready)
+  {
+    eye_set_cfg(&ev, &c);
+    eye_clear_map(&ev);
+    eye_clear_counts(&ev);
+  }
 }
 
 int eye_view_active(void)

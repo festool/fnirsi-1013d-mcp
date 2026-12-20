@@ -23,6 +23,11 @@ void       eye_view_new_data(void);        //a capture (UI or host) refilled the
 int        eye_view_display(void);         //the UI pass: fold a new capture, draw the trace area; 0 when not shown
 void       eye_view_exit(void);            //leave the view (the data stays readable until the next start or reset)
 int        eye_view_touch(void);           //canfd-ui: a touch in the trace area while shown (1 = taken)
+//fw 0.4.8: settings persistence (words 204..206 of the settings record; eye_core.h eye_persist_*). Before the engine is first
+//used the restored configuration waits in a copy that its lazy initialisation takes; the power-off save packs the live one
+void       eye_view_settings_restore(const uint16_t *w);   //boot: the words give the configuration (defaults for what is bad)
+void       eye_view_settings_pack(uint16_t *w);            //the words of the configuration now (EYE_PERSIST_WORDS)
+void       eye_view_settings_defaults(void);               //Restore default settings: the eye's configuration to the defaults
 void       eye_setup_run(void);            //canfd-ui: the setup page (eye_setup.c), modal until Back
 
 #endif

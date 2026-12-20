@@ -1366,6 +1366,9 @@ void pc_glue_settings_defaults(void)
   //fw 0.2.69: the Frequency response settings (words 219, 220, 213..215) back to their defaults
   bode_view_defaults();
 
+  //fw 0.4.8: the CAN FD eye's settings (words 204..206) too
+  eye_view_settings_defaults();
+
   //ui-type: the trigger Type row back to Edge (words 202 / 203); armed when the FPGA is up (the Settings screen's action)
   tui_defaults(&trig_ui);
   if(pc_ready)
@@ -2957,6 +2960,12 @@ uint16 pc_glue_ui_setting_word(void)
   return ui_word_ui(scopesettings.gridenable, spectrum_view(), pc_dec_peak);
 }
 
+//Settings sector words 204..206 (fw 0.4.8, one call: the power-off interrupt must not mix two states): the CAN FD eye's core settings (eye_core.h eye_persist_pack; eye_view.c)
+void pc_glue_eye_setting_words(uint16 *w)
+{
+  eye_view_settings_pack(w);
+}
+
 static void pc_ui_setting_restore(uint16 w)
 {
   uint8 grid, view, peak;
@@ -3126,6 +3135,9 @@ static void pc_ui_fix_settings(void)
 
   //fw 0.2.56: Grid and the spectrum's Display variant (word 211)
   pc_ui_setting_restore(settingsworkbuffer[PC_SETTING_WORD_UI]);
+
+  //fw 0.4.8: the CAN FD eye's core settings (words 204..206): per word marker, per field range; what is wrong defaults
+  eye_view_settings_restore(&settingsworkbuffer[PC_SETTING_WORD_EYE]);
 
   //fw 0.2.66: the Bode plot's sweep settings (words 219, 220); the mode itself is not restored
   bode_view_settings_restore(settingsworkbuffer[PC_SETTING_WORD_BODE0], settingsworkbuffer[PC_SETTING_WORD_BODE1],
