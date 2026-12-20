@@ -268,3 +268,9 @@ strip (x 0..1), the chips. Skin 0 and skin 1 renders are pixel-identical to befo
 track are unchanged (slider_ov_draw.c is shared with a host test that links no skin); right-column keys have text only, no LED, because they carry no state;
 ACQ with a second label line draws no LED bar (no room).
 
+
+### 12.1 v3 changes (`ui-restyle-shots/a_scope_normal_v3.png`)
+Bottom cards are now raised cards (LED socket + name on the face) with the value as its own recessed cell. Indicators (channel LEDs, RUN/STOP) sit in a
+small recessed socket with a glow, label and LED centred as a pair in the key (the RUN chip is a 26 px key). Right-column labels break at word
+boundaries and are centred (T / CURSOR, V / CURSOR, SAVE / PIC, AUTO / SET; MEASURES is shown as MEAS because the word does not fit the 51 px key
+in either font). The slider track and window box take slate colours through `sov_track_color` / `sov_window_color` (defaults unchanged; test_slider_ov passes).

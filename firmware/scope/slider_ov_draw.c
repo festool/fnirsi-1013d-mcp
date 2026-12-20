@@ -6,9 +6,13 @@
 #include "display_lib.h"
 #include "fnirsi_1013d_scope.h"
 
+//The track and window colours (a skin may change them; the defaults are the stock black and white)
+uint32 sov_track_color = BLACK_COLOR;
+uint32 sov_window_color = WHITE_COLOR;
+
 void sov_draw_row(void)
 {
-  display_set_fg_color(BLACK_COLOR);
+  display_set_fg_color(sov_track_color);
   display_fill_rect(SOV_X, SOV_Y, SOV_W, SOV_H);
 }
 
@@ -82,7 +86,7 @@ void sov_draw_window(int32 wx, int32 ww)
   int32 ml = (l > SOV_X) ? l - 1 : l, mr = (r < SOV_X + SOV_W - 1) ? r + 1 : r;
 
   //The margin: the track's top and bottom rows over the box and the columns beside it (on the track)
-  display_set_fg_color(BLACK_COLOR);
+  display_set_fg_color(sov_track_color);
   display_draw_horz_line(SOV_Y, (uint32)ml, (uint32)mr);
   display_draw_horz_line(SOV_Y + SOV_H - 1, (uint32)ml, (uint32)mr);
   if(ml < l)
@@ -91,7 +95,7 @@ void sov_draw_window(int32 wx, int32 ww)
     display_draw_vert_line((uint32)mr, SOV_Y, SOV_Y + SOV_H - 1);
 
   //The box
-  display_set_fg_color(WHITE_COLOR);
+  display_set_fg_color(sov_window_color);
   display_draw_horz_line(SOV_WIN_Y, (uint32)l, (uint32)r);
   display_draw_horz_line(SOV_WIN_Y + SOV_WIN_H - 1, (uint32)l, (uint32)r);
   display_draw_vert_line((uint32)l, SOV_WIN_Y, SOV_WIN_Y + SOV_WIN_H - 1);

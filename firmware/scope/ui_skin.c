@@ -228,7 +228,7 @@ void ui_skin_chip(uint32 x, uint32 y, uint32 w, uint32 h, uint32 block_w, uint32
     ui_skin_value_well(wx, y0 + 1, ww, h0 - 6, active);
 
     if(!ui_skin_chip_noled)
-      ui_skin_led(x + 5, y + fh - 8, block_w - 9, (block == BLACK_COLOR) ? 0x00606A76 : block);
+      ui_skin_led(x + 6, y + 22, block_w - 12, (block == BLACK_COLOR) ? 0x00606A76 : block);
     return;
   }
 
@@ -445,18 +445,28 @@ void ui_skin_ring(uint32 cx, uint32 cy, uint32 r_out, uint32 thick, uint32 pct, 
 //----------------------------------------------------------------------------------------------------------------------------------
 //Skin v2
 
+//An indicator: a small recessed socket (dark rim top-left, light rim bottom-right, deep floor) with a lit LED in it: a soft glow on the
+//face around the socket, the lamp as a gradient bar and a 1 px specular line along its top
 void ui_skin_led(uint32 x, uint32 y, uint32 w, uint32 colour)
 {
-  ui_skin_rrect(x - 1, y - 1, w + 2, 5, 2, SK2_RIM_DK, SK2_RIM_DK);                                  //groove
-  ui_skin_rrect(x, y, w, 3, 1, ui_skin_gloss_top(colour), colour);                                   //the light
-  display_set_fg_color(ui_skin_mix(SK2_WELL_B, colour, 70));                                         //glow: a dim row above the groove
-  display_draw_horz_line(y - 2, x + 1, x + w - 2);
+  uint32 glow = ui_skin_mix(SK2_FACE_B, colour, 46);
+
+  ui_skin_rrect(x - 4, y - 4, w + 8, 11, 5, glow, glow);
+  ui_skin_inset(x - 2, y - 2, w + 4, 7, 3, 0x0004060A, 0x000A0D12);
+  ui_skin_rrect(x, y, w, 3, 1, ui_skin_mix(colour, 0x00FFFFFF, 70), ui_skin_mix(colour, 0, 60));
+  display_set_fg_color(ui_skin_mix(colour, 0x00FFFFFF, 150));
+  display_draw_horz_line(y, x + 1, x + w - 2);
 }
 
 void ui_skin_led_v(uint32 x, uint32 y, uint32 h, uint32 colour)
 {
-  ui_skin_rrect(x - 1, y - 1, 5, h + 2, 2, SK2_RIM_DK, SK2_RIM_DK);
-  ui_skin_rrect(x, y, 3, h, 1, ui_skin_gloss_top(colour), colour);
+  uint32 glow = ui_skin_mix(SK2_FACE_B, colour, 46);
+
+  ui_skin_rrect(x - 4, y - 4, 11, h + 8, 5, glow, glow);
+  ui_skin_inset(x - 2, y - 2, 7, h + 4, 3, 0x0004060A, 0x000A0D12);
+  ui_skin_rrect(x, y, 3, h, 1, ui_skin_mix(colour, 0x00FFFFFF, 70), ui_skin_mix(colour, 0, 60));
+  display_set_fg_color(ui_skin_mix(colour, 0x00FFFFFF, 150));
+  display_draw_vert_line(x, y + 1, y + h - 2);
 }
 
 uint32 ui_skin_state_text(uint32 led)

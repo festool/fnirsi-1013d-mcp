@@ -3612,13 +3612,23 @@ void scope_draw_card(uint32 x, uint32 y, uint32 color, const char *name, const c
 
   if(ui_skin_on == 2)
   {
-    //Skin v2: an inset card (cached frame, copied) with the source colour as a small LED bar in the name block, the name in that colour
+    //Skin v2: a raised card (cached frame, copied) carrying the source's LED socket and the name on its face; the value sits in its own
+    //recessed cell carved into the card (a small inset fill)
     static uint16        store2[UI_CARD_W * UI_CARD_H];
     static ui_skin_cache cache2;
+    uint32               nw = ui_text_width(&font_2, name), wx = x + 14 + nw + 5;
 
-    ui_skin_cache_raised(&cache2, store2, UI_CARD_W, UI_CARD_H, 5, 2, SK2_CARD_T, SK2_CARD_B, SK2_PLOT, 1, 2);
+    ui_skin_cache_raised(&cache2, store2, UI_CARD_W, UI_CARD_H, 5, 2, SK2_FACE_T, SK2_FACE_B, SK2_PLOT, 0, 2);
     ui_skin_blit(&cache2, x, y);
-    ui_skin_led(x + 6, y + UI_CARD_H - 6, cw - 8, color);
+    ui_skin_led_v(x + 6, y + 5, 8, color);
+    ui_skin_value_well(wx, y + 2, x + UI_CARD_W - 5 - wx, 17, 0);
+
+    display_set_font(&font_2);
+    display_set_fg_color(ui_skin_led_text(color));
+    display_text(x + 14, y + 4, (int8 *)name);
+    display_set_fg_color(ui_card_no_value(value) ? UI_CARD_DIM_COLOR : WHITE_COLOR);
+    display_text(wx + 5, y + 4, (int8 *)value);
+    return;
   }
   else
   if(ui_skin_on)
