@@ -3300,6 +3300,19 @@ class Device:
             self.eye.clear_map()
         if eff & EYE.E_COUNTS_CLEARED:
             self.eye.clear_counts()
+        # fw 0.4.20 (pc_eye_defaults_rearm): the defaults on an open eye run Auto setup again, as after an exit and a start; levels, range,
+        # rates or phase in the same request are by hand and win; a running eye gets the preset too, a paused one keeps its acquisition
+        e = self.eye
+        if want.mask & EYE.M_DEFAULTS and not want.mask & (EYE.M_LEVELS | EYE.M_RANGE | EYE.M_RATES | EYE.M_PHASE) \
+                and e.state != EYE.ST_OFF:
+            c = replace(e.cfg)
+            if c.flags & EYE.FLAG_AUTO_OFF:
+                c.auto_status = 0
+            else:
+                if e.state == EYE.ST_RUNNING:
+                    self._eye_auto_preset()
+                c.auto_status = EYE.AUTO_PRESET | EYE.AUTO_MEASURING
+            e.set_cfg(c)
         return self._ok(req, self._eye_cfg_body(eff))
 
     def _cmd_eye_ctrl(self, req: P.Frame) -> P.Frame:

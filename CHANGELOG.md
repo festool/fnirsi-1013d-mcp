@@ -240,6 +240,14 @@ share one version from the first tag on. A release tag `vX.Y.Z` requires both to
   with a reason naming fw 0.4.19. C = Python bit for bit (worst record included). The page-1 overlay gains the `1/2` tag, so its pixels (and only the overlay's) differ from 0.4.18; Classic golden
   hash 0x3B7C80A1 and every eye render without the overlay are unchanged. The Study pages needed no change. Rendered on the host and opened (`docs/plans/quality-shots/install_0.4.19_*.png`);
   **nothing is benched on the panel or the bus** (`docs/plans/canfd-eye-render.md` section 24, Korean mirror in `docs/custom-features-ko.md`).
+- CAN FD eye: **Eye defaults re-runs Auto setup** (branch canfd-render, fw 0.4.20, protocol 1.42 unchanged, no wire change): the setup page's Eye defaults button and the host's `EYE_SET_CFG`
+  mask bit 12 (MCP `scope_canfd_eye_config defaults=true`) on an open eye gave the settings back (nominal phase, 700 mV, 100 mV, -1000 .. 3000 mV) but left Auto setup off: only an exit and a
+  start armed it, so a 5 Mb/s bus showed "N/A - rate mismatch", a closed eye (width 0.000 UI, margin -95 %) and the trigger the user had left. Now an accepted defaults request on a running or
+  paused eye sets the status to `PRESET | MEASURING` as a start does (levels, data rate, data phase and the trigger level are read again from the next captures); a running eye also gets the
+  acquisition preset (filter off, record, Auto trigger, 200 MS/s), a paused one keeps its acquisition. Levels, range, rates or phase in the same request are by hand and win (nothing armed);
+  Auto setup off (flags bit 1) stays off; defaults on an eye that is off change nothing more (the start arms it). The simulator mirrors it. Not benched
+  (`docs/plans/canfd-eye-render.md` section 25).
+- Firmware version 0.4.20 (`PC_FW_VERSION`; proto stays 1.42).
 - Firmware version 0.4.19 (`PC_FW_VERSION`; proto 1.42).
 - Firmware version 0.4.18 (`PC_FW_VERSION`; proto stays 1.41).
 - Firmware version 0.4.17 (`PC_FW_VERSION`; proto 1.41).

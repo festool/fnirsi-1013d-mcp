@@ -861,7 +861,8 @@ def _eye_result_dict(r: Any, cfg: Any, rate: bool = True, marks: bool = False, q
                            f"{cfg.data_bps} (no data phase seen: classic CAN, an idle bus or a record without frames; "
                            "no standard rate (1, 2, 4, 5, 8 Mb/s) within 5 % of the bit length; or the bus differs "
                            "from a data_bps set by hand). Set data_bps by hand with scope_canfd_eye_config, or "
-                           "defaults=true and start again to let Auto setup read it")
+                           "defaults=true to let Auto setup read it again (firmware 0.4.20 and later "
+                           "re-run it on the running eye; an older one needs an exit and a start)")
         elif state == "set_by_hand":
             caveats.append("auto setup: data_bps was set by hand while the rate was being read: it was not "
                            "checked against the bus")
@@ -3762,7 +3763,9 @@ def build_server(cfg: ServerConfig | None = None) -> tuple[FastMCP, Session]:
                                                     "later keep the bit rates in force and give everything that "
                                                     "depends on them (sample points, tolerance, mask width) the "
                                                     "preset of those rates, and hand the data rate back to Auto "
-                                                    "setup")] = False,
+                                                    "setup. Firmware 0.4.20 and later also run Auto setup again on an "
+                                                    "open (running) eye, as an exit and a start would, unless levels, "
+                                                    "range, rates or phase come in the same call")] = False,
         nominal_bps: Annotated[int | None, Field(description="arbitration (nominal) bit rate, 10,000 .. 2,000,000",
                                                  ge=10_000, le=2_000_000)] = None,
         data_bps: Annotated[int | None, Field(description="CAN FD data bit rate (0 = classic CAN), nominal .. 10 M; "
@@ -3887,7 +3890,10 @@ def build_server(cfg: ServerConfig | None = None) -> tuple[FastMCP, Session]:
         iso_fixed uses the ISO 11898-2:2016 Table 8 receive thresholds 0.5 / 0.9 V as its vertical extent). Auto setup (auto_setup, on by default) sets the acquisition and the levels at the
         next start from off, then reads data_bps from the bus (firmware 0.4.6 and later; the scope's setting is RAM
         only, so after a reboot it is the default 2 Mb/s again): a data_bps you set yourself is kept and only checked;
-        defaults=true gives the rate back to Auto setup. Setting levels, range, probe or defaults by hand while it
+        defaults=true gives the rate back to Auto setup and, from firmware 0.4.20, runs Auto setup again on an
+        open eye (running or paused; the acquisition preset only on a running one), so the eye comes back configured as after an
+        exit and a start; with levels, range, rates or phase in the same call those are by hand and Auto setup is not re-armed
+        (an older firmware needs an exit and a start). Setting levels, range, probe or defaults by hand while it
         measures ends it. Bit-rate presets (firmware 0.4.6 and later): giving nominal_bps / data_bps also moves the
         settings that depend on them (sample points, sample-point tolerance, mask half width and corner) to the preset
         of the new rates, except those set by hand (a value that differs from the preset); the answer's `preset` lists

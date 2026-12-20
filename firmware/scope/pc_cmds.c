@@ -2321,17 +2321,15 @@ void pc_eye_auto_preset(pc_session *s)
   pc_settings_track(s);
 }
 
-void pc_eye_ctrl(pc_session *s, uint8_t action)
+//fw 0.4.20: arms Auto setup on the open eye: the status goes to PRESET | MEASURING (the levels, the data rate, the phase and the
+//trigger level are read again from the next captures, as after a start), and a RUNNING eye gets the acquisition preset too
+//(a paused or finished one keeps its acquisition; the preset is not re-applied under it). Auto setup off (flags bit 1) leaves
+//the status 0. The engine's own state (levels known, rate evidence) is cleared by the defaults' COUNTS_CLEARED, and
+//MEASURING without LEVELS makes eye_set_cfg forget the levels
+static void pc_eye_auto_arm(pc_session *s, int preset)
 {
   eye_cfg  c;
-  uint8_t  was = pc_hal_eye_state()->state;
-  uint32_t effects;
-
-  pc_hal_eye_ctrl(action);
-
-  //canfd-render auto setup: only a start from off (not a resume) that opened the eye
-  if((action != EYE_A_START) || (was != EYE_ST_OFF) || (pc_hal_eye_state()->state == EYE_ST_OFF))
-    return;
+  uint32_t effects = 0;
 
   pc_hal_eye_cfg_get(&c);
 
@@ -2339,12 +2337,40 @@ void pc_eye_ctrl(pc_session *s, uint8_t action)
     c.auto_status = 0;
   else
   {
-    pc_eye_auto_preset(s);
+    if(preset)
+      pc_eye_auto_preset(s);
+
     c.auto_status = EYE_AUTO_PRESET | EYE_AUTO_MEASURING;
   }
 
-  effects = 0;
   pc_hal_eye_cfg_set(&c, effects);
+}
+
+void pc_eye_ctrl(pc_session *s, uint8_t action)
+{
+  uint8_t was = pc_hal_eye_state()->state;
+
+  pc_hal_eye_ctrl(action);
+
+  //canfd-render auto setup: only a start from off (not a resume) that opened the eye
+  if((action != EYE_A_START) || (was != EYE_ST_OFF) || (pc_hal_eye_state()->state == EYE_ST_OFF))
+    return;
+
+  pc_eye_auto_arm(s, 1);
+}
+
+//fw 0.4.20: the defaults (EYE_M_DEFAULTS: the touch setup page's Eye defaults, the host's EYE_SET_CFG) on an open eye put it
+//back into the auto-configured state, as an exit and a start would (before: the settings went back to the defaults but Auto
+//setup did not run again, so the nominal phase and the default levels stayed on a bus that needed the measured ones). Called
+//after pc_eye_cfg_apply accepted the request. Levels, range, rates or phase in the same request are by hand and win: no re-arm
+void pc_eye_defaults_rearm(pc_session *s, uint32_t mask)
+{
+  uint8_t st = pc_hal_eye_state()->state;
+
+  if(!(mask & EYE_M_DEFAULTS) || (mask & (EYE_M_LEVELS | EYE_M_RANGE | EYE_M_RATES | EYE_M_PHASE)) || (st == EYE_ST_OFF))
+    return;
+
+  pc_eye_auto_arm(s, st == EYE_ST_RUNNING);
 }
 
 static int h_eye_set_cfg(pc_session *s, const uint8_t *req, uint32_t len, uint8_t *resp, uint32_t *rl)
@@ -2362,6 +2388,8 @@ static int h_eye_set_cfg(pc_session *s, const uint8_t *req, uint32_t len, uint8_
   if(bad >= 0)
     return pc_error(s, PC_E_BAD_ARG, (uint16_t)bad, (bad == 0) ? "mask bits 0..12" : (bad == 4) ? "effects must be 0" :
                     "eye configuration field");
+
+  pc_eye_defaults_rearm(s, pc_get_u32(req));       //fw 0.4.20: the defaults on an open eye run Auto setup again
 
   *rl = pc_eye_cfg_body(resp, effects);
   return PC_OK;

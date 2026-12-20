@@ -464,6 +464,39 @@ def test_auto_rate_from_bus(scope_of, bus, expect):
         assert r.wfm_tested > 0 and r.verdict == E.V_PASS
 
 
+def test_defaults_on_a_running_eye_run_auto_setup_again(scope_of):
+    """fw 0.4.20 (pc_eye_defaults_rearm): defaults while the eye runs put it back into the auto-configured state, as an exit and a start
+    would: status PRESET | MEASURING, the acquisition preset (trigger Auto again), then the levels, the data rate and the data phase from
+    the bus. Levels / range / rates / phase in the same request are by hand: nothing is armed. A paused eye is armed, its acquisition kept."""
+    srv, scope = scope_of(eye_signal={"data_bps": 5_000_000, "noise_mv": 12})
+    c = start_and_poll(scope)
+    assert c.auto_status == LV and c.data_bps == 5_000_000 and c.phase == E.PHASE_DATA
+    scope.set_trigger(mode=2)                                   # the user's Normal
+    out = scope.eye_set_cfg(dataclasses.replace(c, mask=E.M_DEFAULTS, effects=0))
+    assert out.phase == E.PHASE_NOMINAL and out.threshold_mv == 700 and out.data_bps == 5_000_000
+    assert out.auto_status == E.AUTO_PRESET | E.AUTO_MEASURING
+    assert scope.get_trigger(cached=False).mode == 0
+    for _ in range(30):
+        scope.eye_result()
+        if not scope.eye_get_cfg().auto_status & E.AUTO_MEASURING:
+            break
+    c = scope.eye_get_cfg()
+    assert c.auto_status == LV and c.phase == E.PHASE_DATA and c.data_bps == 5_000_000, E.auto_status_describe(c.auto_status)
+    assert 850 <= c.threshold_mv <= 1150
+
+    out = scope.eye_set_cfg(dataclasses.replace(c, mask=E.M_DEFAULTS | E.M_LEVELS, effects=0, threshold_mv=800, hysteresis_mv=150,
+                                                band_lo_mv=600, band_hi_mv=1000))
+    assert not out.auto_status & E.AUTO_MEASURING and out.threshold_mv == 800
+
+    scope.eye_ctrl(E.A_PAUSE)
+    scope.set_trigger(mode=2)
+    out = scope.eye_set_cfg(dataclasses.replace(out, mask=E.M_DEFAULTS, effects=0))
+    assert out.auto_status == E.AUTO_PRESET | E.AUTO_MEASURING and scope.get_trigger(cached=False).mode == 2
+    scope.eye_ctrl(E.A_EXIT)
+    out = scope.eye_set_cfg(dataclasses.replace(out, mask=E.M_DEFAULTS, effects=0))
+    assert not out.auto_status & E.AUTO_MEASURING                # off: a start arms it
+
+
 def _poll_until(scope, srv, want, polls=40):
     for k in range(polls):
         scope.eye_result()

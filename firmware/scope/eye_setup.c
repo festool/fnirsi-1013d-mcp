@@ -24,6 +24,8 @@
 #include "eye_view.h"
 #include "eye_study.h"
 
+pc_session *pc_glue_session(void);       //pc_hal_scope.c (fw 0.4.20: the Eye defaults button re-arms Auto setup)
+
 extern DISPLAYDATA displaydata;          //display_lib.c: current buffers, colours, font
 
 static eye_cfg     es_cfg;
@@ -128,7 +130,8 @@ void eye_setup_run(void)
       if(ui_confirm(&ui_eye_dlg_defaults, 0))
       {
         ui_eye_defaults_req(&es_cfg, &req, &mask);
-        (void)pc_eye_cfg_apply(mask, 0, &req, &effects);
+        if(pc_eye_cfg_apply(mask, 0, &req, &effects) < 0)
+          pc_eye_defaults_rearm(pc_glue_session(), mask);   //fw 0.4.20: Auto setup runs again, as after an exit and a start
       }
 
       pc_hal_eye_cfg_get(&es_cfg);

@@ -40,7 +40,7 @@ uint32_t pc_auto_deadline_ms(uint32_t samples, uint32_t divider);
 #else
 #define PC_FW_VERSION_MMU ""
 #endif
-#define PC_FW_VERSION       "0.4.19" PC_FW_VERSION_MAP PC_FW_VERSION_MMU
+#define PC_FW_VERSION       "0.4.20" PC_FW_VERSION_MAP PC_FW_VERSION_MMU
 #endif
 
 //The build identity record (build_id.c, pc_ident.h; host tests: mock_hal.c)
@@ -509,6 +509,7 @@ void     pc_eye_ctrl(pc_session *s, uint8_t action);
 //trigger on the probe's channel (CH2 for probe CH2, else CH1) at its dominant edge (CANL falls, CANH and CH1 - CH2
 //rise) in Auto mode, 200 MS/s at time/div EYE_PRESET_TIMEBASE, RUN. A pending host single is abandoned (as RUN).
 void     pc_eye_auto_preset(pc_session *s);
+void     pc_eye_defaults_rearm(pc_session *s, uint32_t mask);   //fw 0.4.20: after an accepted EYE_M_DEFAULTS request on an open eye: Auto setup again
 void     pc_variant_init(uint16_t version, pc_variant *v);    //the word read, the fixed caps, the mismatch flag
 void     pc_variant_core_order(pc_variant *v);               //clears INTERLEAVE_UNVERIFIED when 0x33 confirmed the order at boot
 int      pc_decim_has(void);                                 //PC_DECIM_HAS_FIR | PC_DECIM_HAS_CAPSTAGES: what pc_decim_config gets

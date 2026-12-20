@@ -1176,3 +1176,34 @@ on the real fixtures including the worst record, all gate / hint / event rules, 
 **Not benched / limits.** Nothing was run on the scope or on a bus; every value above is from recorded captures on the host. The panel's fonts, layout and the touch cycle are unchecked. Absolute level accuracy is limited (above). The hint thresholds are fitted to a few bench sets (one bench, one cable, one transceiver
 type): `[meas]` thresholds are not standards. The ISO ranges apply to a transmitter's output under the standard's test load, a bus node is not that circuit. The swap and common-mode shift rules were not seen on real captures of a fault. A level step below 250 mV is not an event; a bus whose only traffic is sparse never reaches N/A.
 The raw worst record is kept while the gate is OK or collecting only. ISO 11898-2:2024 was not read.
+
+
+## 25. Eye defaults re-runs Auto setup (fw 0.4.20, protocol 1.42 unchanged; not benched)
+
+**Observed (fw 0.4.19, scope).** With the eye running on a 5 Mb/s bus, the setup page's **Eye defaults** gave nominal phase, 700 mV / 100 mV, range -1000 .. 3000 mV and the same rates back,
+but `auto_status` held only `PRESET | TRIGGER` (0x21): nothing measured again. The screen said "N/A - rate mismatch" / "Bit rate off: fixed clock used", the nominal phase folded the 5 Mb/s
+data edges into a closed eye (width 0.000 UI, margin -95 %, BAD). An exit and a start gave phase data, threshold 1.23 V, hysteresis 0.23 V, range -1100 .. 3600 mV, GOOD.
+
+**Cause.** Auto setup is armed in exactly one place: `pc_eye_ctrl` (`pc_cmds.c`) on a **start from off** (`EYE_A_START`, state before OFF, state after not OFF): the acquisition preset
+(`pc_eye_auto_preset`) and `auto_status = PRESET | MEASURING`; `eye_set_cfg` then forgets the levels (`MEASURING` without `LEVELS`) and `auto_measure` / `auto_rate_step` run on the next
+captures. `EYE_M_DEFAULTS` goes through `pc_eye_cfg_apply` -> `eye_cfg_merge`, which only ends things: it keeps the engine's status, drops `MEASURING | LEVELS | NO_SIGNAL | MASK_WARN | RATE_FAIL`
+and sets the map and counters to be cleared (the status that is left is the old `PRESET | TRIGGER`). Nothing in that path touches the acquisition: the trigger (mode, level, record) stays as
+the user left it, so a trigger mode of Normal stays Normal (the T chip is `scopesettings.triggermode`; only a start writes Auto there). The "Trigger set" in the status was the old bit.
+
+**Change.** `pc_eye_defaults_rearm(s, mask)` (`pc_cmds.c`), called after an accepted request by the on-device defaults (`eye_setup.c`) and by `h_eye_set_cfg` (the host): when the mask has
+`EYE_M_DEFAULTS`, none of `LEVELS | RANGE | RATES | PHASE` (those are by hand and win, their own cancel rules stay), and the eye is not OFF, it does what a start does through the shared
+`pc_eye_auto_arm`: status `PRESET | MEASURING` (or 0 with Auto setup off), and `pc_eye_auto_preset` when the eye is RUNNING (a paused or finished eye keeps its acquisition: the preset would
+restart the scope under it). `pc_eye_ctrl` uses the same helper, so a start and a re-arm cannot drift apart. No wire field, no protocol minor; the simulator does the same in
+`_cmd_eye_set_cfg`.
+
+**What stays.** The rates in force stay (as since 0.4.6), `rate_hand` and the hand flags are cleared by the defaults as before, hand-set settings in the same request cancel as before,
+a defaults request that the merge refuses writes nothing and arms nothing, and defaults on an eye that is off only change the settings (the next start arms Auto setup).
+
+**Tests.** `test_session.c` `test_eye_defaults_rearm`: a 500 kb/s / 5 Mb/s bus (synthetic frames at 200 MS/s, not a recording) read by Auto setup after a start (levels, 5 Mb/s, phase data, threshold about 1 V); the
+touch path (`ui_eye_defaults_req` + `pc_eye_cfg_apply` + `pc_eye_defaults_rearm`) with the trigger left on Normal: status `PRESET | MEASURING`, trigger Auto, preset applied, then the next captures reach
+`PRESET | LEVELS | TRIGGER`, phase data, 5 Mb/s, threshold and hysteresis from the bus; the host's `EYE_SET_CFG` defaults the same; defaults with levels in the same request arm nothing; a paused eye is armed
+and its acquisition untouched; Auto setup off stays 0. Before the change 15 of these checks fail (status 0x21 stays, trigger 2, phase nominal). mcp: `test_canfd_eye_sim.py`
+`test_defaults_on_a_running_eye_run_auto_setup_again` (simulator, same rules).
+
+**Not verified.** Nothing ran on the scope: the on-device Eye defaults button's confirm dialog, the screen after it and the real acquisition restart are untested; on a real bus the rate read takes
+about the same captures as after a start (a few seconds).

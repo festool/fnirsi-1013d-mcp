@@ -8445,3 +8445,11 @@ Bottom button row untouched. All texts English ASCII (the font has no Hangul), t
 The page-1 overlay gained the `1/2` tag: only overlay pixels changed (`test_screen_overlay_dims_to_a_sixteenth` compares the margin below the tag); the Classic golden hash 0x3B7C80A1 and all eye renders without the overlay are unchanged. Study pages: no statement became wrong, no change.
 Host renders `docs/plans/quality-shots/install_0.4.19_*.png` (opened). **Not benched**: nothing on the panel or a bus (layout, fonts, touch cycle, thresholds on other cables / transceivers, the swap and common-mode rules on a real fault).
 
+## 126. CAN FD eye: Eye defaults re-runs Auto setup (branch canfd-render, fw 0.4.20, protocol 1.42 unchanged)
+
+**Rule**: Auto setup is armed by `pc_eye_auto_arm` (`pc_cmds.c`) only: a start from off (`pc_eye_ctrl`) and an accepted `EYE_M_DEFAULTS` request on an open eye (`pc_eye_defaults_rearm`, called by the
+on-device Eye defaults in `eye_setup.c` and by `h_eye_set_cfg`). Do not re-arm inside `eye_cfg_merge` (pure; it does not know whether the eye is open and has no way to touch the acquisition). Levels,
+range, rates or phase in the same request are by hand: no re-arm (`EYE_M_LEVELS | RANGE | RATES | PHASE`). A running eye also gets `pc_eye_auto_preset`; a paused / finished one does not (the preset
+restarts the scope). Auto setup off (flags bit 1) leaves the status 0. A new path that applies `EYE_M_DEFAULTS` must call `pc_eye_defaults_rearm` after `pc_eye_cfg_apply` returns -1; the simulator's
+`_cmd_eye_set_cfg` mirrors it. Trigger mode (`scopesettings.triggermode`) is only written by the preset, never by `eye_cfg_merge`. Test `test_session.c` `test_eye_defaults_rearm`; plan section 25.
+

@@ -6569,6 +6569,223 @@ static void test_eye_auto_preset(void)
   T_EQ(r.h.status, 0);
 }
 
+//fw 0.4.20: Eye defaults (the touch setup page's button, the host's EYE_SET_CFG mask bit 12) on an open eye put it back into the
+//auto-configured state: Auto setup measures again (status PRESET | MEASURING, the acquisition preset on a running eye, the trigger
+//mode back to Auto), the levels, the data rate and the data phase are found again from the bus. Before, the settings went to
+//the defaults (nominal phase, 700 mV) and nothing read the bus again: the 5 Mb/s data edges folded into a closed eye.
+//The bus: 500 kb/s nominal, 5 Mb/s data, a dominant bit 2000 mV, 200 MS/s (the shape test_eye.c's rate_capture renders)
+static uint32_t dr_lcg = 1;
+
+static uint32_t dr_rnd(void)
+{
+  dr_lcg = dr_lcg * 1664525u + 1013904223u;
+  return dr_lcg >> 16;
+}
+
+//One record: two frames (10 nominal, 240 data, 6 nominal bits) of 400 / 40 samples a bit, rise 6 samples, +-20 mV noise; the
+//CH1 code is 128 + mV / 20, the eye's LUT is the inverse
+static void dr_capture(uint32_t seed, double t0)
+{
+  static uint8_t ch1[16000], ch2[16000];
+  static int16_t lut[256];
+  static const int nb[2][3] = { { 10, 240, 6 }, { 10, 240, 6 } };
+  int      fr, i, k;
+  double   t_bit = 0;
+  int      bit_end[600], bit_val[600], nbits = 0;
+  uint32_t last = 0, run = 0;
+  uint32_t n = 16000;
+
+  dr_lcg = seed;
+
+  //the bit list: idle 10 nominal bits (recessive), then per frame SOF, nominal, data, tail, idle
+  for(fr = 0; fr < 2; fr++)
+  {
+    double dur;
+    int    ph;
+
+    t_bit += 400.0 * 10;
+    bit_end[nbits] = (int)t_bit; bit_val[nbits++] = 0;
+    t_bit += 400.0;
+    bit_end[nbits] = (int)t_bit; bit_val[nbits++] = 1;                      //SOF, dominant
+    last = 1; run = 1;
+
+    for(ph = 0; ph < 3; ph++)
+      for(k = 0; k < nb[fr][ph]; k++)
+      {
+        uint32_t bit = (dr_rnd() & 1);
+
+        dur = (ph == 1) ? 40.0 : 400.0;
+        if((bit == last) && (run == 5))
+          bit ^= 1;
+        run  = (bit == last) ? run + 1 : 1;
+        last = bit;
+        t_bit += dur;
+        if(nbits < 600)
+        {
+          bit_end[nbits] = (int)t_bit; bit_val[nbits++] = (int)bit;
+        }
+      }
+  }
+  t_bit += 4000.0;
+  bit_end[nbits] = (int)t_bit; bit_val[nbits++] = 0;
+
+  for(i = 0; i < 256; i++)
+    lut[i] = (int16_t)((i - 128) * 20);
+
+  {
+    int    kk = 0;
+    double from = 0, to, edge_t = -1e9;
+    int    prev = 0;
+
+    for(i = 0; i < (int)n; i++)
+    {
+      double t = t0 + i, lvl;
+      long   c;
+
+      while((kk < nbits) && (t >= bit_end[kk]))
+      {
+        prev = bit_val[kk];
+        kk++;
+
+        if((kk < nbits) && (bit_val[kk] != prev))
+        {
+          edge_t = bit_end[kk - 1];
+          from   = prev * 2000.0;
+        }
+      }
+
+      to  = ((kk < nbits) ? bit_val[kk] : 0) * 2000.0;
+      lvl = (t - edge_t < 6.0) ? from + (to - from) * (t - edge_t) / 6.0 : to;
+      lvl += 20.0 * ((double)(int)(dr_rnd() & 1023) / 512.0 - 1.0);
+      c = (long)(128.5 + lvl / 20.0);      //(lvl > -2500: positive, the cast rounds)
+      ch1[i] = (uint8_t)((c < 1) ? 1 : (c > 254) ? 254 : c);
+      ch2[i] = 128;
+    }
+  }
+
+  eye_add_capture(mock_eye(), ch1, ch2, n, 5000, lut, lut);
+}
+
+//Captures until Auto setup is done (MEASURING cleared); returns the number added, max if it never ended
+static uint32_t dr_until_done(uint32_t max, uint32_t seed)
+{
+  uint32_t k;
+
+  for(k = 0; k < max; k++)
+  {
+    dr_capture(seed + k, (double)((k % 5) * 3300));
+
+    if(!(mock_eye()->cfg.auto_status & EYE_AUTO_MEASURING))
+      return k + 1;
+  }
+
+  return max;
+}
+
+static void test_eye_defaults_rearm(void)
+{
+  uint8_t  b[EYE_CFG_LEN], q[4] = { EYE_A_EXIT, 0, 0, 0 };
+  resp_t   r;
+  eye_cfg  c, req_c;
+  uint32_t mask, effects;
+  uint8_t  lv = EYE_AUTO_PRESET | EYE_AUTO_LEVELS | EYE_AUTO_TRIGGER;
+
+  setup(PC_FW_FPGA_VERSION);
+  req(PC_CMD_EYE_CTRL, q, 4);
+  r = req(PC_CMD_EYE_GET_CFG, 0, 0);
+  memcpy(b, r.p, EYE_CFG_LEN);
+  pc_put_u32(b, EYE_M_DEFAULTS | EYE_M_PROBE); b[17] = EYE_PROBE_DIFF;
+  r = req(PC_CMD_EYE_SET_CFG, b, EYE_CFG_LEN);
+  T_EQ(r.h.status, 0);
+
+  //Defaults while the eye is OFF: nothing to re-arm (a start arms it)
+  T_EQ(r.p[63] & EYE_AUTO_MEASURING, 0);
+
+  //A start from off arms Auto setup; the bus (5 Mb/s data) is read: levels, the data rate, the data phase
+  q[0] = EYE_A_START;
+  r = req(PC_CMD_EYE_CTRL, q, 4);
+  T_EQ(r.p[0], EYE_ST_RUNNING);
+  T_TRUE(dr_until_done(300, 100) < 300);
+  pc_hal_eye_cfg_get(&c);
+  T_EQ(c.auto_status & lv, lv);
+  T_EQ(c.data_bps, 5000000); T_EQ(c.phase, EYE_PHASE_DATA);
+  T_TRUE((c.threshold_mv > 950) && (c.threshold_mv < 1050));
+
+  //The user changes the trigger to Normal; Eye defaults on the touch setup page (ui_eye_defaults_req, pc_eye_cfg_apply,
+  //pc_eye_defaults_rearm as eye_setup.c calls them): the settings are the defaults, Auto setup is armed again
+  mock.trg.ui_mode = 2; mock.trg.total = 3000; mock.tb.timeperdiv = 10; mock.ui_run = 0;
+  pc_hal_eye_cfg_get(&c);
+  ui_eye_defaults_req(&c, &req_c, &mask);
+  T_EQ(pc_eye_cfg_apply(mask, 0, &req_c, &effects), -1);
+  pc_eye_defaults_rearm(&S, mask);
+  pc_hal_eye_cfg_get(&c);
+  T_EQ(c.phase, EYE_PHASE_NOMINAL); T_EQ(c.threshold_mv, 700); T_EQ(c.data_bps, 5000000);
+  T_EQ(c.auto_status, EYE_AUTO_PRESET | EYE_AUTO_MEASURING);
+  T_EQ(mock.trg.ui_mode, 0); T_EQ(mock.trg.total, EYE_PRESET_TOTAL); T_EQ(mock.tb.timeperdiv, EYE_PRESET_TIMEBASE);
+  T_EQ(mock.ui_run, 1);
+  r = req(PC_CMD_EYE_GET_CFG, 0, 0);
+  T_EQ(r.p[63], EYE_AUTO_PRESET | EYE_AUTO_MEASURING);
+
+  //The captures that follow: levels, trigger level, the rate on the bus, the data phase
+  T_TRUE(dr_until_done(300, 900) < 300);
+  pc_hal_eye_cfg_get(&c);
+  T_EQ(c.auto_status & lv, lv); T_EQ(c.auto_status & EYE_AUTO_MEASURING, 0);
+  T_EQ(c.data_bps, 5000000); T_EQ(c.phase, EYE_PHASE_DATA);
+  T_TRUE((c.threshold_mv > 950) && (c.threshold_mv < 1050));
+  T_TRUE((c.hysteresis_mv > 190) && (c.hysteresis_mv < 210));
+
+  //The host's defaults (EYE_SET_CFG mask bit 12) on the running eye do the same
+  r = req(PC_CMD_EYE_GET_CFG, 0, 0);
+  memcpy(b, r.p, EYE_CFG_LEN);
+  mock.trg.ui_mode = 2;
+  pc_put_u32(b, EYE_M_DEFAULTS); pc_put_u32(b + 4, 0);
+  r = req(PC_CMD_EYE_SET_CFG, b, EYE_CFG_LEN);
+  T_EQ(r.h.status, 0); T_EQ(r.p[63], EYE_AUTO_PRESET | EYE_AUTO_MEASURING); T_EQ(r.p[16], EYE_PHASE_NOMINAL);
+  T_EQ(mock.trg.ui_mode, 0);
+  T_TRUE(dr_until_done(300, 1700) < 300);
+  pc_hal_eye_cfg_get(&c);
+  T_EQ(c.auto_status & lv, lv); T_EQ(c.phase, EYE_PHASE_DATA);
+
+  //Levels (or range, rates, phase) by hand in the same request win: nothing is armed, the measuring stays ended (CANCELLED)
+  r = req(PC_CMD_EYE_GET_CFG, 0, 0);
+  memcpy(b, r.p, EYE_CFG_LEN);
+  pc_put_u32(b, EYE_M_DEFAULTS | EYE_M_LEVELS); pc_put_u32(b + 4, 0);
+  pc_put_u16(b + 20, 800); pc_put_u16(b + 22, 150); pc_put_u16(b + 24, 600); pc_put_u16(b + 26, 1000);
+  r = req(PC_CMD_EYE_SET_CFG, b, EYE_CFG_LEN);
+  T_EQ(r.h.status, 0); T_EQ(r.p[63] & EYE_AUTO_MEASURING, 0);
+  pc_hal_eye_cfg_get(&c);
+  T_EQ(c.threshold_mv, 800);
+
+  //Auto setup stays as the user left it when the eye is paused: armed (the next captures measure) but the acquisition is not touched
+  q[0] = EYE_A_PAUSE; req(PC_CMD_EYE_CTRL, q, 4);
+  mock.trg.total = 3000; mock.trg.ui_mode = 2;
+  pc_hal_eye_cfg_get(&c);
+  ui_eye_defaults_req(&c, &req_c, &mask);
+  T_EQ(pc_eye_cfg_apply(mask, 0, &req_c, &effects), -1);
+  pc_eye_defaults_rearm(&S, mask);
+  pc_hal_eye_cfg_get(&c);
+  T_EQ(c.auto_status, EYE_AUTO_PRESET | EYE_AUTO_MEASURING);
+  T_EQ(mock.trg.total, 3000); T_EQ(mock.trg.ui_mode, 2);
+
+  //Auto setup off: the defaults turn it back on (flags bit 1 is a default 0), as before; with the flag kept (PERSIST in the same
+  //request) the status stays 0
+  q[0] = EYE_A_EXIT; req(PC_CMD_EYE_CTRL, q, 4);
+  pc_hal_eye_cfg_get(&c);
+  c.flags |= EYE_FLAG_AUTO_OFF;
+  pc_hal_eye_cfg_set(&c, 0);
+  q[0] = EYE_A_START; req(PC_CMD_EYE_CTRL, q, 4);
+  r = req(PC_CMD_EYE_GET_CFG, 0, 0);
+  memcpy(b, r.p, EYE_CFG_LEN);
+  pc_put_u32(b, EYE_M_DEFAULTS | EYE_M_PERSIST); pc_put_u32(b + 4, 0);
+  r = req(PC_CMD_EYE_SET_CFG, b, EYE_CFG_LEN);
+  T_EQ(r.h.status, 0); T_EQ(r.p[63], 0); T_EQ(r.p[53] & EYE_FLAG_AUTO_OFF, EYE_FLAG_AUTO_OFF);
+
+  q[0] = EYE_A_EXIT; req(PC_CMD_EYE_CTRL, q, 4);
+  pc_put_u32(b, EYE_M_DEFAULTS | EYE_M_PROBE); b[17] = EYE_PROBE_DIFF; b[53] = 0;
+  r = req(PC_CMD_EYE_SET_CFG, b, EYE_CFG_LEN);
+  T_EQ(r.h.status, 0);
+}
+
 //canfd-ui: the touch controls and the host meet in one configuration and one state. A touch step is ui_eye_step's
 //request through pc_eye_cfg_apply (what EYE_SET_CFG runs): GET_CFG shows it at once; the host's change is what the next
 //touch step starts from (no copy on the touch side); a refused touch step writes nothing. Touch start / pause / exit
@@ -6699,6 +6916,7 @@ int main(int argc, char **argv)
   test_eye_cmds();
   test_eye_quality_cmds();
   test_eye_auto_preset();
+  test_eye_defaults_rearm();
   test_eye_auto_rate();
   test_eye_touch_path();
   test_trigger();
