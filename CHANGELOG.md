@@ -124,6 +124,14 @@ share one version from the first tag on. A release tag `vX.Y.Z` requires both to
   MCP config) is set by a RANGE request that moves the range off the probe's defaults and cleared by the defaults. Threshold,
   band and mask do not depend on the range. The note adds `range auto` when the line has room (the trigger text makes way).
   Tests: buses of 2.3 / 2.97 / 4.0 V in the simulator, C = Python. Host tests only; not benched.
+- CAN FD eye level watch (branch canfd-render, fw 0.4.12, bench 2026-12-20: a termination taken off while the eye ran moved
+  the dominant level from 2.38 to 2.97 V and the levels measured at the start no longer fit; no protocol change): every 2nd capture
+  the bus levels are estimated again (the start's histogram estimate); levels more than 15 % of the swing from the
+  configuration's in 3 windows in a row are measured again (threshold, hysteresis, band, trigger level, the mask and the range
+  unless by hand, map and counters cleared, 8 captures of rest; note `re-measured levels`, `rate_why` 5). The estimate itself was
+  checked on 40 real open-bus captures (dominant 2.98 V from the first capture) and is unchanged. Real-capture fixture, buses
+  of 2.3 / 2.97 / 4.0 V mid-run in the simulator, C = Python. Host tests only; not benched.
+- Firmware version 0.4.12 (`PC_FW_VERSION`; proto stays 1.37).
 - Firmware version 0.4.11 (`PC_FW_VERSION`; proto stays 1.37).
 - Firmware version 0.4.10 (`PC_FW_VERSION`; proto stays 1.37; the string is NUL-padded text in a 16-byte field, no numeric encoding).
 - Firmware version 0.4.9 (`PC_FW_VERSION`; proto stays 1.37).

@@ -541,3 +541,54 @@ combinations), `test_canfd_eye.py` (`test_auto_setup_matches_c` with the new bus
 **To check on the panel**: the RPi with one termination off: after the start the note ends in `range auto`, the dominant rail
 is well inside the picture and the eye passes; set a range by hand (MCP `range_mv`), exit and start again: the range stays and
 the threshold still follows the bus.
+
+## 17. Level watch: bus levels measured again while running (fw 0.4.12; not benched)
+
+**Bench 2026-12-20 (RPi, 2 Mb/s)**: with one termination off the dominant differential level is 2.97 V (2.38 V with both ends
+terminated). The first observation (the rail at the top edge of -1000 .. 3000 mV) was not a fault of the levels measurement:
+Auto setup measures the levels once, at the start, and the termination was taken off after that. A later start with the
+terminated bus gave threshold 1199 mV, mask 1199 +- 340 mV, range -1100 .. 3500 mV, which fit the 2.38 V bus exactly ((0.08 +
+2.38) / 2); the 0.4.11 screenshots show the same rail positions.
+
+**The estimate is not at fault** (checked with the 40 real captures of the open bus, `glowdata/2M_oneterm_2026-12-20`, and
+three of them kept as the test fixture `mcp/tests/fixtures/eye_2M_oneterm_3caps.npz`): every capture alone gives recessive 62 ..
+67 mV and dominant 2974 .. 2981 mV (`eye_two_levels` on the 16 mV histogram), also the first one, also 1, 2, 4 or all 40 captures
+through the engine: threshold 1520 mV, hysteresis 292, mask 1520 +- 437, range -1400 .. 4500, trigger code 225 (C = Python on the
+same data). The histogram of the open bus has the recessive and dominant peaks (20 % of the samples at 2.97 V) and the small
+steps (0.78 V, 1.97 V: the ACK driven by another transmitter, reflections), about 2 % of the samples each: the second level is
+the one that maximises mass x distance^2, so a mid step with a few percent never wins against a dominant level with 20 %. No
+false change on 340 real captures (the 2 Mb/s open bus above, the 300 captures of the 8 Mb/s bus of the glow A/B).
+
+**What changed**: `level_watch` (eye_core.c; `_level_watch` in canfd_eye.py), the same structure as the rate watch:
+
+- Runs when the levels were measured (LEVELS, not MEASURING: after the data rate decided) and Auto setup is on, on every 2nd
+  capture (`EYE_LVWATCH_EVERY`): the capture's histogram and the start's `eye_two_levels`. The cost is the 16k-sample
+  histogram (the same loop as the start's, now shared: `level_hist`) plus the 512-bin window sums.
+- The levels the configuration holds are derived from it, threshold +- 5 x hysteresis (Auto setup's relation: hysteresis a tenth
+  of the swing). A level that is more than **15 % of the swing** (at least 100 mV) away from it is a different bus. **Three windows
+  in a row** (`EYE_LVWATCH_CONFIRM`), each within that distance of the mean of the others, confirm it; a window that agrees with the
+  configuration, or has no two levels (an idle gap), starts the count again. One window of a burst or of another node's
+  level changes nothing.
+- On confirmation (the mean of the three): `eye_auto_levels` as at the start: threshold, hysteresis, band, trigger level (the
+  trigger channel's codes, `auto_trig_new`), the mask unless by hand (`EYE_FLAG_MASK_HAND`, then MASK_WARN as always), the
+  range unless by hand (`EYE_FLAG_RANGE_HAND`, section 16); map and counters cleared; `rate_why` = `EYE_RATE_WHY_RELV` (5,
+  info; MCP name `levels_re_measured`) unless the rate failed (it keeps its words); `EYE_LVWATCH_COOL` = 8 captures of rest.
+- Levels set by hand (a LEVELS request clears the LEVELS status) or Auto setup off end the watch.
+- The note: `Auto setup: Th 1.52 V, hyst 0.29 V, re-measured levels, data 2M (auto), mask auto` (the trigger and phase text give
+  way; with the mask warning the data text too; at most 88 characters in every combination, tested). The data rate is kept
+  (the rate watch has its own).
+
+**Tests**: C `test_level_watch` (1.4 V bus then 2.4 V: measured again after the confirming windows with threshold, range, mask,
+trigger, cleared counts and cooldown; the same bus, a two-window disturbance, levels / range / mask by hand, Auto off: nothing),
+`test_ui` (the note), Python `test_level_watch_matches_c` (2.3 -> 2.97, 2.3 -> 4.0, 2.97 -> 2.3 V: C = Python bit for bit),
+`test_auto_levels_on_real_one_termination_bus` and `test_level_watch_on_the_real_bus_after_a_terminated_start` (the real
+captures), simulator `test_level_watch_follows_a_bus_whose_levels_change` (2.3 -> 2.97 -> 2.3 V mid-run, hand-set range and
+mask stay).
+
+**Limits**: a bus that alternates between two level sets (two nodes with different drivers) gives windows that do not agree
+with each other and is left as measured. A change smaller than 15 % of the swing is not followed. A bus whose dominant level
+is above the scope's vertical range reads clipped and the levels follow the clipped value. Not benched.
+
+**To check on the panel**: start with both terminations, take one off while the eye runs: within a few seconds the note says
+`re-measured levels`, threshold about 1.5 V, range about -1.4 .. 4.5 V, the map starts again and the eye passes; put it back:
+the same the other way. With a range or mask set by hand they stay.

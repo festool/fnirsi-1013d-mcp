@@ -115,6 +115,7 @@
 #define EYE_RATE_WHY_SNAP  2          //no standard rate within 5 % of what the intervals say
 #define EYE_RATE_WHY_HAND  3          //the estimate differs from the data rate set by hand (kept)
 #define EYE_RATE_WHY_REEST 4          //fw 0.4.9: not a failure: the running watch found another data rate and replaced it
+#define EYE_RATE_WHY_RELV  5          //fw 0.4.12: not a failure: the level watch found other bus levels and measured them again
 //fw 0.4.9, the rate watch: after the first decision (levels set, measuring ended, Auto setup on, a data phase configured) every
 //EYE_WATCH_EVERY-th capture feeds a second estimate. A window ends when it decides (eye_rate_pick) or after EYE_RATE_MAX_N
 //intervals / EYE_RATE_GIVEUP captures without one. A standard rate other than the configured one in EYE_WATCH_CONFIRM windows
@@ -124,6 +125,17 @@
 #define EYE_WATCH_EVERY    2
 #define EYE_WATCH_CONFIRM  2
 #define EYE_WATCH_COOL     8
+//fw 0.4.12, the level watch: after the first decision every EYE_LVWATCH_EVERY-th capture's histogram gives the two bus levels
+//again (the estimate of the start, eye_two_levels). A recessive or dominant level more than EYE_LVWATCH_PCT % of the swing
+//(at least EYE_LVWATCH_MIN_MV) from the one the configuration holds (threshold +- 5 x hysteresis) in EYE_LVWATCH_CONFIRM
+//windows in a row, within that distance of each other, are measured again as at the start (eye_auto_levels: threshold, band,
+//mask, trigger and, unless by hand, range; map and counters cleared); then EYE_LVWATCH_COOL captures of rest. Levels set by
+//hand end the watch (the LEVELS status goes with them).
+#define EYE_LVWATCH_EVERY   2
+#define EYE_LVWATCH_CONFIRM 3
+#define EYE_LVWATCH_COOL    8
+#define EYE_LVWATCH_PCT     15
+#define EYE_LVWATCH_MIN_MV  100
 //Acquisition preset (pc_cmds.c pc_eye_ctrl): 200 MS/s (time/div index 28, 500 ns/div), filter off, the longest
 //record, a short pretrigger, Auto trigger mode (records keep coming without traffic or with a wrong level: the eye
 //aligns on its own clock, not on the trigger), the trigger channel's dominant edge, RUN
@@ -289,6 +301,12 @@ typedef struct
   uint32_t watch_caps;
   uint8_t  watch_miss;
   uint8_t  watch_cool;
+
+  //fw 0.4.12: the level watch: the disagreeing windows in a row, the sums of their levels (mV), the captures to wait
+  uint8_t  lvw_n;
+  uint8_t  lvw_cool;
+  int32_t  lvw_lo;
+  int32_t  lvw_hi;
 } eye_state;
 
 typedef struct

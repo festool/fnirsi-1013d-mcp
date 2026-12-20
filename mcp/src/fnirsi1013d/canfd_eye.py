@@ -83,9 +83,13 @@ AUTO_NOSIG_CAPS, AUTO_GIVEUP = 8, 64
 #: auto setup P3 (eye_core.h EYE_RATE_*): the data rate from the data phase's edge intervals
 RATE_STD = (1_000_000, 2_000_000, 4_000_000, 5_000_000, 8_000_000)
 RATE_MIN_N, RATE_MAX_N, RATE_GIVEUP, RATE_SNAP_PPM, RATE_MIN_PS = 64, 512, 128, 50_000, 100_000
-RATE_WHY_NONE, RATE_WHY_FEW, RATE_WHY_SNAP, RATE_WHY_HAND, RATE_WHY_REEST = 0, 1, 2, 3, 4
+RATE_WHY_NONE, RATE_WHY_FEW, RATE_WHY_SNAP, RATE_WHY_HAND, RATE_WHY_REEST, RATE_WHY_RELV = 0, 1, 2, 3, 4, 5
 RATE_WHY_NAMES = {RATE_WHY_FEW: "few_data_edges", RATE_WHY_SNAP: "no_standard_rate", RATE_WHY_HAND: "differs_from_hand_set",
-                  RATE_WHY_REEST: "re_estimated"}
+                  RATE_WHY_REEST: "re_estimated", RATE_WHY_RELV: "levels_re_measured"}
+#: fw 0.4.12, the level watch (eye_core.h EYE_LVWATCH_*): every LVWATCH_EVERY-th capture's histogram gives the two bus levels
+#: again; a level more than LVWATCH_PCT % of the swing (at least LVWATCH_MIN_MV) off the configuration's (threshold +- 5 x
+#: hysteresis) in LVWATCH_CONFIRM windows in a row, within that distance of each other, is measured again as at the start
+LVWATCH_EVERY, LVWATCH_CONFIRM, LVWATCH_COOL, LVWATCH_PCT, LVWATCH_MIN_MV = 2, 3, 8, 15, 100
 #: fw 0.4.9, the rate watch (eye_core.h EYE_WATCH_*): after the first decision every WATCH_EVERY-th capture feeds a second
 #: estimate; WATCH_CONFIRM windows in a row that name another standard rate replace a rate not set by hand (else only
 #: flag it); WATCH_COOL captures of waiting after a change
@@ -865,6 +869,7 @@ class EyeEngine:
         self.auto_trig_new = 0
         self.rate_why = RATE_WHY_NONE   # P3: why the data rate could not be read (the screen's line; not compared with C)
         self.clear_counts()
+        self.relv = 0    # fw 0.4.12: how many times the level watch measured the levels again (simulator and tests)
         self.reest = 0   # fw 0.4.9: how many times the rate watch replaced the data rate (simulator and tests; not on the wire)
 
     def clear_map(self) -> None:
@@ -895,6 +900,7 @@ class EyeEngine:
         self.rate = RateAcc()
         self.watch = RateAcc()
         self.watch_caps = self.watch_miss = self.watch_cool = 0
+        self.lvw_n = self.lvw_cool = self.lvw_lo = self.lvw_hi = 0
         self.seq += 1
         if self.state == ST_DONE:
             self.state = ST_RUNNING
@@ -986,6 +992,7 @@ class EyeEngine:
                 self.state = ST_DONE
         self.warn = self._warn
         self._auto_rate_step(et, sample_ps)
+        self._level_watch(ch2 if c.probe == PROBE_CH2 else ch1)
         self._rate_watch(et, sample_ps)
         return self._folded
 
@@ -1060,6 +1067,64 @@ class EyeEngine:
             return
         c.auto_status = (st & ~AUTO_MEASURING) | AUTO_RATE_FAIL
         self.rate_why = why
+
+    def _level_watch(self, tc: np.ndarray) -> None:
+        """level_watch (fw 0.4.12): after the first decision the bus levels are read again from a capture's histogram; levels
+        that stay different (3 windows in a row) are measured again as at the start (eye_auto_levels: threshold, band, mask,
+        trigger and, unless by hand, range; map and counters cleared)."""
+        c = self.cfg
+        st = c.auto_status
+        if (st & (AUTO_MEASURING | AUTO_LEVELS)) != AUTO_LEVELS or c.flags & FLAG_AUTO_OFF:
+            return
+        if self.lvw_cool:
+            self.lvw_cool -= 1
+            return
+        if self.captures % LVWATCH_EVERY:
+            return
+        b = self.work - AUTO_LO_MV
+        b = b[(b >= 0) & (b < AUTO_BINS * 16)] >> 4
+        hv = np.bincount(b, minlength=AUTO_BINS)
+        lv = two_levels(hv, AUTO_BINS, (AUTO_MIN_SEP_MV + 15) // 16)
+        if not lv:
+            self.lvw_n = 0
+            return
+        lo, hi = lv[0] + AUTO_LO_MV, lv[1] + AUTO_LO_MV
+        rlo = c.threshold_mv - 5 * c.hysteresis_mv
+        rhi = c.threshold_mv + 5 * c.hysteresis_mv
+        tol = max(div_round((rhi - rlo) * LVWATCH_PCT, 100), LVWATCH_MIN_MV)
+        if max(abs(lo - rlo), abs(hi - rhi)) <= tol:
+            self.lvw_n = 0
+            return
+        if self.lvw_n:
+            mlo, mhi = int(self.lvw_lo / self.lvw_n), int(self.lvw_hi / self.lvw_n)   # C division truncates toward 0
+            if abs(lo - mlo) > tol or abs(hi - mhi) > tol:
+                self.lvw_n = 0
+        if not self.lvw_n:
+            self.lvw_lo = self.lvw_hi = 0
+        self.lvw_n += 1
+        self.lvw_lo += lo
+        self.lvw_hi += hi
+        if self.lvw_n < LVWATCH_CONFIRM:
+            return
+        lo, hi = int(self.lvw_lo / self.lvw_n), int(self.lvw_hi / self.lvw_n)
+        self.lvw_n = 0
+        ns, nc = auto_levels(c, lo, hi)
+        if not ns or nc is None:
+            return
+        nc.auto_status = (st & ~(AUTO_MASK_WARN | AUTO_NO_SIGNAL)) | ns
+        hc = np.bincount(np.asarray(tc, np.int64), minlength=256)
+        tl = two_levels(hc, 256, AUTO_MIN_SEP_CODES)
+        if tl:
+            self.auto_trig_code = div_round(tl[0] + tl[1] - 16, 32)
+            self.auto_trig_new = 1
+            nc.auto_status |= AUTO_TRIGGER
+        self.cfg = nc
+        self.clear_map()
+        self.clear_counts()
+        if not st & AUTO_RATE_FAIL:
+            self.rate_why = RATE_WHY_RELV      # (a failed rate keeps its own words)
+        self.lvw_cool = LVWATCH_COOL
+        self.relv += 1
 
     def _rate_watch(self, et: np.ndarray, sample_ps: int) -> None:
         """rate_watch (fw 0.4.9): after the first decision the bus is watched; a bus that changes its data rate afterwards

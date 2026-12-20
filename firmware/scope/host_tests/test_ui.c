@@ -3339,6 +3339,19 @@ static void test_eye_steps(void)
     ui_eye_auto_text(&c, EYE_RATE_WHY_REEST, t);
     T_TRUE(strlen(t) <= 88);
     c.rate_hand = 0;
+    //fw 0.4.12: the level watch measured the bus levels again: that is the news (no trigger text, no phase text)
+    c.flags = EYE_FLAG_RANGE_HAND; c.rate_hand = 0; c.phase = EYE_PHASE_DATA; c.threshold_mv = 1520; c.hysteresis_mv = 292;
+    c.data_bps = 2000000;
+    c.auto_status = EYE_AUTO_PRESET | EYE_AUTO_LEVELS | EYE_AUTO_TRIGGER;
+    T_EQ(ui_eye_auto_text(&c, EYE_RATE_WHY_RELV, t), UI_EYE_AT_INFO);
+    T_STR(t, "Auto setup: Th 1.52 V, hyst 0.29 V, re-measured levels, data 2M (auto), mask auto");
+    c.flags = 0;
+    ui_eye_auto_text(&c, EYE_RATE_WHY_RELV, t);
+    T_TRUE(strlen(t) <= 88);
+    c.auto_status |= EYE_AUTO_MASK_WARN;
+    ui_eye_auto_text(&c, EYE_RATE_WHY_RELV, t);
+    T_TRUE(strlen(t) <= 88);
+    c.auto_status = EYE_AUTO_PRESET | EYE_AUTO_LEVELS | EYE_AUTO_TRIGGER; c.data_bps = 8000000; c.flags = EYE_FLAG_RANGE_HAND;
     //fw 0.4.9: the running watch replaced the rate: named in the line, still inside the 88 characters
     c.flags = EYE_FLAG_RANGE_HAND | 0; c.rate_hand = 0; c.phase = EYE_PHASE_DATA; c.threshold_mv = 1200; c.hysteresis_mv = 220;
     c.auto_status = EYE_AUTO_PRESET | EYE_AUTO_LEVELS | EYE_AUTO_TRIGGER;
@@ -3367,6 +3380,8 @@ static void test_eye_steps(void)
         ui_eye_auto_text(&c, 0, t);
         T_TRUE(strlen(t) <= 88);
         ui_eye_auto_text(&c, (k & 4) ? 0 : EYE_RATE_WHY_REEST, t);   //a rate the watch replaced was not set by hand
+        T_TRUE(strlen(t) <= 88);
+        ui_eye_auto_text(&c, EYE_RATE_WHY_RELV, t);
         T_TRUE(strlen(t) <= 88);
       }
     }

@@ -990,3 +990,103 @@ def test_auto_phase_and_mask_match_c(eye_cli):
             assert eng.cfg.mask_hh_mv >= 100            # 15 % of a swing of about 1 V or more
         else:
             assert (eng.cfg.mask_vc_mv, eng.cfg.mask_hh_mv) == (700, 300)
+
+
+# --- fw 0.4.12: the level watch -------------------------------------------------------------------------------------------
+
+REAL_2M = Path(__file__).parent / "fixtures" / "eye_2M_oneterm_3caps.npz"
+
+
+def _real_caps():
+    """Three real captures of the bench bus with one termination off (2 Mb/s data, long wire, x10 probe): the differential
+    levels are 0.06 V and 2.98 V, with a mid level of 1.97 V (the ACK driven by another transmitter) and reflection steps;
+    the record of 16382 samples, 200 MS/s."""
+    d = np.load(REAL_2M)
+    return [(d["ch1"][i], d["ch2"][i]) for i in range(len(d["ch1"]))], int(d["sample_ps"]), d["lut1"], d["lut2"]
+
+
+def test_auto_levels_on_real_one_termination_bus(eye_cli):
+    """Bench 2026-12-20: with a termination off the dominant level is 2.98 V, not the 2.3 V of a terminated bus. Auto setup
+    measures it from the first capture (threshold 1520 mV, range -1400 .. 4500): the estimate is right on the real bus (the
+    mid level and the steps do not fool it); C = Python."""
+    caps, ps, l1, l2 = _real_caps()
+    cfg = E.EyeConfig.defaults()
+    cfg.auto_status = E.AUTO_PRESET | E.AUTO_MEASURING
+    cfg.nominal_bps, cfg.data_bps = 500_000, 2_000_000
+    for k in (1, 3):
+        res_c, map_c, cfg_c, code_c, new_c, caps_c, rate_c = run_cli_auto(eye_cli, cfg, caps[:k], ps, l1, l2)
+        eng = run_py(cfg, caps[:k], ps, l1, l2)
+        assert cfg_c[8:] == eng.cfg.pack()[8:] and (code_c, new_c) == (eng.auto_trig_code, eng.auto_trig_new)
+        c = eng.cfg
+        assert c.auto_status & E.AUTO_LEVELS and c.flags & E.FLAG_RANGE_HAND == 0
+        assert 1480 <= c.threshold_mv <= 1560 and 2800 <= c.threshold_mv * 2 - 60 <= 3200 + 0
+        assert (c.v_min_mv, c.v_max_mv) == (-1400, 4500) and c.mask_vc_mv == c.threshold_mv
+        assert E.auto_levels(cfg, 62, 2977)[1].threshold_mv == c.threshold_mv
+
+
+def _level_bus_caps(k_a: int, k_b: int, dom_a: float, dom_b: float, seed: int = 7):
+    """k_a captures of a bus with the dominant level dom_a, then k_b of dom_b (the same luts)."""
+    cm = 2.0 if max(dom_a, dom_b) > 3.5 else 2.5      # (CANH 4.5 V is beyond the model's ADC range)
+    ca, l1, l2 = make_caps(E.CanFdSignal(dominant_v=dom_a, noise_mv=12, ring_amp=0.1, common_mode_v=cm), k_a, seed=seed, ps=20000)
+    cb, _, _ = make_caps(E.CanFdSignal(dominant_v=dom_b, noise_mv=12, ring_amp=0.1, common_mode_v=cm), k_b, seed=seed + 1,
+                         ps=20000)
+    return ca + cb, l1, l2
+
+
+@pytest.mark.parametrize("dom_a,dom_b", [(2.3, 2.97), (2.3, 4.0), (2.97, 2.3)])
+def test_level_watch_matches_c(eye_cli, dom_a, dom_b):
+    """A bus whose levels change after Auto measured them (a termination taken off / put back): the watch measures them again
+    after 3 windows (every 2nd capture), map and counters start again, the cooldown holds; Python = C."""
+    caps, l1, l2 = _level_bus_caps(6, 24, dom_a, dom_b)
+    cfg = E.EyeConfig.defaults()
+    cfg.auto_status = E.AUTO_PRESET | E.AUTO_MEASURING
+    res_c, map_c, cfg_c, code_c, new_c, caps_c, rate_c = run_cli_auto(eye_cli, cfg, caps, 20000, l1, l2)
+    eng = run_py(cfg, caps, 20000, l1, l2)
+    assert cfg_c[8:] == eng.cfg.pack()[8:], (E.EyeConfig.unpack(cfg_c), eng.cfg)
+    assert (code_c, new_c, caps_c) == (eng.auto_trig_code, eng.auto_trig_new, eng.auto_caps)
+    assert res_c == eng.result().pack() and np.array_equal(map_c.astype(np.int64), eng.map)
+    assert eng.relv == 1 and eng.rate_why == E.RATE_WHY_RELV
+    c = eng.cfg
+    assert abs(c.threshold_mv - 500 * dom_b) < 130 and c.v_max_mv >= int(dom_b * 1000) + 600
+    assert c.auto_status & E.AUTO_LEVELS and eng.captures < 24
+
+
+def test_level_watch_ignores_a_short_disturbance_and_hand_settings():
+    caps, l1, l2 = _level_bus_caps(6, 4, 2.3, 2.97)               # two windows of the other bus
+    more, _, _ = make_caps(E.CanFdSignal(dominant_v=2.3, noise_mv=12, ring_amp=0.1), 10, seed=9, ps=20000)
+    cfg = E.EyeConfig.defaults()
+    cfg.auto_status = E.AUTO_PRESET | E.AUTO_MEASURING
+    eng = run_py(cfg, caps + more, 20000, l1, l2)
+    assert eng.relv == 0 and eng.rate_why == E.RATE_WHY_NONE
+    # levels set by hand end the watch; a range and a mask by hand are kept by the new levels
+    caps, l1, l2 = _level_bus_caps(6, 24, 2.3, 2.97)
+    cfg.flags |= E.FLAG_RANGE_HAND | E.FLAG_MASK_HAND
+    cfg.v_min_mv, cfg.v_max_mv, cfg.mask_vc_mv, cfg.mask_hh_mv = -300, 3000, 600, 100
+    eng = run_py(cfg, caps, 20000, l1, l2)
+    assert eng.relv == 1 and (eng.cfg.v_min_mv, eng.cfg.v_max_mv) == (-300, 3000)
+    assert (eng.cfg.mask_vc_mv, eng.cfg.mask_hh_mv) == (600, 100) and 1300 < eng.cfg.threshold_mv < 1700
+    cfg = E.EyeConfig.defaults()
+    cfg.flags |= E.FLAG_AUTO_OFF
+    cfg.auto_status = 0
+    eng = run_py(cfg, caps, 20000, l1, l2)
+    assert eng.relv == 0 and eng.cfg.threshold_mv == 700
+
+
+def test_level_watch_on_the_real_bus_after_a_terminated_start():
+    """The hypothesis of the 2026-12-20 bench: Auto measured the terminated bus (dominant 2.3 V, threshold 1.2 V, range
+    -1100 .. 3500) and the termination was taken off afterwards. The real captures of the open bus then move the levels
+    (threshold 1520, range -1400 .. 4500) after the confirming windows; before 0.4.12 the eye stayed at 1.2 V."""
+    caps, ps, l1, l2 = _real_caps()
+    a, la1, la2 = make_caps(E.CanFdSignal(dominant_v=2.3, noise_mv=12, ring_amp=0.1), 6, seed=3, ps=ps)
+    cfg = E.EyeConfig.defaults()
+    cfg.auto_status = E.AUTO_PRESET | E.AUTO_MEASURING
+    eng = E.EyeEngine(cfg)
+    eng.state = E.ST_RUNNING
+    for x, y in a:
+        eng.add_capture(x, y, ps, la1, la2)
+    assert 1100 < eng.cfg.threshold_mv < 1300 and eng.cfg.v_max_mv <= 3600
+    for k in range(12):
+        x, y = caps[k % 3]
+        eng.add_capture(x, y, ps, l1, l2)
+    assert eng.relv == 1 and eng.rate_why == E.RATE_WHY_RELV
+    assert abs(eng.cfg.threshold_mv - 1520) <= 3 and (eng.cfg.v_min_mv, eng.cfg.v_max_mv) == (-1400, 4500)

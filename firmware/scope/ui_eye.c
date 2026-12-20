@@ -680,9 +680,15 @@ int ui_eye_auto_text(const eye_cfg *c, uint8 why, char *buf)
       trig_at = p;
 
       //fw 0.4.9: with a re-estimated rate that is the news: the trigger text stays out (the line has room for about 88)
-      p = put(p, ((st & EYE_AUTO_TRIGGER) && (why != EYE_RATE_WHY_REEST)) ? ", trigger set" : "");
+      p = put(p, ((st & EYE_AUTO_TRIGGER) && (why != EYE_RATE_WHY_REEST) && (why != EYE_RATE_WHY_RELV)) ? ", trigger set" : "");
 
-      if(st & EYE_AUTO_MEASURING)
+      //fw 0.4.12: the level watch measured the bus levels again: that is the news (and the phase text, said before, stays out)
+      if(why == EYE_RATE_WHY_RELV)
+        p = put(p, ", re-measured levels");
+
+      if((why == EYE_RATE_WHY_RELV) && (st & EYE_AUTO_MASK_WARN))
+        ;                                                         //(the long line: the levels and the mask warning are the news)
+      else if(st & EYE_AUTO_MEASURING)
         p = put(p, ", measuring rate...");
       else if(st & EYE_AUTO_CANCELLED)
         p = put(p, ", data rate set by hand");
@@ -694,7 +700,7 @@ int ui_eye_auto_text(const eye_cfg *c, uint8 why, char *buf)
         p = put(p, c->rate_hand ? " (checked)" : " (auto)");
 
         //fw 0.4.7: the phase Auto setup chose once the bus confirmed the data rate
-        if((c->phase == EYE_PHASE_DATA) && !(c->flags & EYE_FLAG_PHASE_HAND) &&
+        if((c->phase == EYE_PHASE_DATA) && !(c->flags & EYE_FLAG_PHASE_HAND) && (why != EYE_RATE_WHY_RELV) &&
            !((why == EYE_RATE_WHY_REEST) && (st & EYE_AUTO_MASK_WARN)))     //the long line's phase text goes first
           p = put(p, ", phase data");
       }

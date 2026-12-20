@@ -719,6 +719,9 @@ void eye_clear_counts(eye_state *s)
   s->watch_caps = 0;
   s->watch_miss = 0;
   s->watch_cool = 0;
+  s->lvw_n      = 0;
+  s->lvw_cool   = 0;
+  s->lvw_lo     = s->lvw_hi = 0;
   s->seq++;
 
   if(s->state == EYE_ST_DONE)
@@ -1379,16 +1382,12 @@ uint8_t eye_auto_levels(const eye_cfg *cur, int32_t lo_mv, int32_t hi_mv, eye_cf
 
 //One capture's measurement (the mV of the probe in s->work, the trigger channel's codes tc): on two levels the
 //configuration takes them and the map and counters start again (the capture is then folded with the new levels)
-static void auto_measure(eye_state *s, const uint8_t *tc, uint32_t n)
+static void level_hist(const eye_state *s, const uint8_t *tc, uint32_t n, uint16_t *hv, uint16_t *hc)
 {
-  uint16_t hv[EYE_AUTO_BINS], hc[256];
-  int32_t  lo, hi;
   uint32_t i;
-  eye_cfg  nc;
-  uint8_t  st;
 
-  memset(hv, 0, sizeof(hv));
-  memset(hc, 0, sizeof(hc));
+  memset(hv, 0, EYE_AUTO_BINS * sizeof(uint16_t));
+  memset(hc, 0, 256 * sizeof(uint16_t));
 
   for(i = 0; i < n; i++)
   {
@@ -1399,6 +1398,16 @@ static void auto_measure(eye_state *s, const uint8_t *tc, uint32_t n)
 
     hc[tc[i]]++;
   }
+}
+
+static void auto_measure(eye_state *s, const uint8_t *tc, uint32_t n)
+{
+  uint16_t hv[EYE_AUTO_BINS], hc[256];
+  int32_t  lo, hi;
+  eye_cfg  nc;
+  uint8_t  st;
+
+  level_hist(s, tc, n, hv, hc);
 
   s->auto_caps++;
   st = 0;
@@ -1591,6 +1600,106 @@ static void auto_rate_step(eye_state *s, uint32_t m, uint32_t sample_ps)
 
   c->auto_status = (uint8_t)((st & ~EYE_AUTO_MEASURING) | EYE_AUTO_RATE_FAIL);
   s->rate_why    = why;
+}
+
+//fw 0.4.12: the level watch (eye_core.h EYE_LVWATCH_*): the bus levels again, from a capture's histogram as at the start
+static void level_watch(eye_state *s, const uint8_t *tc, uint32_t n)
+{
+  const eye_cfg *c = &s->cfg;
+  uint8_t  st = c->auto_status;
+  uint16_t hv[EYE_AUTO_BINS], hc[256];
+  int32_t  lo, hi, rlo, rhi, a, tol, d;
+  eye_cfg  nc;
+  uint8_t  ns;
+
+  if(((st & (EYE_AUTO_MEASURING | EYE_AUTO_LEVELS)) != EYE_AUTO_LEVELS) || (c->flags & EYE_FLAG_AUTO_OFF))
+    return;
+
+  if(s->lvw_cool)
+  {
+    s->lvw_cool--;
+    return;
+  }
+
+  if(s->captures % EYE_LVWATCH_EVERY)
+    return;
+
+  level_hist(s, tc, n, hv, hc);
+
+  if(!eye_two_levels(hv, EYE_AUTO_BINS, (EYE_AUTO_MIN_SEP_MV + 15) / 16, &lo, &hi))
+  {
+    s->lvw_n = 0;                                 //no two levels in this capture (an idle gap): nothing to compare
+    return;
+  }
+
+  lo += EYE_AUTO_LO_MV;
+  hi += EYE_AUTO_LO_MV;
+
+  //The levels the configuration holds: threshold midway, hysteresis a tenth of the swing (Auto setup's own relation)
+  rlo = c->threshold_mv - 5 * (int32_t)c->hysteresis_mv;
+  rhi = c->threshold_mv + 5 * (int32_t)c->hysteresis_mv;
+  a   = rhi - rlo;
+  tol = (int32_t)eye_div_round((int64_t)a * EYE_LVWATCH_PCT, 100);
+
+  if(tol < EYE_LVWATCH_MIN_MV)
+    tol = EYE_LVWATCH_MIN_MV;
+
+  d = (lo > rlo) ? lo - rlo : rlo - lo;
+  if(((hi > rhi) ? hi - rhi : rhi - hi) > d)
+    d = (hi > rhi) ? hi - rhi : rhi - hi;
+
+  if(d <= tol)
+  {
+    s->lvw_n = 0;                                 //the bus is where the configuration says
+    return;
+  }
+
+  //A different bus: it has to stay the same different bus for EYE_LVWATCH_CONFIRM windows in a row
+  if(s->lvw_n)
+  {
+    int32_t mlo = s->lvw_lo / s->lvw_n, mhi = s->lvw_hi / s->lvw_n;
+    int32_t dl = (lo > mlo) ? lo - mlo : mlo - lo, dh = (hi > mhi) ? hi - mhi : mhi - hi;
+
+    if((dl > tol) || (dh > tol))
+      s->lvw_n = 0;
+  }
+
+  if(!s->lvw_n)
+    s->lvw_lo = s->lvw_hi = 0;
+
+  s->lvw_n++;
+  s->lvw_lo += lo;
+  s->lvw_hi += hi;
+
+  if(s->lvw_n < EYE_LVWATCH_CONFIRM)
+    return;
+
+  lo = s->lvw_lo / s->lvw_n;
+  hi = s->lvw_hi / s->lvw_n;
+  s->lvw_n = 0;
+
+  ns = eye_auto_levels(c, lo, hi, &nc);
+
+  if(!ns)
+    return;
+
+  //As the start: the status keeps what the rate decided (and any trigger found), the mask / range follow unless by hand
+  nc.auto_status = (uint8_t)((st & ~(EYE_AUTO_MASK_WARN | EYE_AUTO_NO_SIGNAL)) | ns);
+
+  if(eye_two_levels(hc, 256, EYE_AUTO_MIN_SEP_CODES, &lo, &hi))
+  {
+    s->auto_trig_code = (uint8_t)eye_div_round(lo + hi - 16, 32);
+    s->auto_trig_new  = 1;
+    nc.auto_status   |= EYE_AUTO_TRIGGER;
+  }
+
+  s->cfg = nc;
+  eye_clear_map(s);
+  eye_clear_counts(s);
+  if(!(st & EYE_AUTO_RATE_FAIL))                  //(a failed rate keeps its own words)
+    s->rate_why = EYE_RATE_WHY_RELV;
+
+  s->lvw_cool = EYE_LVWATCH_COOL;
 }
 
 //fw 0.4.9: after the first decision the bus is watched (eye_core.h EYE_WATCH_*): Auto setup read the data rate once, at the start;
@@ -1815,6 +1924,7 @@ uint32_t eye_add_capture(eye_state *s, const uint8_t *ch1, const uint8_t *ch2, u
 
   s->warn = x.warn;
   auto_rate_step(s, m, sample_ps);
+  level_watch(s, (c->probe == EYE_PROBE_CH2) ? ch2 : ch1, n);
   rate_watch(s, m, sample_ps);
   return x.folded;
 }

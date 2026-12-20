@@ -8251,3 +8251,13 @@ not saved). Threshold, band, mask do not depend on the range. `ui_eye_auto_text`
 has room and `drop_trigger` takes `, trigger set` out first when that makes it fit; a range by hand is not named. The
 Python mirror: `auto_levels`, `merge_cfg`, `FLAG_RANGE_HAND`; MCP config `range_set_by` and a caveat. Reasons and limits:
 `docs/plans/canfd-eye-render.md` section 16. Not benched.
+
+## 118. CAN FD eye: level watch (branch canfd-render, fw 0.4.12, protocol 1.37 unchanged)
+
+`level_watch` (eye_core.c, after `auto_rate_step`, before `rate_watch`) estimates the two bus levels from every 2nd capture
+(`level_hist` + `eye_two_levels`, shared with `auto_measure`) and compares them with the ones the configuration holds
+(threshold +- 5 x hysteresis); more than `EYE_LVWATCH_PCT` 15 % of the swing (100 mV at least) in `EYE_LVWATCH_CONFIRM` 3 windows in a row
+re-runs `eye_auto_levels` on the mean (mask / range by hand are kept by it), writes the trigger code (`auto_trig_new`), clears
+map and counters, `rate_why` = `EYE_RATE_WHY_RELV`, cooldown `EYE_LVWATCH_COOL`. State `lvw_*` in `eye_state`, cleared with the
+counters. `ui_eye_auto_text`: `, re-measured levels`. Python mirror `_level_watch`, `relv`. Reasons, the real-capture check
+and limits: `docs/plans/canfd-eye-render.md` section 17. Not benched.

@@ -768,3 +768,52 @@ async def test_tools_mask_and_phase_marks(sim_factory, tmp_path):
         assert any("phase was set by hand" in x for x in r["caveats"])
         r = await c.call("scope_canfd_eye_config", defaults=True)
         assert r["config"]["mask_set_by"].startswith("auto") and r["config"]["phase_set_by"].startswith("auto")
+
+
+def _poll_levels(scope, want_thr, tol=150, polls=40):
+    for k in range(polls):
+        scope.eye_result()
+        if abs(scope.eye_get_cfg().threshold_mv - want_thr) < tol:
+            return k + 1
+    return polls + 1
+
+
+def test_level_watch_follows_a_bus_whose_levels_change(scope_of):
+    """fw 0.4.12, bench 2026-12-20: Auto measured the terminated bus (dominant 2.3 V), then a termination was taken off
+    (2.97 V): the eye kept threshold 1.2 V and the range -1100 .. 3500, the rail near its top edge. Now the watch measures
+    the levels again (threshold, hysteresis, band, mask, range, trigger level; map and counters start again; note
+    're-measured levels'): 2.3 -> 2.97 -> 2.3 V mid-run; the same bus changes nothing; hand-set range / mask stay."""
+    srv, scope = scope_of(eye_signal={"dominant_v": 2.3, "noise_mv": 12, "ring_amp": 0.1})
+    c = start_and_poll(scope)
+    assert c.auto_status & E.AUTO_LEVELS and abs(c.threshold_mv - 1150) < 100 and c.v_max_mv <= 3500
+    dev = srv.device
+    assert dev.eye.relv == 0
+    trig0 = dev.eye.auto_trig_code
+    for dom, rec in ((2.97, 0.13), (2.3, 0.0)):
+        dev.eye_set_signal(dominant_v=dom, recessive_v=rec)
+        want = 500 * (dom + rec)
+        assert _poll_levels(scope, want) <= 40, dom
+        c = scope.eye_get_cfg()
+        hi = int(dom * 1000)
+        assert c.auto_status & E.AUTO_LEVELS and not c.auto_status & E.AUTO_MEASURING
+        assert c.v_max_mv >= hi + max(0.35 * hi, 300) and c.mask_vc_mv == c.threshold_mv
+        assert dev.eye.rate_why == E.RATE_WHY_RELV
+        assert scope.eye_result().captures <= 4        # cleared with the change
+    assert dev.eye.relv == 2
+    assert dev.eye.auto_trig_code != 0 and dev.eye.auto_trig_new == 0 and trig0 != 0
+    for _ in range(10):                                  # the same bus: nothing more changes, the map grows
+        r = scope.eye_result()
+    assert dev.eye.relv == 2 and r.captures > 8 and r.wfm_tested > 0 and r.verdict == E.V_PASS
+    # hand-set range and mask stay
+    scope.eye_ctrl(E.A_EXIT)
+    c = scope.eye_get_cfg()
+    scope.eye_set_cfg(dataclasses.replace(c, mask=E.M_RANGE | E.M_MASK, v_min_mv=-400, v_max_mv=3300, mask_vc_mv=1000,
+                                          mask_hh_mv=200))
+    dev.eye_set_signal(dominant_v=2.3, recessive_v=0.0)
+    c = start_and_poll(scope)
+    assert c.auto_status & E.AUTO_LEVELS and (c.v_min_mv, c.v_max_mv) == (-400, 3300)
+    n0 = dev.eye.relv
+    dev.eye_set_signal(dominant_v=2.97, recessive_v=0.13)
+    assert _poll_levels(scope, 1550) <= 40
+    c = scope.eye_get_cfg()
+    assert dev.eye.relv == n0 + 1 and (c.v_min_mv, c.v_max_mv) == (-400, 3300) and (c.mask_vc_mv, c.mask_hh_mv) == (1000, 200)

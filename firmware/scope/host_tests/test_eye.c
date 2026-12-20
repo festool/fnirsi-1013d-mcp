@@ -82,6 +82,8 @@ static void bl_frame(bitlist *b, double tn, double td, int nom, int data, int ta
 
 //Render the bits from sample offset t_start: dominant 2000 mV, recessive 0 mV, linear edges of rise samples, noise
 //+-amp mV
+static double bus_amp = 2000.0;             //mV of a dominant bit in render() (the differential level)
+
 static void render(const bitlist *b, double t_start, uint32_t n, double rise, double amp, uint32_t seed)
 {
   uint32_t i;
@@ -102,11 +104,11 @@ static void render(const bitlist *b, double t_start, uint32_t n, double rise, do
       if((k < b->nbits) && (b->bit[k] != b->bit[k - 1]))
       {
         t_edge = t_bit;
-        from   = b->bit[k - 1] * 2000.0;
+        from   = b->bit[k - 1] * bus_amp;
       }
     }
 
-    to  = ((k < b->nbits) ? b->bit[k] : 0) * 2000.0;
+    to  = ((k < b->nbits) ? b->bit[k] : 0) * bus_amp;
     lvl = (t - t_edge < rise) ? from + (to - from) * (t - t_edge) / rise : to;
     lvl += amp * rnd_uniform();
     v[i] = (int16_t)lvl;
@@ -2061,6 +2063,106 @@ static uint32_t watch_feed(double spb, uint32_t n, uint32_t seed0, uint32_t want
   return n + 1;
 }
 
+//fw 0.4.12: the level watch. Auto measures a 1.4 V bus (a termination on), then the bus goes to 2.4 V (one off): read again after
+//three windows, the threshold / band / mask / range / trigger follow, the map starts again, cooldown; a bus that stays put
+//changes nothing; a short disturbance (two windows) changes nothing; levels, range and mask set by hand are respected
+static uint32_t level_feed(double amp, uint32_t n, uint32_t seed0)
+{
+  uint32_t k;
+
+  bus_amp = amp;
+
+  for(k = 0; k < n; k++)
+  {
+    rate_capture(25.0, (k % 5) * 3300.0, seed0 + k);
+    eye_add_capture(&st, ch1, ch2, 16000, 5000, lut, lut);
+  }
+
+  bus_amp = 2000.0;
+  return k;
+}
+
+static void test_level_watch(void)
+{
+  eye_cfg  c;
+  int32_t  thr0, vmax0;
+  uint32_t cap;
+  uint8_t  trig0;
+
+  lut_init();
+  eye_cfg_defaults(&c, EYE_PROBE_DIFF);
+  c.auto_status = EYE_AUTO_PRESET | EYE_AUTO_MEASURING;
+  start(&c);
+  bus_amp = 1400.0;
+  rate_until_done(25.0, 40);
+  bus_amp = 2000.0;
+  T_TRUE(st.cfg.auto_status & EYE_AUTO_LEVELS);
+  T_TRUE(!(st.cfg.auto_status & EYE_AUTO_MEASURING));
+  thr0 = st.cfg.threshold_mv; vmax0 = st.cfg.v_max_mv; trig0 = st.auto_trig_code;
+  T_TRUE(thr0 > 650 && thr0 < 750);                                        //0 / 1400 mV: midway
+  T_EQ(vmax0, 2100);
+
+  //The same bus: nothing changes (the map keeps growing)
+  level_feed(1400.0, 12, 500);
+  T_EQ(st.cfg.threshold_mv, thr0); T_EQ(st.rate_why, EYE_RATE_WHY_NONE);
+  T_TRUE(st.captures > 10);
+
+  //Two windows of another bus, then the old one again: a disturbance, not a change
+  level_feed(2400.0, 4, 600);                                              //(every 2nd capture is a window)
+  level_feed(1400.0, 6, 700);
+  T_EQ(st.cfg.threshold_mv, thr0); T_EQ(st.rate_why, EYE_RATE_WHY_NONE);
+
+  //The bus goes to 2.4 V and stays: measured again after the confirming windows
+  cap = st.captures;
+  level_feed(2400.0, 10, 800);
+  T_EQ(st.rate_why, EYE_RATE_WHY_RELV);
+  T_TRUE(st.cfg.threshold_mv > 1150 && st.cfg.threshold_mv < 1250);
+  T_TRUE(st.cfg.v_max_mv >= 2400 + 1200 - 100 && st.cfg.v_max_mv != vmax0);
+  T_EQ(st.cfg.mask_vc_mv, st.cfg.threshold_mv);
+  T_TRUE(st.cfg.auto_status & EYE_AUTO_LEVELS); T_TRUE(!(st.cfg.auto_status & EYE_AUTO_MEASURING));
+  T_TRUE(st.captures < cap + 10);                                          //cleared with the change
+  T_EQ(st.auto_trig_new, 1);
+  T_TRUE(st.auto_trig_code != trig0);
+  T_TRUE(st.cfg.data_bps == 5000000 || st.cfg.data_bps == 2000000 || st.cfg.data_bps > 0);
+
+  //Cooldown, then the same bus changes nothing more
+  c = st.cfg;
+  level_feed(2400.0, 14, 900);
+  T_EQ(st.cfg.threshold_mv, c.threshold_mv); T_EQ(st.cfg.v_max_mv, c.v_max_mv);
+  T_TRUE(st.wfm_tested > 3);
+
+  //Levels set by hand end the watch (the LEVELS status goes with them)
+  c = st.cfg;
+  c.threshold_mv = 500; c.band_lo_mv = 400; c.band_hi_mv = 600;
+  c.auto_status = EYE_AUTO_PRESET;                                         //as eye_cfg_merge leaves it after a LEVELS request
+  eye_set_cfg(&st, &c);
+  level_feed(1400.0, 14, 1000);
+  T_EQ(st.cfg.threshold_mv, 500);
+
+  //A range and a mask set by hand are kept when the levels are measured again
+  eye_cfg_defaults(&c, EYE_PROBE_DIFF);
+  c.auto_status = EYE_AUTO_PRESET | EYE_AUTO_MEASURING;
+  c.flags |= EYE_FLAG_RANGE_HAND | EYE_FLAG_MASK_HAND;
+  c.v_min_mv = -300; c.v_max_mv = 2900; c.mask_vc_mv = 600; c.mask_hh_mv = 100;
+  start(&c);
+  bus_amp = 1400.0;
+  rate_until_done(25.0, 40);
+  bus_amp = 2000.0;
+  level_feed(2400.0, 14, 1100);
+  T_EQ(st.rate_why, EYE_RATE_WHY_RELV);
+  T_EQ(st.cfg.v_min_mv, -300); T_EQ(st.cfg.v_max_mv, 2900);
+  T_EQ(st.cfg.mask_vc_mv, 600); T_EQ(st.cfg.mask_hh_mv, 100);
+  T_TRUE(st.cfg.threshold_mv > 1150 && st.cfg.threshold_mv < 1250);
+
+  //Auto setup off: not watched
+  eye_cfg_defaults(&c, EYE_PROBE_DIFF);
+  c.auto_status = EYE_AUTO_PRESET | EYE_AUTO_LEVELS; c.flags |= EYE_FLAG_AUTO_OFF;
+  c.threshold_mv = 700;
+  start(&c);
+  level_feed(2400.0, 12, 1200);
+  T_EQ(st.cfg.threshold_mv, 700);
+}
+
 static void test_rate_watch(void)
 {
   static const struct { uint32_t nom, pre; } pre[] =
@@ -2193,6 +2295,7 @@ int main(void)
   test_auto_rate();
   test_persist();
   test_rate_watch();
+  test_level_watch();
 
   return t_report("test_eye");
 }
