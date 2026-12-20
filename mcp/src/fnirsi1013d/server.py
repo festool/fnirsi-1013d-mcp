@@ -722,7 +722,20 @@ def _eye_fw_rate(s: Scope) -> bool:
     return v.endswith("-sim") or bool(m and tuple(int(x) for x in m.groups()) >= (0, 4, 6))
 
 
-def _eye_result_dict(r: Any, cfg: Any, rate: bool = True) -> dict[str, Any]:
+def _eye_fw_marks(s: Scope) -> bool:
+    """CFG flags bits 2 / 3 (mask centre / phase set by hand) and Auto setup's mask and phase (0.4.7 and later)."""
+    v = s.info.fw_version_str
+    m = re.match(r"(\d+)\.(\d+)\.(\d+)", v)
+    return v.endswith("-sim") or bool(m and tuple(int(x) for x in m.groups()) >= (0, 4, 7))
+
+
+def _eye_marks(cfg: Any) -> dict[str, Any]:
+    """Who set the mask centre / half height and the phase: Auto setup may set them unless they were set by hand."""
+    return {"mask_set_by": "hand" if cfg.flags & EYE.FLAG_MASK_HAND else "auto setup (or the default)",
+            "phase_set_by": "hand" if cfg.flags & EYE.FLAG_PHASE_HAND else "auto setup (or the default)"}
+
+
+def _eye_result_dict(r: Any, cfg: Any, rate: bool = True, marks: bool = False) -> dict[str, Any]:
     d = r.describe()
     caveats = [EYE_WARN_TEXT.get(w, w) for w in d["warnings"]]
     if d["state"] == "off":
@@ -746,6 +759,15 @@ def _eye_result_dict(r: Any, cfg: Any, rate: bool = True) -> dict[str, Any]:
             "auto_status": EYE.auto_status_describe(cfg.auto_status, rate=rate)}
     if rate:
         cfgd["preset_by_hand"] = list(EYE.preset_describe(cfg)["by_hand"])
+    if marks:
+        cfgd.update(_eye_marks(cfg))
+        if st & EYE.AUTO_LEVELS and not cfg.flags & EYE.FLAG_MASK_HAND and cfg.mask_shape != EYE.MASK_OFF:
+            caveats.append(f"auto setup centred the keep-out mask on the measured threshold ({cfg.mask_vc_mv} mV, half "
+                           f"height {cfg.mask_hh_mv} mV = 15 % of the swing); set mask_centre_mv / mask_half_height_mv "
+                           "to keep your own (then Auto setup only checks it)")
+        if st & EYE.AUTO_LEVELS and cfg.phase == EYE.PHASE_DATA and not cfg.flags & EYE.FLAG_PHASE_HAND:
+            caveats.append("auto setup shows the data phase (the bus has data-phase traffic at the confirmed data rate); "
+                           "scope_canfd_eye_config(phase='nominal') keeps the arbitration phase instead")
     if rate and st & EYE.AUTO_LEVELS:
         # the data rate Auto setup reads from the bus (after the levels): measuring / ok / set_by_hand / failed
         state = EYE.auto_rate_state(st)
@@ -3632,6 +3654,11 @@ def build_server(cfg: ServerConfig | None = None) -> tuple[FastMCP, Session]:
                          "data_bps changes by itself (and the map starts again) when it differs from the configured "
                          "one, unless it was set by hand; scope_canfd_eye_result config.data_rate says when it is "
                          "done")
+        if on and _eye_fw_marks(s):
+            notes.append("auto setup also centres the keep-out mask on the measured threshold (half height 15 % of the "
+                         "swing) and shows the data phase once the data rate is confirmed on the bus, unless "
+                         "mask_centre_mv / mask_half_height_mv or phase were set by hand (config.mask_set_by, "
+                         "phase_set_by)")
         return out
 
     @register(1, title="CAN FD eye: configuration")
@@ -3722,8 +3749,11 @@ def build_server(cfg: ServerConfig | None = None) -> tuple[FastMCP, Session]:
                         "hysteresis, band and range from the measured recessive / dominant levels and the trigger "
                         "level midway, then (firmware 0.4.6 and later) the data rate from the data phase's edge "
                         "intervals, snapped to 1 / 2 / 4 / 5 / 8 Mb/s unless data_bps was set by hand (a differing "
-                        "one is flagged, not replaced). Off: start uses the settings as they are. Changing it "
-                        "clears nothing")] = None,
+                        "one is flagged, not replaced); firmware 0.4.7 and later also centre the keep-out mask on "
+                        "the threshold (half height 15 % of the swing) unless mask_centre_mv / "
+                        "mask_half_height_mv were set by hand, and show the data phase once the data rate is "
+                        "confirmed unless phase was set by hand. Off: start uses the settings as they are. "
+                        "Changing it clears nothing")] = None,
     ) -> dict[str, Any]:
         """The CAN / CAN FD eye diagram's settings on the scope (caps bit 30 CANFD_EYE): bit rates, the phase
         folded, probe mode, clock, threshold / hysteresis / band, vertical range, sample point, the keep-out mask and
@@ -3889,9 +3919,18 @@ def build_server(cfg: ServerConfig | None = None) -> tuple[FastMCP, Session]:
                                "(a start only checks it against the bus and flags it when the bus differs: "
                                "config.data_rate.state failed); scope_canfd_eye_config(defaults=true) hands the rate "
                                "back to Auto setup")
+            if given and _eye_fw_marks(s):
+                if phase is not None and phase != EYE.PHASE_NAMES[cur.phase]:
+                    caveats.append("the phase was set by hand: Auto setup keeps it (defaults=true hands it back)")
+                if (mask_centre_mv is not None or mask_half_height_mv is not None) and \
+                        out.flags & EYE.FLAG_MASK_HAND and not cur.flags & EYE.FLAG_MASK_HAND:
+                    caveats.append("the mask centre / half height were set by hand: Auto setup keeps the mask from now on "
+                                   "and only warns when it does not fit the measured levels (defaults=true hands it back)")
             caveats.append(EYE_DEFAULTS_NOTE)
             cfg_out = out.describe()
             cfg_out["auto_status"] = EYE.auto_status_describe(out.auto_status, rate=_eye_fw_rate(s))
+            if _eye_fw_marks(s):
+                cfg_out.update(_eye_marks(out))
             res = {"ok": True, "config": cfg_out, "effects": eff,
                    "suggested_sample_rate": _eye_rate_hint(out), "applied": given or None, "caveats": caveats}
             if _eye_fw_rate(s):
@@ -3926,7 +3965,9 @@ def build_server(cfg: ServerConfig | None = None) -> tuple[FastMCP, Session]:
         16,382 samples, Auto trigger on the probe's channel, 500 ns/div at 200 MS/s, RUN; the captures after it
         measure the recessive / dominant levels and set threshold, hysteresis, band, range and the trigger level, then
         read the data rate from the data phase (data_bps changes by itself when the bus is not at the configured rate,
-        and the map starts again; result.config.data_rate.state: measuring / ok / failed / set_by_hand)
+        and the map starts again; result.config.data_rate.state: measuring / ok / failed / set_by_hand); firmware
+        0.4.7 also centres the mask on the threshold (half height 15 % of the swing) and shows the data phase once
+        the rate is confirmed, unless they were set by hand (result.config.mask_set_by / phase_set_by)
         (auto_setup.changed lists what the start changed; result.config.auto_status what was measured). Tell the
         person what changed on their screen."""
         a = {"status": EYE.A_STATUS, "start": EYE.A_START, "resume": EYE.A_START, "pause": EYE.A_PAUSE,
@@ -3949,7 +3990,7 @@ def build_server(cfg: ServerConfig | None = None) -> tuple[FastMCP, Session]:
             if a == EYE.A_START:
                 s.invalidate()  # start may have switched roll off or closed the Frequency response view
             cfg = s.eye_get_cfg()
-            out = _eye_result_dict(r, cfg, _eye_fw_rate(s))
+            out = _eye_result_dict(r, cfg, _eye_fw_rate(s), _eye_fw_marks(s))
             if before is not None:
                 out["auto_setup"] = _eye_auto_changes(s, cfg, before, notes)
             out["caveats"] = notes + out["caveats"]
@@ -3972,7 +4013,7 @@ def build_server(cfg: ServerConfig | None = None) -> tuple[FastMCP, Session]:
 
         def go() -> dict[str, Any]:
             s = _eye_scope(tool)
-            out = _eye_result_dict(s.eye_result(), s.eye_get_cfg(), _eye_fw_rate(s))
+            out = _eye_result_dict(s.eye_result(), s.eye_get_cfg(), _eye_fw_rate(s), _eye_fw_marks(s))
             if columns:
                 _hdr, cols = s.eye_col_stats()
                 out["columns"] = {
@@ -3997,7 +4038,7 @@ def build_server(cfg: ServerConfig | None = None) -> tuple[FastMCP, Session]:
             cfg = s.eye_get_cfg()
             hdr, m = s.eye_read_map()
             r = s.eye_result()
-            out = _eye_result_dict(r, cfg, _eye_fw_rate(s))
+            out = _eye_result_dict(r, cfg, _eye_fw_rate(s), _eye_fw_marks(s))
             if hdr.get("torn"):
                 out["caveats"].append("a capture was folded while the map was read: rows may differ by one capture")
             title = f"CAN{' FD' if cfg.data_bps > cfg.nominal_bps else ''} {EYE.PHASE_NAMES[cfg.phase]} phase eye"

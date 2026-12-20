@@ -179,7 +179,7 @@ def test_config_wire_and_check():
         assert d.check() is None and d.band_lo_mv < d.threshold_mv < d.band_hi_mv
     bad = {"nominal_bps": (5000, 8), "data_bps": (400_000, 12), "probe": (3, 17), "sync_edge": (3, 19),
            "band_hi_mv": (500, 26), "v_max_mv": (-900, 30), "sp_data_pm": (990, 34), "mask_corner_pm": (151, 40),
-           "mask_margin_pct": (101, 46), "criterion": (2, 52), "flags": (4, 53), "sp_tol_ppm": (50001, 60)}
+           "mask_margin_pct": (101, 46), "criterion": (2, 52), "flags": (0x10, 53), "sp_tol_ppm": (50001, 60)}
     for f, (v, off) in bad.items():
         assert dataclasses.replace(c, **{f: v}).check() == off, f
     assert dataclasses.replace(c, sp_nominal_pm=900).check() == 38
@@ -571,9 +571,19 @@ def test_two_levels_and_auto_levels():
     assert st == E.AUTO_LEVELS
     assert (n.threshold_mv, n.hysteresis_mv, n.band_lo_mv, n.band_hi_mv, n.v_min_mv, n.v_max_mv) == \
         (1000, 200, 800, 1200, -1000, 3000)
+    assert (n.mask_vc_mv, n.mask_hh_mv) == (1000, 300)       # fw 0.4.7: a mask nobody set follows the levels
+    st, n = E.auto_levels(c, 100, 2300)                      # the 8 Mb/s bench bus: mask 870 .. 1530 mV
+    assert st == E.AUTO_LEVELS and (n.threshold_mv, n.mask_vc_mv, n.mask_hh_mv) == (1200, 1200, 330)
+    st, n = E.auto_levels(c, 0, 800)
+    assert st == E.AUTO_LEVELS and (n.mask_vc_mv, n.mask_hh_mv) == (400, 120)
+    assert E.auto_levels(c, 0, 40)[1].mask_hh_mv == 10
+    c.flags |= E.FLAG_MASK_HAND                              # set by hand: kept, and only checked
+    st, n = E.auto_levels(c, 0, 2000)
+    assert st == E.AUTO_LEVELS and (n.mask_vc_mv, n.mask_hh_mv) == (700, 300)
     st, n = E.auto_levels(c, 0, 800)
     assert st == E.AUTO_LEVELS | E.AUTO_MASK_WARN and (n.threshold_mv, n.hysteresis_mv, n.v_min_mv, n.v_max_mv) == \
         (400, 80, -400, 1200)
+    c.flags &= ~E.FLAG_MASK_HAND
     assert E.auto_levels(c, 100, 100) == (0, None)
     st, n = E.auto_levels(c, 37, 1290)
     assert (n.threshold_mv, n.hysteresis_mv, n.v_min_mv, n.v_max_mv) == (664, 125, -600, 2000)
@@ -599,15 +609,15 @@ def test_auto_setup_cfg_merge_and_wire():
     assert n.flags == E.FLAG_STOP_ON_FAIL | E.FLAG_AUTO_OFF and eff == 0
     n, _, _ = E.merge_cfg(cur, dataclasses.replace(req, mask=E.M_CRITERION, flags=E.FLAG_AUTO_OFF))
     assert n.flags == 0
-    assert E.merge_cfg(cur, dataclasses.replace(req, mask=E.M_PERSIST, flags=4)) == (None, 0, 53)
-    assert E.merge_cfg(cur, dataclasses.replace(req, mask=E.M_MASK, flags=4))[2] is None
+    assert E.merge_cfg(cur, dataclasses.replace(req, mask=E.M_PERSIST, flags=0x10)) == (None, 0, 53)
+    assert E.merge_cfg(cur, dataclasses.replace(req, mask=E.M_MASK, flags=0x10))[2] is None
     c = E.EyeConfig.defaults()
     c.flags, c.auto_status = E.FLAG_AUTO_OFF, E.AUTO_PRESET | E.AUTO_LEVELS
     b = c.pack()
     assert b[53] == 2 and b[63] == 5 and E.EyeConfig.unpack(b) == c
     d = c.describe()
     assert d["auto_setup"] == "off" and d["auto_status"]["bits"] == ["preset", "levels"]
-    c.flags = 4
+    c.flags = 0x10
     assert c.check() == 53
 
 
@@ -822,3 +832,61 @@ def test_preset_merge_follow_hand_restore_defaults():
     cur = E.EyeConfig.defaults()
     n, _, _ = E.merge_cfg(cur, dataclasses.replace(cur, mask=E.M_RATES, nominal_bps=1_000_000, data_bps=0))
     assert (n.sp_data_pm, n.mask_hw_pm) == (750, 150) and E.preset_hand(n) == []
+
+
+# --- fw 0.4.7: the mask and the phase Auto setup sets, and the marks that keep it away --------------------------------------
+
+def test_hand_marks_merge_like_c():
+    cur = E.EyeConfig.defaults()
+    assert cur.flags == 0
+    # a margin / shape change is not a mask centre change; a moved centre or half height is by hand
+    n, _, _ = E.merge_cfg(cur, dataclasses.replace(cur, mask=E.M_MASK, mask_margin_pct=10, mask_shape=E.MASK_RECT))
+    assert not n.flags & E.FLAG_MASK_HAND
+    n, _, _ = E.merge_cfg(cur, dataclasses.replace(cur, mask=E.M_MASK, mask_vc_mv=1200))
+    assert n.flags & E.FLAG_MASK_HAND
+    n2, _, _ = E.merge_cfg(n, dataclasses.replace(n, mask=E.M_MASK))               # the same values keep the mark
+    assert n2.flags & E.FLAG_MASK_HAND
+    n2, _, _ = E.merge_cfg(n, dataclasses.replace(n, mask=E.M_MASK, mask_vc_mv=700))   # back at the defaults
+    assert not n2.flags & E.FLAG_MASK_HAND
+    # the setup page's probe step carries the new probe's default mask
+    req = dataclasses.replace(E.EyeConfig.defaults(E.PROBE_CH1), mask=E.M_PROBE | E.M_LEVELS | E.M_RANGE | E.M_MASK)
+    n, _, _ = E.merge_cfg(cur, req)
+    assert not n.flags & E.FLAG_MASK_HAND
+    # phase: alone = by hand, with a rate change = a consequence, the same phase = nothing
+    n, _, _ = E.merge_cfg(cur, dataclasses.replace(cur, mask=E.M_PHASE, phase=E.PHASE_DATA))
+    assert n.flags & E.FLAG_PHASE_HAND
+    d = dataclasses.replace(cur, phase=E.PHASE_DATA)
+    n, _, _ = E.merge_cfg(d, dataclasses.replace(d, mask=E.M_RATES | E.M_PHASE, phase=E.PHASE_NOMINAL, data_bps=0))
+    assert not n.flags & E.FLAG_PHASE_HAND and n.phase == E.PHASE_NOMINAL
+    n, _, _ = E.merge_cfg(cur, dataclasses.replace(cur, mask=E.M_PHASE))
+    assert not n.flags & E.FLAG_PHASE_HAND
+    # read only in a request; the defaults clear both
+    req = dataclasses.replace(cur, mask=E.M_PERSIST, flags=E.FLAG_MASK_HAND | E.FLAG_PHASE_HAND)
+    n, _, bad = E.merge_cfg(cur, req)
+    assert bad is None and n.flags == 0
+    both = dataclasses.replace(cur, flags=E.FLAG_MASK_HAND | E.FLAG_PHASE_HAND)
+    n, _, _ = E.merge_cfg(both, dataclasses.replace(both, mask=E.M_DEFAULTS))
+    assert n.flags == 0
+    assert both.check() is None and dataclasses.replace(cur, flags=0x10).check() == 53
+
+
+def test_auto_phase_and_mask_match_c(eye_cli):
+    """8 Mb/s bus, the scope at 2 Mb/s with the default mask: levels (the mask follows), rate (the phase follows); C = Python.
+    With the phase / mask by hand they stay."""
+    sd = {"data_bps": 8_000_000, "ring_amp": 0.3, "jitter_ns": 4, "noise_mv": 15}
+    for flags, want_phase, want_mask_follows in ((0, E.PHASE_DATA, True), (E.FLAG_PHASE_HAND, E.PHASE_NOMINAL, True),
+                                                 (E.FLAG_MASK_HAND, E.PHASE_DATA, False)):
+        cfg = E.EyeConfig.defaults()
+        cfg.auto_status = E.AUTO_PRESET | E.AUTO_MEASURING
+        cfg.flags = flags
+        caps, l1, l2 = make_caps(E.CanFdSignal.from_dict(sd), 4, seed=77 + flags, ps=5000, start="any")
+        res_c, map_c, cfg_c, code_c, new_c, caps_c, rate_c = run_cli_auto(eye_cli, cfg, caps, 5000, l1, l2)
+        eng = run_py(cfg, caps, 5000, l1, l2)
+        assert cfg_c[8:] == dataclasses.replace(eng.cfg, rate_hand=0).pack()[8:]
+        assert res_c == eng.result().pack() and np.array_equal(map_c.astype(np.int64), eng.map)
+        assert eng.cfg.data_bps == 8_000_000 and eng.cfg.phase == want_phase
+        assert (eng.cfg.mask_vc_mv == eng.cfg.threshold_mv) == want_mask_follows
+        if want_mask_follows:
+            assert eng.cfg.mask_hh_mv >= 100            # 15 % of a swing of about 1 V or more
+        else:
+            assert (eng.cfg.mask_vc_mv, eng.cfg.mask_hh_mv) == (700, 300)

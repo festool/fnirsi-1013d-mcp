@@ -336,7 +336,7 @@ def test_auto_setup_cancel_by_hand(sim, scope):
                                                 band_lo_mv=600, band_hi_mv=1000))
     assert out.auto_status == E.AUTO_PRESET | E.AUTO_CANCELLED and out.threshold_mv == 800
     with pytest.raises(DeviceError) as e:
-        scope.eye_set_cfg(dataclasses.replace(c, mask=E.M_PERSIST, flags=4))
+        scope.eye_set_cfg(dataclasses.replace(c, mask=E.M_PERSIST, flags=0x10))
     assert (e.value.status, e.value.detail) == (P.Status.E_BAD_ARG, 53)
 
 
@@ -618,3 +618,66 @@ def test_start_from_off_is_a_new_test(scope_of):
     dev.eye.wfm_tested = 777
     scope.eye_ctrl(E.A_START)                                        # resume
     assert dev.eye.wfm_tested >= 777
+
+
+# --- fw 0.4.7: Auto setup centres the mask on the levels and shows the data phase once the rate is confirmed ---------------
+
+def test_auto_mask_and_phase_follow_the_bus(scope_of):
+    srv, scope = scope_of(eye_signal={"data_bps": 8_000_000, "noise_mv": 12})
+    c0 = scope.eye_get_cfg()
+    assert (c0.mask_vc_mv, c0.mask_hh_mv, c0.phase, c0.flags) == (700, 300, 0, 0)
+    c = start_and_poll(scope)
+    assert c.data_bps == 8_000_000 and c.phase == E.PHASE_DATA and not c.flags & (E.FLAG_MASK_HAND | E.FLAG_PHASE_HAND)
+    assert c.mask_vc_mv == c.threshold_mv and c.mask_hh_mv > 100
+    for _ in range(4):
+        r = scope.eye_result()
+    assert r.phase == E.PHASE_DATA and r.wfm_tested > 0 and r.verdict == E.V_PASS and r.mask_hits == 0
+
+
+def test_auto_keeps_a_hand_set_mask_and_phase(scope_of):
+    srv, scope = scope_of(eye_signal={"data_bps": 8_000_000, "noise_mv": 12})
+    scope.eye_set_cfg(E.EyeConfig(mask=E.M_MASK, mask_shape=E.MASK_HEX, mask_hw_pm=150, mask_corner_pm=50,
+                                  mask_vc_mv=300, mask_hh_mv=100, mask_margin_pct=0))
+    scope.eye_set_cfg(E.EyeConfig(mask=E.M_PHASE, phase=E.PHASE_NOMINAL))      # the same phase: not a choice
+    c = scope.eye_get_cfg()
+    assert c.flags & E.FLAG_MASK_HAND and not c.flags & E.FLAG_PHASE_HAND
+    scope.eye_set_cfg(dataclasses.replace(c, mask=E.M_PERSIST))                # read-only bits in a request: ignored
+    c = start_and_poll(scope)
+    assert (c.mask_vc_mv, c.mask_hh_mv) == (300, 100) and c.phase == E.PHASE_DATA
+    # a phase chosen by hand stays; defaults hand both back and the next start sets them again
+    scope.eye_ctrl(E.A_EXIT)
+    scope.eye_set_cfg(E.EyeConfig(mask=E.M_RATES | E.M_PHASE, nominal_bps=500_000, data_bps=8_000_000,
+                                  phase=E.PHASE_NOMINAL))
+    scope.eye_set_cfg(E.EyeConfig(mask=E.M_PHASE, phase=E.PHASE_DATA))
+    scope.eye_set_cfg(E.EyeConfig(mask=E.M_PHASE, phase=E.PHASE_NOMINAL))
+    assert scope.eye_get_cfg().flags & E.FLAG_PHASE_HAND
+    c = start_and_poll(scope)
+    assert c.phase == E.PHASE_NOMINAL
+    scope.eye_ctrl(E.A_EXIT)
+    scope.eye_set_cfg(E.EyeConfig(mask=E.M_DEFAULTS))
+    c = scope.eye_get_cfg()
+    assert c.flags == 0 and (c.mask_vc_mv, c.mask_hh_mv, c.phase) == (700, 300, 0) and c.data_bps == 8_000_000
+    c = start_and_poll(scope)
+    assert c.mask_vc_mv == c.threshold_mv and c.phase == E.PHASE_DATA
+
+
+@pytest.mark.anyio
+async def test_tools_mask_and_phase_marks(sim_factory, tmp_path):
+    srv = sim_factory(eye_signal={"data_bps": 8_000_000})
+    async with client_for(srv, tmp_path) as c:
+        await c.call("scope_set_channel", channel="CH1", volts_per_div=1.0)
+        await c.call("scope_set_channel", channel="CH2", volts_per_div=1.0, enabled=True)
+        await c.call("scope_canfd_eye_control", action="start")
+        for _ in range(5):
+            r = await c.call("scope_canfd_eye_result")
+        assert r["config"]["phase"] == "data" and r["config"]["phase_set_by"].startswith("auto")
+        assert r["config"]["mask_set_by"].startswith("auto")
+        assert any("centred the keep-out mask" in x for x in r["caveats"])
+        assert any("shows the data phase" in x for x in r["caveats"])
+        await c.call("scope_canfd_eye_control", action="exit")
+        r = await c.call("scope_canfd_eye_config", mask_centre_mv=1000, phase="nominal")
+        assert r["config"]["mask_set_by"] == "hand" and r["config"]["phase_set_by"] == "hand"
+        assert any("mask centre / half height were set by hand" in x for x in r["caveats"])
+        assert any("phase was set by hand" in x for x in r["caveats"])
+        r = await c.call("scope_canfd_eye_config", defaults=True)
+        assert r["config"]["mask_set_by"].startswith("auto") and r["config"]["phase_set_by"].startswith("auto")

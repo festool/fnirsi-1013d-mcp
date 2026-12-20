@@ -61,7 +61,12 @@ FLAG_STOP_ON_FAIL = 0x01
 #: canfd-render auto setup (docs/plans/canfd-eye-render.md "Auto setup"): flags bit 1 = Auto setup off (0 = on, the
 #: default), set under M_PERSIST (no clearing); M_CRITERION sets bit 0 only
 FLAG_AUTO_OFF = 0x02
-FLAGS_ALL = FLAG_STOP_ON_FAIL | FLAG_AUTO_OFF
+#: fw 0.4.7, read only (reported in GET_CFG, ignored in a request): bit 2 = mask centre / half height set by hand (Auto
+#: setup keeps the mask), bit 3 = phase chosen by hand (Auto setup keeps it). 0 = Auto setup may set them
+FLAG_MASK_HAND = 0x04
+FLAG_PHASE_HAND = 0x08
+FLAGS_ALL = FLAG_STOP_ON_FAIL | FLAG_AUTO_OFF | FLAG_MASK_HAND | FLAG_PHASE_HAND
+AUTO_MASK_HH_PCT = 15    # Auto setup's mask half height, % of the measured swing
 #: CFG byte 63 (was reserved 0): the auto setup's status, read only (EYE_AUTO_*)
 AUTO_PRESET, AUTO_MEASURING, AUTO_LEVELS, AUTO_NO_SIGNAL = 0x01, 0x02, 0x04, 0x08
 AUTO_MASK_WARN, AUTO_TRIGGER, AUTO_CANCELLED = 0x10, 0x20, 0x40
@@ -453,6 +458,15 @@ def preset_follow(c: EyeConfig, old_nominal: int, old_data: int) -> None:
             setattr(c, k, new[k])
 
 
+def _auto_phase(c: EyeConfig) -> bool:
+    """auto_phase (fw 0.4.7): the data rate is confirmed on the bus, so the data phase has traffic: show it unless the
+    phase was chosen by hand. True when the phase changed (the map and counters start again)."""
+    if c.phase == PHASE_NOMINAL and not c.flags & FLAG_PHASE_HAND and c.data_bps and c.data_bps > c.nominal_bps:
+        c.phase = PHASE_DATA
+        return True
+    return False
+
+
 def preset_hand(c: EyeConfig) -> list[str]:
     """eye_preset_hand as field names: the settings that differ from the preset of the rates in force (set by hand)."""
     p = preset_for(c.nominal_bps, c.data_bps)
@@ -496,6 +510,14 @@ def merge_cfg(cur: EyeConfig, req: EyeConfig) -> tuple[EyeConfig | None, int, in
     rate_hand = False
     for bit, names in MASK_FIELDS.items():
         if mask & bit:
+            if bit == M_PHASE and req.phase != n.phase and not mask & M_RATES:
+                n.flags |= FLAG_PHASE_HAND   # fw 0.4.7: a phase chosen on its own (with a rate change it is a consequence)
+            if bit == M_MASK and (req.mask_vc_mv != n.mask_vc_mv or req.mask_hh_mv != n.mask_hh_mv):
+                d = EyeConfig.defaults(n.probe)   # fw 0.4.7: moved off the probe's defaults = by hand; back = Auto's again
+                if req.mask_vc_mv == d.mask_vc_mv and req.mask_hh_mv == d.mask_hh_mv:
+                    n.flags &= ~FLAG_MASK_HAND
+                else:
+                    n.flags |= FLAG_MASK_HAND
             if bit == M_RATES:
                 # canfd-render P3: a data rate that differs from the one in force is set by hand (Auto setup then only
                 # checks it); the same value sent again (a nominal-rate change carries both) is not
@@ -578,6 +600,10 @@ def auto_levels(cur: EyeConfig, lo_mv: int, hi_mv: int) -> tuple[int, EyeConfig 
     n = dataclasses.replace(cur, threshold_mv=thr, hysteresis_mv=min(max(d, 20), 2000),
                             band_lo_mv=max(thr - d, -32768), band_hi_mv=min(thr + d, 32767),
                             v_min_mv=max(vmin, -32700), v_max_mv=min(vmax, 32700))
+    if not cur.flags & FLAG_MASK_HAND:
+        # fw 0.4.7: a mask nobody set by hand follows the levels: centred on the threshold, half height 15 % of the swing
+        n.mask_vc_mv = thr
+        n.mask_hh_mv = min(max(div_round(a * AUTO_MASK_HH_PCT, 100), 10), 5000)
     if n.check() is not None:
         return 0, None
     st = AUTO_LEVELS
@@ -979,9 +1005,14 @@ class EyeEngine:
         elif r > 0:
             if bps == c.data_bps:
                 c.auto_status = st & ~AUTO_MEASURING   # the configured rate is the bus's
+                if _auto_phase(c):
+                    self.clear_map()
+                    self.clear_counts()
                 return
             nc = dataclasses.replace(c, data_bps=bps, auto_status=st & ~AUTO_MEASURING)
             preset_follow(nc, c.nominal_bps, c.data_bps)   # the rate's preset, the same path as a rate change
+            if not c.rate_hand:
+                _auto_phase(nc)    # only a rate Auto setup wrote is confirmed by the bus
             if c.rate_hand:
                 why = RATE_WHY_HAND
             elif nc.check() is not None:
