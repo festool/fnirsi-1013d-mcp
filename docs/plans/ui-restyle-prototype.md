@@ -256,3 +256,15 @@ face. The gradient bands (section 9) and the 3 px smaller drawn key are the two 
 - The three `test_screen_*` tests of `test_canfd_eye_quality.py` (environment).
 - The Quality overlay as a ring-gauge dashboard is a mock, not a screen: no code path draws it; the values are the 2 Mb/s bench example's.
 - Screens not rendered: main menu, dropdowns, CTRL page, Bode, Spectrum, dialogs, Diagnostics, calibration.
+
+## 12. Skin v2 (Normal scope screen only, `ui_skin_on = 2`, `scope_shot ... skin2`)
+
+Result: `ui-restyle-shots/a_scope_normal_v2.png`. Slate ground #2D333C for the bars and the plot margins; no colour fills on keys (the state is an
+LED bar plus text colour; STOP/RUN text lifted to #FF7070/#50E090). Top-bar chips are a raised key (label + LED on the face) with a recessed value
+well carved in (CH1/CH2/ACQ/T/50%/Move); top-bar keys are 41 px high (y 3..43) so the second value row fits. The plot is an inset well (#101316) with a
+bezel and rounded corners; the bottom cards are cached inset frames with an LED bar. Per-pass cost: the plot clear writes the same 728 x 432
+pixels as stock, the bezel/margins add about 9 k px of perimeter, the cards stay one cached 118 x 22 blit each. Event-drawn: the bars, the left
+strip (x 0..1), the chips. Skin 0 and skin 1 renders are pixel-identical to before. Weak: the slider track's white window box and the black
+track are unchanged (slider_ov_draw.c is shared with a host test that links no skin); right-column keys have text only, no LED, because they carry no state;
+ACQ with a second label line draws no LED bar (no room).
+

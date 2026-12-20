@@ -14,10 +14,11 @@
 extern DISPLAYDATA displaydata;
 
 uint8 ui_skin_on = UI_SKIN_DEFAULT;
+uint8 ui_skin_chip_noled = 0;
 
 uint32 ui_skin_ground(void)
 {
-  return ui_skin_on ? SK_BG : BLACK_COLOR;
+  return (ui_skin_on == 2) ? SK2_GROUND : ui_skin_on ? SK_BG : BLACK_COLOR;
 }
 
 uint32 ui_skin_mix(uint32 a, uint32 b, uint32 t)
@@ -158,15 +159,19 @@ void ui_skin_raised(uint32 x, uint32 y, uint32 w, uint32 h, uint32 r, uint32 d, 
   fw = w - d;
   fh = h - d;
 
+  if(ui_skin_on == 2)
+    under = SK2_GROUND;
+
   //Shadow: d offset copies, the one nearest the face darkest, the outermost fading into the ground
   for(k = d; k >= 1; k--)
   {
-    c = ui_skin_mix(SK_SHADOW, under, (k * 256) / (d + 2));
+    c = ui_skin_mix((ui_skin_on == 2) ? SK2_SHADOW : SK_SHADOW, under, (k * 256) / (d + 2));
     ui_skin_rrect(x + k, y + k, fw, fh, r, c, c);
   }
 
   //Highlight: the whole footprint of the face in the light colour, fading down; the face (1 px in) leaves a crescent top-left
-  ui_skin_rrect(x, y, fw, fh, r, SK_HI, ui_skin_mix(SK_HI, fb, 150));
+  c = (ui_skin_on == 2) ? SK2_HI : SK_HI;
+  ui_skin_rrect(x, y, fw, fh, r, c, ui_skin_mix(c, fb, 150));
 
   //Face
   ui_skin_rrect(x + 1, y + 1, fw - 1, fh - 1, r, ft, fb);
@@ -177,17 +182,17 @@ void ui_skin_inset(uint32 x, uint32 y, uint32 w, uint32 h, uint32 r, uint32 ft, 
   if((w < 6) || (h < 6))
     return;
 
-  ui_skin_rrect(x, y, w, h, r, SK_WELL_LT, SK_WELL_LT);          //shows as the 1 px rim bottom-right
-  ui_skin_rrect(x, y, w - 1, h - 1, r, SK_WELL_DK, SK_WELL_DK);   //shows as the 2 px rim top-left
+  ui_skin_rrect(x, y, w, h, r, (ui_skin_on == 2) ? SK2_RIM_LT : SK_WELL_LT, (ui_skin_on == 2) ? SK2_RIM_LT : SK_WELL_LT);   //shows as the 1 px rim bottom-right
+  ui_skin_rrect(x, y, w - 1, h - 1, r, (ui_skin_on == 2) ? SK2_RIM_DK : SK_WELL_DK, (ui_skin_on == 2) ? SK2_RIM_DK : SK_WELL_DK);   //shows as the 2 px rim top-left
   ui_skin_rrect(x + 2, y + 2, w - 3, h - 3, (r > 1) ? r - 1 : r, ft, fb);
 }
 
 uint32 ui_skin_btn(uint32 x, uint32 y, uint32 w, uint32 h, uint32 r, uint32 d, int mode, uint32 ft, uint32 fb)
 {
-  if(!ft)
+  if(!ft || (ui_skin_on == 2))
   {
-    ft = SK_FACE_T;
-    fb = SK_FACE_B;
+    ft = (ui_skin_on == 2) ? SK2_FACE_T : SK_FACE_T;       //v2: no tinted faces, the state is an LED
+    fb = (ui_skin_on == 2) ? SK2_FACE_B : SK_FACE_B;
   }
 
   if(mode == 0)
@@ -205,6 +210,28 @@ void ui_skin_chip(uint32 x, uint32 y, uint32 w, uint32 h, uint32 block_w, uint32
 {
   uint32 d = 2, fh = h - d - 1;
 
+  if(ui_skin_on == 2)
+  {
+    //v2: a raised slate key; the label (name) stays on the raised face over a small LED bar in the source colour, the values sit
+    //in a recessed value well carved into the key's right part. Touched: the key is pressed (light) and the well a mid grey
+    //The top-bar keys are SK2_TOP_H high (y SK2_TOP_Y): the value text's second row needs the room
+    uint32 wx = x + block_w + 1, ww = w - block_w - 4, y0 = y - (y - SK2_TOP_Y), h0 = SK2_TOP_H;
+
+    display_set_fg_color(SK2_GROUND);
+    display_fill_rect(x - 1, 1, w + 3, 43);
+
+    if(active)
+      ui_skin_inset(x, y0, w - d, h0 - d, 5, 0x00D6DCE3, 0x00B4BDC8);
+    else
+      ui_skin_raised(x, y0, w, h0, 5, d, SK2_FACE_T, SK2_FACE_B, SK2_GROUND);
+
+    ui_skin_value_well(wx, y0 + 1, ww, h0 - 6, active);
+
+    if(!ui_skin_chip_noled)
+      ui_skin_led(x + 5, y + fh - 8, block_w - 9, (block == BLACK_COLOR) ? 0x00606A76 : block);
+    return;
+  }
+
   if(active)
   {
     ui_skin_inset(x, y, w - d, h - d, 4, 0x00D6DCE3, 0x00B4BDC8);
@@ -221,6 +248,15 @@ void ui_skin_chip(uint32 x, uint32 y, uint32 w, uint32 h, uint32 block_w, uint32
 
 void ui_skin_bars(void)
 {
+  if(ui_skin_on == 2)
+  {
+    //v2: the bars, the plot's margins and the left strip are one slate ground; the plot's own bezel separates them
+    display_set_fg_color(SK2_GROUND);
+    display_fill_rect(0, 44, 730, 4);
+    display_fill_rect(0, 48, 2, 432);
+    return;
+  }
+
   //Top bar: lip at 44, falling to the plot's black
   display_set_fg_color(0x002C353F);
   display_draw_horz_line(44, 0, 729);
@@ -404,4 +440,85 @@ void ui_skin_ring(uint32 cx, uint32 cy, uint32 r_out, uint32 thick, uint32 pct, 
       row[cx + dx] = displaydata.fg_color;
     }
   }
+}
+
+//----------------------------------------------------------------------------------------------------------------------------------
+//Skin v2
+
+void ui_skin_led(uint32 x, uint32 y, uint32 w, uint32 colour)
+{
+  ui_skin_rrect(x - 1, y - 1, w + 2, 5, 2, SK2_RIM_DK, SK2_RIM_DK);                                  //groove
+  ui_skin_rrect(x, y, w, 3, 1, ui_skin_gloss_top(colour), colour);                                   //the light
+  display_set_fg_color(ui_skin_mix(SK2_WELL_B, colour, 70));                                         //glow: a dim row above the groove
+  display_draw_horz_line(y - 2, x + 1, x + w - 2);
+}
+
+void ui_skin_led_v(uint32 x, uint32 y, uint32 h, uint32 colour)
+{
+  ui_skin_rrect(x - 1, y - 1, 5, h + 2, 2, SK2_RIM_DK, SK2_RIM_DK);
+  ui_skin_rrect(x, y, 3, h, 1, ui_skin_gloss_top(colour), colour);
+}
+
+uint32 ui_skin_state_text(uint32 led)
+{
+  return (led == RED_COLOR) ? SK2_STOP_TXT : (led == GREEN_COLOR) ? SK2_RUN_TXT : led;
+}
+
+uint32 ui_skin_led_text(uint32 block)
+{
+  return (block == BLACK_COLOR) ? 0x00AEB8C4 : block;
+}
+
+//Plot well: x 6..724 (719 wide), y 53..473 (421 high), radius 8, in the ground; margins L 6, R 5, top 5, bottom 6
+#define PW_X   6
+#define PW_Y   53
+#define PW_W   719
+#define PW_H   421
+
+void ui_skin_plot_clear(void)
+{
+  //The stock clear writes 728 x 432 pixels; this writes the same pixels: the ground on the margin rows and strips, the plot face inside
+  display_set_fg_color(SK2_GROUND);
+  display_fill_rect(2, 48, 728, PW_Y - 48);
+  display_fill_rect(2, PW_Y + PW_H, 728, 480 - PW_Y - PW_H);
+  display_fill_rect(2, PW_Y, PW_X - 2, PW_H);
+  display_fill_rect(PW_X + PW_W, PW_Y, 730 - PW_X - PW_W, PW_H);
+  display_set_fg_color(SK2_PLOT);
+  display_fill_rect(PW_X, PW_Y, PW_W, PW_H);
+}
+
+void ui_skin_plot_frame(void)
+{
+  uint32 i, ins, r = sk_rad(PW_W, PW_H, 8);
+
+  //The margins: anything the pass drew past the well (the slider row runs to x 2 and 727) goes back to the ground
+  display_set_fg_color(SK2_GROUND);
+  display_fill_rect(2, PW_Y, PW_X - 2, PW_H);
+  display_fill_rect(PW_X + PW_W, PW_Y, 730 - PW_X - PW_W, PW_H);
+
+  //Corner cut: what the plot drew outside the rounded corners goes back to the ground
+  for(i = 0; i < r; i++)
+  {
+    ins = sk_ins[r][i];
+    if(ins)
+    {
+      display_draw_horz_line(PW_Y + i, PW_X, PW_X + ins - 1);
+      display_draw_horz_line(PW_Y + i, PW_X + PW_W - ins, PW_X + PW_W - 1);
+      display_draw_horz_line(PW_Y + PW_H - 1 - i, PW_X, PW_X + ins - 1);
+      display_draw_horz_line(PW_Y + PW_H - 1 - i, PW_X + PW_W - ins, PW_X + PW_W - 1);
+    }
+  }
+
+  //Bezel over the plot's outer ring: two dark lines top and left, one light line bottom and right, as ui_skin_inset
+  ui_skin_outline(PW_X, PW_Y, PW_W, PW_H, 8, SK2_RIM_DK, SK2_RIM_LT);
+  ui_skin_outline(PW_X + 1, PW_Y + 1, PW_W - 2, PW_H - 2, 7, SK2_RIM_DK, SK2_PLOT);
+}
+
+//A key that shows a value (not a chip): the recessed value well inside a raised key, drawn after the key
+void ui_skin_value_well(uint32 x, uint32 y, uint32 w, uint32 h, int active)
+{
+  if(active)
+    ui_skin_inset(x, y, w, h, 4, 0x008E98A4, 0x00A6B0BB);
+  else
+    ui_skin_inset(x, y, w, h, 4, SK2_WELL_T, SK2_WELL_B);
 }

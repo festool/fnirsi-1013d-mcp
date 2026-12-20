@@ -2,7 +2,7 @@
 // on the host by the firmware's own drawing code, with the UI skin (ui_skin.c) switched on or off. UI restyle PROTOTYPE; not part
 // of "all". Nothing here runs on the device.
 //
-// args:   scope | eye | eyeov   [skin0 | skin1]   (default skin1)
+// args:   scope | eye | eyeov   [skin0 | skin1 | skin2]   (default skin1)
 // stdin:  for eye / eyeov: the eye_cli input blob ("EYE1", ...), as eye_shot.c reads it
 // stdout: the 800 x 480 RGB565 screen (little-endian u16), row-major
 //
@@ -85,6 +85,7 @@ int main(int argc, char **argv)
     else if(!strcmp(argv[i], "eyeov")) mode = 2;
     else if(!strcmp(argv[i], "skin0")) ui_skin_on = 0;
     else if(!strcmp(argv[i], "skin1")) ui_skin_on = 1;
+    else if(!strcmp(argv[i], "skin2")) ui_skin_on = 2;
   }
 
   display_set_dimensions(SCREEN_WIDTH, SCREEN_HEIGHT);
@@ -104,9 +105,13 @@ int main(int argc, char **argv)
 
     memset(displaybuffertmp, 0, sizeof(displaybuffertmp));
     display_set_screen_buffer(displaybuffertmp);
+    if(ui_skin_on == 2)
+      ui_skin_plot_clear();
     scope_draw_grid();
     line_trace(CHANNEL2_COLOR, 120, 330, 40);
     line_trace(CHANNEL1_COLOR, 135, 322, 30);
+    if(ui_skin_on == 2)
+      ui_skin_plot_frame();
 
     ui_ms_scope_layout(n, shown, cap, slot0);
     for(ch = 0; ch < 2; ch++)

@@ -2186,8 +2186,13 @@ void scope_display_trace_data(void)
   display_set_screen_buffer(displaybuffertmp);//1
 
   //Clear the trace portion of the screen
+  if(ui_skin_on == 2)
+    ui_skin_plot_clear();
+  else
+  {
   display_set_fg_color(BLACK_COLOR);
   display_fill_rect(2, 48, 728, 432);
+  }
   //display_fill_rect(2, 44, 728, 434);       //opravit rozmery
 
   //The grid lines and dots unless Grid is off (fw 0.2.56, as in scope_preset_values); the record-position slider row
@@ -2328,6 +2333,10 @@ void scope_display_trace_data(void)
 
   //fw 0.2.73: the slider row, the record's overview and the window (slider-overview.md)
   scope_draw_slider_row();
+
+  //Skin v2: the plot's inset bezel and rounded corners, over the plot's outer ring only (after the slider row, which runs to the edge)
+  if(ui_skin_on == 2)
+    ui_skin_plot_frame();
 
   //Draw the cursors with their measurement displays
   scope_draw_time_cursors();
@@ -3601,6 +3610,17 @@ void scope_draw_card(uint32 x, uint32 y, uint32 color, const char *name, const c
 {
   uint32 cw = ui_card_chip_w(&font_2, name);
 
+  if(ui_skin_on == 2)
+  {
+    //Skin v2: an inset card (cached frame, copied) with the source colour as a small LED bar in the name block, the name in that colour
+    static uint16        store2[UI_CARD_W * UI_CARD_H];
+    static ui_skin_cache cache2;
+
+    ui_skin_cache_raised(&cache2, store2, UI_CARD_W, UI_CARD_H, 5, 2, SK2_CARD_T, SK2_CARD_B, SK2_PLOT, 1, 2);
+    ui_skin_blit(&cache2, x, y);
+    ui_skin_led(x + 6, y + UI_CARD_H - 6, cw - 8, color);
+  }
+  else
   if(ui_skin_on)
   {
     //The cards are redrawn on every scope pass (inside the 728 x 432 copy rectangle): the frame is a cached bitmap, copied; the
@@ -3623,9 +3643,9 @@ void scope_draw_card(uint32 x, uint32 y, uint32 color, const char *name, const c
   display_fill_rect(x + cw - 2, y, 2, UI_CARD_H);
   }
 
-  //Name in black, value in white
+  //Name in black, value in white (skin v2: the name in the source colour on the dark card)
   display_set_font(&font_2);
-  display_set_fg_color(BLACK_COLOR);
+  display_set_fg_color((ui_skin_on == 2) ? ui_skin_led_text(color) : BLACK_COLOR);
   display_text(x + UI_CARD_PAD, y + 4, (int8 *)name);
 
   //A card without a value ("---") is greyed (fw 0.4.4, issue #5)

@@ -19,7 +19,7 @@
 #define UI_SKIN_DEFAULT       0
 #endif
 
-extern uint8 ui_skin_on;
+extern uint8 ui_skin_on;        //0 stock, 1 skin v1 (slate chrome, coloured block chips), 2 skin v2 (slate ground, LED chips, inset plot and cards)
 
 //Palette (docs/plans/ui-restyle-prototype.md section 2)
 #define SK_BG          0x00171B21      //ground of the top bar, right bar and full-screen pages
@@ -42,6 +42,34 @@ extern uint8 ui_skin_on;
 #define SK_AMBER       0x00FFB000
 #define SK_PINK        0x00FF62AE
 #define SK_RED         0x00FF4040
+
+//Skin v2 palette (ui_skin_on == 2): the whole screen sits on one slate ground, keys are slate with no colour fill, the state is an LED bar
+#define SK2_GROUND     0x002D333C
+#define SK2_FACE_T     0x00434C59
+#define SK2_FACE_B     0x00363E49
+#define SK2_HI         0x006E7A8B
+#define SK2_SHADOW     0x00111418
+#define SK2_WELL_T     0x001C2026      //inset card face
+#define SK2_WELL_B     0x00232830
+#define SK2_PLOT       0x00101316      //plot well face (the grid and the traces are drawn on it)
+#define SK2_CARD_T     0x00262D36      //inset card face (lighter than the plot well so the recess reads)
+#define SK2_CARD_B     0x002C343E
+#define SK2_TOP_Y      3               //top-bar keys: y 3, 41 high (face 38 rows + shadow, above the bar's end at 44)
+#define SK2_TOP_H      41
+#define SK2_RIM_DK     0x000B0D10
+#define SK2_RIM_LT     0x004E5967
+#define SK2_STOP_TXT   0x00FF7070      //red text on a slate face (4.5:1 or better)
+#define SK2_RUN_TXT    0x0050E090
+
+//Skin v2 helpers. LED bar: a dark groove with the colour inside it and a dimmer row above as the glow. Plot well: clear + frame (below)
+void ui_skin_led(uint32 x, uint32 y, uint32 w, uint32 colour);
+extern uint8 ui_skin_chip_noled;                                                    //1: the next chip draws no LED bar (a second label line sits where it goes)
+void ui_skin_value_well(uint32 x, uint32 y, uint32 w, uint32 h, int active);
+void ui_skin_led_v(uint32 x, uint32 y, uint32 h, uint32 colour);                    //3 px wide bar of height h                      //3 px high bar of width w
+uint32 ui_skin_led_text(uint32 block);
+uint32 ui_skin_state_text(uint32 led);                                              //text colour for a state word on a slate key (red lifted to 4.5:1)                                              //the colour a chip's name takes for a block colour
+void ui_skin_plot_clear(void);                                                      //replaces the stock clear of x 2..729, y 48..479: same pixel count
+void ui_skin_plot_frame(void);                                                      //per pass, after the plot: the inset bezel over the outer ring only
 
 //Chrome ground: black in the stock look, the slate ground in the skin (the stock code clears chips with BLACK_COLOR)
 uint32 ui_skin_ground(void);

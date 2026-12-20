@@ -576,7 +576,7 @@ void scope_run_stop_button(int mode)
 
   //Draw the body of the button
   uint32 sk_tc = SK_TXT;
-  if(ui_skin_on) { uint32 c0 = act ? RED_COLOR : GREEN_COLOR; ui_skin_btn(739, 65, 51, 50, 9, 3, mode, ui_skin_gloss_top(c0), ui_skin_gloss_bot(c0)); sk_tc = mode ? ITEM_ACTIVE_COLOR : act ? WHITE_COLOR : BLACK_COLOR; } else
+  if(ui_skin_on) { uint32 c0 = act ? RED_COLOR : GREEN_COLOR; ui_skin_btn(739, 65, 51, 50, 9, 3, mode, ui_skin_gloss_top(c0), ui_skin_gloss_bot(c0)); sk_tc = mode ? ITEM_ACTIVE_COLOR : act ? WHITE_COLOR : BLACK_COLOR; if(ui_skin_on == 2) { ui_skin_led(739 + 11, 65 + 33, 51 - 3 - 22, c0); sk_tc = mode ? ITEM_ACTIVE_COLOR : ui_skin_state_text(c0); } } else
   display_fill_rounded_rect(739, 65, 51, 50, 2);
 
   //Draw the edge
@@ -1756,14 +1756,23 @@ void scope_menu_button(int mode)
 {
   if(ui_skin_on)
   {
-    uint32 tc = ui_skin_btn(MENU_BUTTON_XPOS, MENU_BUTTON_YPOS, MENU_BUTTON_WIDTH, MENU_BUTTON_HEIGHT, 8, 3, mode, SK_NAVY_T, SK_NAVY_B);
+    uint32 tc, yo = (ui_skin_on == 2) ? 1 : 0;
+
+    if(ui_skin_on == 2)
+    {
+      display_set_fg_color(SK2_GROUND);
+      display_fill_rect(MENU_BUTTON_XPOS, 1, MENU_BUTTON_WIDTH + 3, 43);
+      tc = ui_skin_btn(MENU_BUTTON_XPOS, SK2_TOP_Y, MENU_BUTTON_WIDTH, SK2_TOP_H, 8, 3, mode, SK_NAVY_T, SK_NAVY_B);
+    }
+    else
+      tc = ui_skin_btn(MENU_BUTTON_XPOS, MENU_BUTTON_YPOS, MENU_BUTTON_WIDTH, MENU_BUTTON_HEIGHT, 8, 3, mode, SK_NAVY_T, SK_NAVY_B);
 
     display_set_fg_color(tc);
-    display_fill_rect(MENU_BUTTON_XPOS+8,  MENU_BUTTON_YPOS+11, 15, 3);
-    display_fill_rect(MENU_BUTTON_XPOS+8,  MENU_BUTTON_YPOS+16, 15, 3);
-    display_fill_rect(MENU_BUTTON_XPOS+8,  MENU_BUTTON_YPOS+21, 15, 3);
+    display_fill_rect(MENU_BUTTON_XPOS+8,  MENU_BUTTON_YPOS+11+yo, 15, 3);
+    display_fill_rect(MENU_BUTTON_XPOS+8,  MENU_BUTTON_YPOS+16+yo, 15, 3);
+    display_fill_rect(MENU_BUTTON_XPOS+8,  MENU_BUTTON_YPOS+21+yo, 15, 3);
     display_set_font(&font_3);
-    display_text(MENU_BUTTON_XPOS+29, MENU_BUTTON_YPOS+9, "MENU");
+    display_text(MENU_BUTTON_XPOS+29, MENU_BUTTON_YPOS+9+yo, "MENU");
     return;
   }
 
@@ -1855,10 +1864,19 @@ void scope_maxlight_item(int mode)
 {
    if(ui_skin_on)
    {
+     uint32 yo = (ui_skin_on == 2) ? 1 : 0;
+
+     if(ui_skin_on == 2)
+     {
+       display_set_fg_color(SK2_GROUND);
+       display_fill_rect(MAXLIGHT_BUTTON_XPOS - 1, 1, MAXLIGHT_BUTTON_WIDTH + 4, 43);
+       ui_skin_btn(MAXLIGHT_BUTTON_XPOS, SK2_TOP_Y, MAXLIGHT_BUTTON_WIDTH, SK2_TOP_H, 8, 3, mode == 2, 0, 0);
+     }
+     else
      ui_skin_btn(MAXLIGHT_BUTTON_XPOS, MAXLIGHT_BUTTON_YPOS, MAXLIGHT_BUTTON_WIDTH, MAXLIGHT_BUTTON_HEIGHT, 8, 3, mode == 2, 0x00394553, 0x00394553);
      display_set_fg_color((mode == 2) ? MAGENTA_COLOR : (scopesettings.screenbrightness >= UI_BRIGHT_MAX) ? YELLOW_COLOR : WHITE_COLOR);
-     display_set_bg_color(0x00394553);
-     display_copy_icon_use_colors(light_icon, MAXLIGHT_BUTTON_XPOS+8, MAXLIGHT_BUTTON_YPOS+6, 24, 24);
+     display_set_bg_color((ui_skin_on == 2) ? (mode == 2 ? 0x00B4BDC8 : 0x0039424D) : 0x00394553);
+     display_copy_icon_use_colors(light_icon, MAXLIGHT_BUTTON_XPOS+8, MAXLIGHT_BUTTON_YPOS+6+yo, 24, 24);
      display_set_bg_color(BLACK_COLOR);
      return;
    }
@@ -1926,6 +1944,17 @@ void scope_run_stop_text(void)
     display_set_fg_color(ui_skin_ground());
     display_fill_rect(RUN_STOP_TEXT_XPOS - 1, RUN_STOP_TEXT_YPOS - 1, RUN_STOP_TEXT_WIDTH + 2, RUN_STOP_TEXT_HEIGHT + 2);
     ui_skin_btn(RUN_STOP_TEXT_XPOS, RUN_STOP_TEXT_YPOS, RUN_STOP_TEXT_WIDTH, RUN_STOP_TEXT_HEIGHT, 6, 1, 0, ui_skin_gloss_top(c0), ui_skin_gloss_bot(c0));
+    if(ui_skin_on == 2)
+    {
+      ui_skin_led(RUN_STOP_TEXT_XPOS + 7, RUN_STOP_TEXT_YPOS + RUN_STOP_TEXT_HEIGHT - 5, RUN_STOP_TEXT_WIDTH - 14, c0);
+      display_set_font(&font_3);
+      display_set_fg_color(ui_skin_state_text(c0));
+      display_text(RUN_STOP_TEXT_XPOS + (RUN_STOP_TEXT_WIDTH - ui_text_width(&font_3, ui_run_chip[view])) / 2,
+                   RUN_STOP_TEXT_YPOS - 1, (int8 *)ui_run_chip[view]);
+      scope_run_chip_shown = (uint8)view;
+      PC_TOPBAR_DRAWN();
+      return;
+    }
   }
   else
   display_fill_rounded_rect(RUN_STOP_TEXT_XPOS, RUN_STOP_TEXT_YPOS, RUN_STOP_TEXT_WIDTH, RUN_STOP_TEXT_HEIGHT, 2);
@@ -1999,7 +2028,9 @@ void scope_channel_settings(PCHANNELSETTINGS settings, int mode)
     display_set_fg_color(WHITE_COLOR);
   }
 
-  //Display the channel identifier text
+  //Display the channel identifier text (skin v2: the name sits on the dark pad in the channel's LED colour)
+  if(ui_skin_on == 2)
+    display_set_fg_color(mode ? BLACK_COLOR : ui_skin_led_text(block));
   display_text(settings->buttonxpos + 5, CH_BUTTON_YPOS + 11, settings->buttontext);
 
   //Check if inactive or active
@@ -2138,14 +2169,18 @@ void scope_acqusition_settings(int mode)
   display_fill_rounded_rect(ACQ_BUTTON_XPOS, ACQ_BUTTON_YPOS, ACQ_BUTTON_BG_WIDTH, ACQ_BUTTON_BG_HEIGHT, 2);
 
   //fw 0.2.56: the chip construction. Block: green for the short time bases, orange in roll mode, magenta while touched
+  ui_skin_chip_noled = !bode_view_active() && (ui_acq_chip_line2(scopesettings.long_mode, scopesettings.average_mode) != 0);
   scope_chip(ACQ_BUTTON_XPOS, ACQ_BUTTON_WIDTH, ACQ_BUTTON_BG_WIDTH,
              mode ? MAGENTA_COLOR : scopesettings.long_mode ? ORANGE_COLOR : GREEN_COLOR, mode != 0);
+  ui_skin_chip_noled = 0;
 
   //Select the font for the text
   display_set_font(&font_2);
 
-  //Black text in the block, white while touched
+  //Black text in the block, white while touched (skin v2: the mode's LED colour on the dark pad)
   display_set_fg_color(mode ? WHITE_COLOR : BLACK_COLOR);
+  if(ui_skin_on == 2)
+    display_set_fg_color(mode ? BLACK_COLOR : ui_skin_led_text(scopesettings.long_mode ? ORANGE_COLOR : GREEN_COLOR));
 
   //fw 0.2.71 (bode-ui.md 7): in Frequency response the sweep sets the rate for each point: "ACQ" and "Set by / the sweep"
   if(bode_view_active())
@@ -2328,15 +2363,28 @@ void scope_move_speed(int mode)
 {
   if(ui_skin_on)
   {
-    uint32 tc = ui_skin_btn(MOVE_FAST_BUTTON_XPOS, MOVE_FAST_BUTTON_YPOS, MOVE_FAST_BUTTON_WIDTH, MOVE_FAST_BUTTON_HEIGHT, 8, 2, mode, SK_NAVY_T, SK_NAVY_B);
+    uint32 tc, yo = 0;
+
+    if(ui_skin_on == 2)
+    {
+      //Tall key like the chips; the speed is a value: it sits in a recessed well carved into the key, the label stays on the face
+      yo = 1;
+      display_set_fg_color(SK2_GROUND);
+      display_fill_rect(MOVE_FAST_BUTTON_XPOS - 1, 1, MOVE_FAST_BUTTON_WIDTH + 4, 43);
+      tc = ui_skin_btn(MOVE_FAST_BUTTON_XPOS, SK2_TOP_Y, MOVE_FAST_BUTTON_WIDTH, SK2_TOP_H, 8, 2, mode, 0, 0);
+      ui_skin_value_well(MOVE_FAST_BUTTON_XPOS + 4, MOVE_FAST_BUTTON_YPOS + 17, MOVE_FAST_BUTTON_WIDTH - 10, 16, mode);
+      if(mode) tc = BLACK_COLOR;
+    }
+    else
+      tc = ui_skin_btn(MOVE_FAST_BUTTON_XPOS, MOVE_FAST_BUTTON_YPOS, MOVE_FAST_BUTTON_WIDTH, MOVE_FAST_BUTTON_HEIGHT, 8, 2, mode, SK_NAVY_T, SK_NAVY_B);
 
     display_set_fg_color(tc);
     display_set_font(&font_3);
-    display_text(MOVE_FAST_BUTTON_XPOS+6, MOVE_FAST_BUTTON_YPOS+1, "Move");
+    display_text(MOVE_FAST_BUTTON_XPOS+6, MOVE_FAST_BUTTON_YPOS+1+yo, "Move");
     if(scopesettings.movespeed == 0)
-      display_text(MOVE_FAST_BUTTON_XPOS+12, MOVE_FAST_BUTTON_YPOS+16, "fast");
+      display_text(MOVE_FAST_BUTTON_XPOS+12, MOVE_FAST_BUTTON_YPOS+16+(yo ? 1 : 0), "fast");
     else
-      display_text(MOVE_FAST_BUTTON_XPOS+9, MOVE_FAST_BUTTON_YPOS+16, "slow");
+      display_text(MOVE_FAST_BUTTON_XPOS+9, MOVE_FAST_BUTTON_YPOS+16+(yo ? 1 : 0), "slow");
     return;
   }
 
@@ -2412,6 +2460,8 @@ void scope_trigger_settings(int mode)
 
   //"T" and the edge symbol in the box colour: dark grey on the block, white while touched
   display_set_fg_color(mode ? WHITE_COLOR : LIGHTGREY_COLOR);
+  if(ui_skin_on == 2)
+    display_set_fg_color(mode ? BLACK_COLOR : ui_skin_led_text(TRIGGER_COLOR));
 
   //Display the channel identifier text
   display_text(TRIGGER_BUTTON_XPOS+12, TRIGGER_BUTTON_YPOS+10, "T");
@@ -2478,7 +2528,7 @@ void scope_trigger_settings(int mode)
       }
 
       //Fill the channel background
-      display_fill_rounded_rect(TRIGGER_BUTTON_XPOS+35, TRIGGER_BUTTON_YPOS+19, 28, 14, 2);
+      if(ui_skin_on != 2) display_fill_rounded_rect(TRIGGER_BUTTON_XPOS+35, TRIGGER_BUTTON_YPOS+19, 28, 14, 2);
 
       //Check if inactive or active
       if(mode == 0)
@@ -2493,6 +2543,7 @@ void scope_trigger_settings(int mode)
       }
 
       //Display the text
+      if(ui_skin_on == 2) display_set_fg_color(mode ? BLACK_COLOR : CHANNEL1_COLOR);
       display_text(TRIGGER_BUTTON_XPOS+39, TRIGGER_BUTTON_YPOS+19, "CH1");//598
       break;
   //****************************************************************************
@@ -2511,7 +2562,7 @@ void scope_trigger_settings(int mode)
       }
 
       //Fill the channel background
-      display_fill_rounded_rect(TRIGGER_BUTTON_XPOS+35, TRIGGER_BUTTON_YPOS+19, 28, 14, 2);
+      if(ui_skin_on != 2) display_fill_rounded_rect(TRIGGER_BUTTON_XPOS+35, TRIGGER_BUTTON_YPOS+19, 28, 14, 2);
 
       //Check if inactive or active
       if(mode == 0)
@@ -2526,6 +2577,7 @@ void scope_trigger_settings(int mode)
       }
 
       //Display the text
+      if(ui_skin_on == 2) display_set_fg_color(mode ? BLACK_COLOR : CHANNEL2_COLOR);
       display_text(TRIGGER_BUTTON_XPOS+39, TRIGGER_BUTTON_YPOS+19, "CH2");
       break;
   //****************************************************************************    
@@ -2544,7 +2596,7 @@ void scope_trigger_settings(int mode)
       }
 
       //Fill the channel background
-      display_fill_rounded_rect(TRIGGER_BUTTON_XPOS+35, TRIGGER_BUTTON_YPOS+19, 28, 14, 2);
+      if(ui_skin_on != 2) display_fill_rounded_rect(TRIGGER_BUTTON_XPOS+35, TRIGGER_BUTTON_YPOS+19, 28, 14, 2);
 
       //Check if inactive or active
       if(mode == 0)
@@ -2559,6 +2611,7 @@ void scope_trigger_settings(int mode)
       }
 
       //Display the text
+      if(ui_skin_on == 2) display_set_fg_color(mode ? BLACK_COLOR : ORANGE_COLOR);
       display_text(TRIGGER_BUTTON_XPOS+40, TRIGGER_BUTTON_YPOS+19, "EXT");
       break;
   }
@@ -2626,7 +2679,20 @@ void scope_generator_settings(int mode)
     
   //Fill the settings background
   if(ui_skin_on)
+  {
+    if(ui_skin_on == 2)   //tall key like the chips; both lines are values: one recessed well in the key
+    {
+      display_set_fg_color(SK2_GROUND);
+      display_fill_rect(GEN_BUTTON_XPOS - 1, 1, GEN_BUTTON_BG_WIDTH + 3, 43);
+      if(mode)
+        ui_skin_inset(GEN_BUTTON_XPOS, SK2_TOP_Y, GEN_BUTTON_BG_WIDTH - 2, SK2_TOP_H - 2, 5, 0x00D6DCE3, 0x00B4BDC8);
+      else
+        ui_skin_raised(GEN_BUTTON_XPOS, SK2_TOP_Y, GEN_BUTTON_BG_WIDTH, SK2_TOP_H, 5, 2, SK2_FACE_T, SK2_FACE_B, SK2_GROUND);
+      ui_skin_value_well(GEN_BUTTON_XPOS + 3, SK2_TOP_Y + 1, GEN_BUTTON_BG_WIDTH - 9, SK2_TOP_H - 6, mode);
+    }
+    else
     ui_skin_raised(GEN_BUTTON_XPOS, GEN_BUTTON_YPOS, GEN_BUTTON_BG_WIDTH, 35, 4, 2, mode ? 0x00D6DCE3 : SK_FACE_T, mode ? 0x00B4BDC8 : SK_FACE_B, SK_BG);
+  }
   else
   display_fill_rounded_rect(GEN_BUTTON_XPOS, GEN_BUTTON_YPOS, GEN_BUTTON_BG_WIDTH, 35, 2);//28+33=61/
   //display_fill_rounded_rect(GEN_BUTTON_XPOS+GEN_BUTTON_WIDTH, GEN_BUTTON_YPOS, 33, 35, 2);//28+33=61
@@ -2684,7 +2750,7 @@ void scope_generator_settings(int mode)
   {
     display_set_fg_color(GREEN_COLOR);
     if(ui_skin_on)
-      ui_skin_outline(GEN_BUTTON_XPOS, GEN_BUTTON_YPOS, GEN_BUTTON_BG_WIDTH - 2, GEN_BUTTON_BG_HEIGHT - 2, 4, GREEN_COLOR, GREEN_COLOR);
+      ui_skin_outline(GEN_BUTTON_XPOS, (ui_skin_on == 2) ? SK2_TOP_Y : GEN_BUTTON_YPOS, GEN_BUTTON_BG_WIDTH - 2, (ui_skin_on == 2) ? SK2_TOP_H - 2 : GEN_BUTTON_BG_HEIGHT - 2, (ui_skin_on == 2) ? 5 : 4, GREEN_COLOR, GREEN_COLOR);
     else
     display_draw_rounded_rect(GEN_BUTTON_XPOS, GEN_BUTTON_YPOS, GEN_BUTTON_BG_WIDTH, GEN_BUTTON_BG_HEIGHT, 2);
   }
@@ -2692,7 +2758,7 @@ void scope_generator_settings(int mode)
   {
     display_set_fg_color(RED_COLOR);
     if(ui_skin_on)
-      ui_skin_outline(GEN_BUTTON_XPOS, GEN_BUTTON_YPOS, GEN_BUTTON_BG_WIDTH - 2, GEN_BUTTON_BG_HEIGHT - 2, 4, RED_COLOR, RED_COLOR);
+      ui_skin_outline(GEN_BUTTON_XPOS, (ui_skin_on == 2) ? SK2_TOP_Y : GEN_BUTTON_YPOS, GEN_BUTTON_BG_WIDTH - 2, (ui_skin_on == 2) ? SK2_TOP_H - 2 : GEN_BUTTON_BG_HEIGHT - 2, (ui_skin_on == 2) ? 5 : 4, RED_COLOR, RED_COLOR);
     else
     display_draw_rounded_rect(GEN_BUTTON_XPOS, GEN_BUTTON_YPOS, GEN_BUTTON_BG_WIDTH, GEN_BUTTON_BG_HEIGHT, 2);
   }
