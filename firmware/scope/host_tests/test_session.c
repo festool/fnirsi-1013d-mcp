@@ -176,7 +176,7 @@ static void test_info(void)
   setup(PC_FW_FPGA_VERSION);
   r = req(PC_CMD_GET_INFO, 0, 0);
   T_TRUE(r.ok); T_EQ(r.h.status, 0); T_EQ(r.len, PC_INFO_LEN);
-  T_EQ(r.p[0], 1); T_EQ(r.p[1], 37); T_EQ(pc_get_u16(r.p + 2), 512); T_EQ(pc_get_u32(r.p + 4), 66560);
+  T_EQ(r.p[0], 1); T_EQ(r.p[1], 38); T_EQ(pc_get_u16(r.p + 2), 512); T_EQ(pc_get_u32(r.p + 4), 66560);
   T_EQ(pc_get_u16(r.p + 8), PC_FW_FPGA_VERSION); T_EQ(r.p[10], 2); T_EQ(pc_get_u16(r.p + 12), 8192);
   caps = pc_get_u32(r.p + 20);
   //The capability word is the firmware's (PC_FW_FPGA_VERSION), never derived from the version word read
@@ -310,7 +310,7 @@ static void test_ascii_ver(void)
   pc_poll(&S, PC_CTX_MAIN);
   T_EQ(mock_nresps, 2);
   mock_resps[0].data[mock_resps[0].len - 1] = 0;
-  T_STR((char *)mock_resps[0].data, "#OK,FNIRSI-1013D-AI,fw=" PC_FW_VERSION ",proto=1.37,fpga=0x153f");
+  T_STR((char *)mock_resps[0].data, "#OK,FNIRSI-1013D-AI,fw=" PC_FW_VERSION ",proto=1.38,fpga=0x153f");
   T_MEM(mock_resps[1].data, "#ERR,UNKNOWN\n", 13);
 }
 
@@ -2550,7 +2550,7 @@ static void test_ext_trigger(void)
   r = req(PC_CMD_GET_INFO, 0, 0);
   T_EQ(r.p[10], 2); T_EQ(pc_get_u16(r.p + 12), 8192); T_EQ(pc_get_u16(r.p + 28), 16382);
   T_EQ(pc_get_u32(r.p + 20) & PC_CAP_EXT_TRIGGER, PC_CAP_EXT_TRIGGER);
-  T_EQ(r.p[1], 37);
+  T_EQ(r.p[1], 38);
 
   //Generator on, then EXT: the generator goes off
   memset(g, 0, 20); g[0] = 1; g[1] = 1;
@@ -3129,7 +3129,7 @@ static void test_integration_caps(void)
 
   setup(PC_FW_FPGA_VERSION);
   r = req(PC_CMD_GET_INFO, 0, 0);
-  T_EQ(r.h.status, 0); T_EQ(r.p[0], 1); T_EQ(r.p[1], 37); T_EQ(PC_PROTO_MINOR, 37);
+  T_EQ(r.h.status, 0); T_EQ(r.p[0], 1); T_EQ(r.p[1], 38); T_EQ(PC_PROTO_MINOR, 38);
   caps = pc_get_u32(r.p + 20);
   T_EQ(caps & (PC_CAP_UI_CONTROL | PC_CAP_UI_DISPLAY | PC_CAP_REBOOT),
        PC_CAP_UI_CONTROL | PC_CAP_UI_DISPLAY | PC_CAP_REBOOT);
@@ -3177,7 +3177,7 @@ static void test_fel_reset_stall(void)
   setup(PC_FW_FPGA_VERSION);
   r = req(PC_CMD_GET_INFO, 0, 0);
   T_TRUE(pc_get_u32(r.p + 20) & PC_CAP_ENTER_FEL);
-  T_EQ(r.p[1], 37);
+  T_EQ(r.p[1], 38);
   pc_put_u32(p, 0x12345678);
   r = req(PC_CMD_ENTER_FEL, p, 4);
   T_EQ(r.h.status, PC_E_BAD_ARG); T_EQ(mock.fel_entries, 0);
@@ -3684,7 +3684,7 @@ static void test_decim_fir_protocol(void)
   setup(PC_FW_FPGA_VERSION);
   r = req(PC_CMD_GET_INFO, 0, 0);
   T_EQ(pc_get_u32(r.p + 20) & (PC_CAP_DECIM | PC_CAP_FIR), PC_CAP_DECIM | PC_CAP_FIR);
-  T_EQ(r.p[1], 37);
+  T_EQ(r.p[1], 38);
   set_trigger(0x30, 0, 0, 0, 0, 3000, 6000, 0, 0, &r);
   T_EQ(r.h.status, 0);
   memset(p, 0, 4); p[0] = 2; p[1] = 0x08;
@@ -3791,7 +3791,7 @@ static void test_seq_segments(void)
 
   setup(PC_FW_FPGA_VERSION);
   r = req(PC_CMD_GET_INFO, 0, 0);
-  T_EQ(pc_get_u32(r.p + 20) & PC_CAP_SEQ, PC_CAP_SEQ); T_EQ(r.p[1], 37);
+  T_EQ(pc_get_u32(r.p + 20) & PC_CAP_SEQ, PC_CAP_SEQ); T_EQ(r.p[1], 38);
   r = status();
   //features: bits 0-8 of 1.26, bit 9 PEAK (fw-c6), bit 10 COUNTER (fw-c7), bit 11 LOGGER (fw-d4); 12 / 13 reserved
   T_EQ(r.len, PC_STATUS_LEN); T_EQ(pc_get_u16(r.p + 44), 0x0FFF); T_EQ(r.p[46], 0); T_EQ(r.p[47], 0);
@@ -5339,10 +5339,10 @@ static void test_save_picture(void)
   r = req(PC_CMD_SAVE_PICTURE, 0, 0);
   T_EQ(r.h.status, 0);
 
-  //GET_INFO: proto 1.37 and the card cap the command is gated on
+  //GET_INFO: proto 1.38 and the card cap the command is gated on
   setup(PC_FW_FPGA_VERSION);
   r = req(PC_CMD_GET_INFO, 0, 0);
-  T_EQ(r.p[1], 37); T_EQ(pc_get_u32(r.p + 20) & PC_CAP_SD_SECTORS, PC_CAP_SD_SECTORS);
+  T_EQ(r.p[1], 38); T_EQ(pc_get_u32(r.p + 20) & PC_CAP_SD_SECTORS, PC_CAP_SD_SECTORS);
 }
 
 //fw 0.2.66 Bode plot (protocol 1.20, row 60): both commands need the decimation filter (0x1534+); BODE_CTRL passes the
@@ -5785,7 +5785,7 @@ static void test_logger(void)
 
   r = req(PC_CMD_GET_INFO, 0, 0);
   T_EQ(pc_get_u32(r.p + 20) & PC_CAP_LOGGER, PC_CAP_LOGGER);
-  T_EQ(r.p[1], 37);
+  T_EQ(r.p[1], 38);
   r = status();
   T_EQ(pc_get_u16(r.p + 44) & PC_FEAT_W_LOGGER, PC_FEAT_W_LOGGER);
 
@@ -6167,6 +6167,119 @@ static void test_eye_cmds(void)
 //canfd-render auto setup P3 on the wire: byte 63 bit 7 (RATE_FAIL) read, never taken from a request; a data rate that
 //differs from the one in force is set by hand (rate_hand: not on the wire) and takes the failure back; the same rate
 //sent again does neither; the defaults clear both
+//1.38 (fw 0.4.13, row 81): EYE_GET_QUALITY / EYE_SET_QUALITY: the body, the overlay, one criterion by hand, Defaults, every error path
+static void test_eye_quality_cmds(void)
+{
+  extern uint8_t mock_display_mode;
+  uint8_t  b[16];
+  resp_t   r;
+
+  setup(PC_FW_FPGA_VERSION);
+  mock_display_mode = 0;
+  T_EQ(PC_CMD_EYE_GET_QUALITY, 0x0605);
+  T_EQ(PC_CMD_EYE_SET_QUALITY, 0x0606);
+
+  //GET: nothing folded yet; answered inside a menu (F_MODAL); extra request bytes are ignored
+  r = req(PC_CMD_EYE_GET_QUALITY, 0, 0);
+  T_EQ(r.h.status, 0); T_EQ(r.len, EYE_QUALITY_LEN);
+  T_EQ(r.p[0], EYE_Q_NONE); T_EQ(r.p[2], 0xFF); T_EQ(r.p[3], 0); T_EQ(r.p[4], 0); T_EQ(r.p[5], 0);
+  T_EQ(pc_get_u16(r.p + 44), 20); T_EQ(pc_get_u16(r.p + 52), 0);                   //margin good / warn: the table
+  T_EQ(pc_get_u16(r.p + 46), 800); T_EQ(pc_get_u16(r.p + 54), 600);                //width
+  r = req_ctx(PC_CMD_EYE_GET_QUALITY, 0, 0, PC_CTX_MODAL);
+  T_EQ(r.h.status, 0); T_EQ(r.len, EYE_QUALITY_LEN);
+  r = req(PC_CMD_EYE_GET_QUALITY, b, 4);
+  T_EQ(r.h.status, 0);
+
+  //SET: length
+  memset(b, 0, sizeof(b));
+  r = req(PC_CMD_EYE_SET_QUALITY, b, 15);
+  T_EQ(r.h.status, PC_E_BAD_LEN);
+  r = req(PC_CMD_EYE_SET_QUALITY, b, 17);
+  T_EQ(r.h.status, PC_E_BAD_LEN);
+  r = req(PC_CMD_EYE_SET_QUALITY, 0, 0);
+  T_EQ(r.h.status, PC_E_BAD_LEN);
+
+  //The overlay on and off; the answer is the GET body
+  b[0] = EYE_QS_OVERLAY; b[1] = 1;
+  r = req(PC_CMD_EYE_SET_QUALITY, b, EYE_QSET_LEN);
+  T_EQ(r.h.status, 0); T_EQ(r.len, EYE_QUALITY_LEN); T_EQ(r.p[4], 1);
+  T_EQ(mock_eye()->q_overlay, 1);
+  r = req(PC_CMD_EYE_GET_QUALITY, 0, 0);
+  T_EQ(r.p[4], 1);
+  b[1] = 0;
+  r = req(PC_CMD_EYE_SET_QUALITY, b, EYE_QSET_LEN);
+  T_EQ(r.h.status, 0); T_EQ(r.p[4], 0);
+
+  //A criterion by hand: the table changes, the hand bit is set, nothing else
+  memset(b, 0, sizeof(b));
+  b[0] = EYE_QS_CRITERION; b[2] = EYE_QM_WIDTH; pc_put_u16(b + 4, 900); pc_put_u16(b + 6, 700);
+  r = req(PC_CMD_EYE_SET_QUALITY, b, EYE_QSET_LEN);
+  T_EQ(r.h.status, 0); T_EQ(r.p[5], 1u << EYE_QM_WIDTH);
+  T_EQ(pc_get_u16(r.p + 46), 900); T_EQ(pc_get_u16(r.p + 54), 700);
+  T_EQ(pc_get_u16(r.p + 44), 20);                                                   //the margin's stays
+  T_EQ(r.p[4], 0);                                                                  //the overlay unchanged (not in the mask)
+
+  b[2] = EYE_QM_TIE; pc_put_u16(b + 4, 150); pc_put_u16(b + 6, 300);                //TIE: lower is better
+  r = req(PC_CMD_EYE_SET_QUALITY, b, EYE_QSET_LEN);
+  T_EQ(r.h.status, 0); T_EQ(r.p[5], (1u << EYE_QM_WIDTH) | (1u << EYE_QM_TIE));
+  T_EQ(pc_get_u16(r.p + 50), 150); T_EQ(pc_get_u16(r.p + 58), 300);
+
+  //Errors, nothing applied: unknown mask bit (detail 0), overlay value (1), metric (2), good (4), warn (6)
+  memset(b, 0, sizeof(b));
+  b[0] = 0x08;
+  r = req(PC_CMD_EYE_SET_QUALITY, b, EYE_QSET_LEN);
+  T_EQ(r.h.status, PC_E_BAD_ARG); T_EQ(pc_get_u16(r.p), 0);
+  b[0] = EYE_QS_OVERLAY; b[1] = 2;
+  r = req(PC_CMD_EYE_SET_QUALITY, b, EYE_QSET_LEN);
+  T_EQ(r.h.status, PC_E_BAD_ARG); T_EQ(pc_get_u16(r.p), 1);
+  b[0] = EYE_QS_CRITERION; b[1] = 0; b[2] = 4; pc_put_u16(b + 4, 20); pc_put_u16(b + 6, 0);
+  r = req(PC_CMD_EYE_SET_QUALITY, b, EYE_QSET_LEN);
+  T_EQ(r.h.status, PC_E_BAD_ARG); T_EQ(pc_get_u16(r.p), 2);
+  b[2] = EYE_QM_WIDTH; pc_put_u16(b + 4, 1001); pc_put_u16(b + 6, 600);
+  r = req(PC_CMD_EYE_SET_QUALITY, b, EYE_QSET_LEN);
+  T_EQ(r.h.status, PC_E_BAD_ARG); T_EQ(pc_get_u16(r.p), 4);
+  pc_put_u16(b + 4, 800); pc_put_u16(b + 6, 0xFFFF);                                //-1
+  r = req(PC_CMD_EYE_SET_QUALITY, b, EYE_QSET_LEN);
+  T_EQ(r.h.status, PC_E_BAD_ARG); T_EQ(pc_get_u16(r.p), 6);
+  pc_put_u16(b + 4, 500); pc_put_u16(b + 6, 600);                                   //good below warn
+  r = req(PC_CMD_EYE_SET_QUALITY, b, EYE_QSET_LEN);
+  T_EQ(r.h.status, PC_E_BAD_ARG); T_EQ(pc_get_u16(r.p), 4);
+  b[2] = EYE_QM_TIE; pc_put_u16(b + 4, 350); pc_put_u16(b + 6, 200);               //TIE good above warn
+  r = req(PC_CMD_EYE_SET_QUALITY, b, EYE_QSET_LEN);
+  T_EQ(r.h.status, PC_E_BAD_ARG); T_EQ(pc_get_u16(r.p), 4);
+
+  //A bad value in the same request stops the overlay change too (nothing applied)
+  b[0] = EYE_QS_OVERLAY | EYE_QS_CRITERION; b[1] = 1; b[2] = EYE_QM_WIDTH; pc_put_u16(b + 4, 500); pc_put_u16(b + 6, 600);
+  r = req(PC_CMD_EYE_SET_QUALITY, b, EYE_QSET_LEN);
+  T_EQ(r.h.status, PC_E_BAD_ARG);
+  r = req(PC_CMD_EYE_GET_QUALITY, 0, 0);
+  T_EQ(r.p[4], 0);
+  T_EQ(pc_get_u16(r.p + 46), 900);                                                  //the earlier hand criterion still stands
+
+  //Everything in one request: the overlay on, Defaults first, then one criterion (applied in that order)
+  b[0] = EYE_QS_ALL; b[1] = 1; b[2] = EYE_QM_HEIGHT; pc_put_u16(b + 4, 800); pc_put_u16(b + 6, 400);
+  r = req(PC_CMD_EYE_SET_QUALITY, b, EYE_QSET_LEN);
+  T_EQ(r.h.status, 0); T_EQ(r.p[4], 1); T_EQ(r.p[5], 1u << EYE_QM_HEIGHT);
+  T_EQ(pc_get_u16(r.p + 46), 800);                                                  //width back to the table
+  T_EQ(pc_get_u16(r.p + 48), 800); T_EQ(pc_get_u16(r.p + 56), 400);
+
+  //Defaults alone: all marks gone, the overlay stays as it is
+  memset(b, 0, sizeof(b));
+  b[0] = EYE_QS_DEFAULTS;
+  r = req(PC_CMD_EYE_SET_QUALITY, b, EYE_QSET_LEN);
+  T_EQ(r.h.status, 0); T_EQ(r.p[5], 0); T_EQ(r.p[4], 1);
+  T_EQ(pc_get_u16(r.p + 48), 700);
+
+  //An empty mask changes nothing and answers the body
+  b[0] = 0;
+  r = req(PC_CMD_EYE_SET_QUALITY, b, EYE_QSET_LEN);
+  T_EQ(r.h.status, 0); T_EQ(r.p[4], 1);
+
+  //The overlay is not part of the settings: nothing saved when it toggles (the CFG body's bytes do not change)
+  r = req(PC_CMD_EYE_GET_CFG, 0, 0);
+  T_EQ(r.len, EYE_CFG_LEN);
+}
+
 static void test_eye_auto_rate(void)
 {
   uint8_t  b[EYE_CFG_LEN];
@@ -6509,6 +6622,7 @@ int main(int argc, char **argv)
     printf("test_session: no vector file given, 1.34 / 1.36 host vectors not checked\n");
 
   test_eye_cmds();
+  test_eye_quality_cmds();
   test_eye_auto_preset();
   test_eye_auto_rate();
   test_eye_touch_path();

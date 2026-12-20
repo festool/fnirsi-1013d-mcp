@@ -2399,6 +2399,48 @@ static int h_eye_get_result(pc_session *s, const uint8_t *req, uint32_t len, uin
   return PC_OK;
 }
 
+//1.38 (fw 0.4.13, docs/protocol.md row 81): the signal quality. GET: the 128-byte body of eye_quality_pack (the request is empty,
+//extra bytes are ignored as GET_RESULT's). SET (16 bytes: u8 mask EYE_QS_*, u8 overlay 0 / 1, u8 metric EYE_QM_*, u8 0, i16 good,
+//i16 warn, 8 bytes 0): the criteria back to the table first (DEFAULTS), then one criterion by hand (CRITERION), the overlay
+//(OVERLAY); every field is checked before anything changes. E_BAD_ARG detail: 0 unknown mask bit, 1 overlay, 2 metric, 4 good,
+//6 warn (eye_qcrit_check). Answers the GET body.
+static int h_eye_get_quality(pc_session *s, const uint8_t *req, uint32_t len, uint8_t *resp, uint32_t *rl)
+{
+  (void)s; (void)req; (void)len;
+  eye_quality_pack(pc_hal_eye_state(), resp);
+  *rl = EYE_QUALITY_LEN;
+  return PC_OK;
+}
+
+static int h_eye_set_quality(pc_session *s, const uint8_t *req, uint32_t len, uint8_t *resp, uint32_t *rl)
+{
+  uint32_t mask;
+  int16_t  good, warn;
+  int      bad;
+
+  if(len != EYE_QSET_LEN)
+    return pc_error(s, PC_E_BAD_LEN, 0, "16 bytes");
+
+  mask = req[0];
+  good = (int16_t)pc_get_u16(req + 4);
+  warn = (int16_t)pc_get_u16(req + 6);
+
+  if(mask & ~(uint32_t)EYE_QS_ALL)
+    return pc_error(s, PC_E_BAD_ARG, 0, "mask bits 0..2");
+  if((mask & EYE_QS_OVERLAY) && (req[1] > 1))
+    return pc_error(s, PC_E_BAD_ARG, 1, "overlay 0 or 1");
+
+  bad = (mask & EYE_QS_CRITERION) ? eye_qcrit_check(req[2], good, warn) : -1;
+
+  if(bad >= 0)
+    return pc_error(s, PC_E_BAD_ARG, (uint16_t)bad, (bad == 2) ? "metric 0..3" : "criterion: good beyond warn, inside the metric's range");
+
+  pc_hal_eye_quality_set(mask, req[1], req[2], good, warn);
+  eye_quality_pack(pc_hal_eye_state(), resp);
+  *rl = EYE_QUALITY_LEN;
+  return PC_OK;
+}
+
 //8-byte request: what (0 map rows, 1 column statistics), 0, u16 first_row, u16 nrows (0: as many as fit), u16 0. A 16-byte
 //header {u16 width, u16 height, u16 first_row, u16 nrows, u32 largest cell, u32 seq}, then the rows (row 0 = v_max) or
 //182 x {i16 min_high, i16 max_low, u32 band, u32 total}
@@ -4535,6 +4577,8 @@ static const pc_cmd_entry pc_cmds[] =
   { PC_CMD_EYE_CTRL,     0,                            PC_CAP_CANFD_EYE, h_eye_ctrl },        //canfd-p4: MAIN (views)
   { PC_CMD_EYE_GET_RESULT, F_MODAL,                    PC_CAP_CANFD_EYE, h_eye_get_result },  //canfd-p4 (memory only)
   { PC_CMD_EYE_READ_MAP, F_MODAL,                      PC_CAP_CANFD_EYE, h_eye_read_map },    //canfd-p4 (memory only)
+  { PC_CMD_EYE_GET_QUALITY, F_MODAL,                   PC_CAP_CANFD_EYE, h_eye_get_quality }, //1.38 (memory only)
+  { PC_CMD_EYE_SET_QUALITY, 0,                         PC_CAP_CANFD_EYE, h_eye_set_quality }, //1.38: MAIN (the overlay is the UI's)
   { PC_CMD_GET_COUNTER,  F_MODAL,                      PC_CAP_COUNTER, h_get_counter },       //C7 counter (memory only)
   { PC_CMD_LOG_START,    F_SCOPE,                      PC_CAP_LOGGER, h_log_start },          //D4 logger
   { PC_CMD_LOG_READ,     0,                            PC_CAP_LOGGER, h_log_read },           //D4 logger (MAIN: the drain's ring)

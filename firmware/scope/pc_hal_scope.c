@@ -2495,6 +2495,22 @@ const eye_state *pc_hal_eye_state(void)
   return eye_view_engine();
 }
 
+//1.38 (fw 0.4.13): the signal quality's switches: the criteria back to the table, one criterion by hand, the overlay (the caller
+//checked the values); a criterion is judged again at once
+void pc_hal_eye_quality_set(uint32_t mask, uint8_t overlay, uint8_t metric, int16_t good, int16_t warn)
+{
+  eye_state *e = eye_view_engine();
+
+  if(mask & EYE_QS_DEFAULTS)
+    eye_qcrit_defaults(e);
+  if(mask & EYE_QS_CRITERION)
+    eye_qcrit_set(e, metric, good, warn);
+  if(mask & EYE_QS_OVERLAY)
+    e->q_overlay = overlay ? 1 : 0;
+  if(mask & (EYE_QS_DEFAULTS | EYE_QS_CRITERION))
+    eye_quality_update(e);
+}
+
 //----------------------------------------------------------------------------------------------------------------------------------
 // 1.34 (cap UI_DISPLAY, docs/protocol.md row 77, docs/plans/ui-control-p2.md): GET_DISPLAY / SET_DISPLAY, GET_CARDS /
 // SET_CARDS. Each field takes the path a touch takes; the menus that hold the touch controls are closed when a host

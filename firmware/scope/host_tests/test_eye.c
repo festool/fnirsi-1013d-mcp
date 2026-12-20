@@ -2263,6 +2263,468 @@ static void test_rate_watch(void)
   T_EQ(st.watch.total, 0);
 }
 
+//----------------------------------------------------------------------------------------------------------------------------------
+// fw 0.4.13: signal quality (eye_core.c "signal quality", docs/plans/canfd-eye-render.md section 18). Display only.
+
+//One grade against its limits: the boundaries and the hysteresis (a better grade needs `hyst` beyond the limit, a worse one is
+//taken at once)
+static void test_qgrade(void)
+{
+  int32_t  good = 200, warn = 0, h = 3, wob[8] = { 201, 199, 201, 199, 202, 199, 202, 203 };
+  uint8_t  want[8] = { EYE_Q_GOOD, EYE_Q_WARN, EYE_Q_WARN, EYE_Q_WARN, EYE_Q_WARN, EYE_Q_WARN, EYE_Q_WARN, EYE_Q_GOOD }, prev;
+  int      i;
+
+  T_EQ(eye_qgrade(200, good, warn, h, EYE_Q_NONE), EYE_Q_GOOD);
+  T_EQ(eye_qgrade(199, good, warn, h, EYE_Q_NONE), EYE_Q_WARN);
+  T_EQ(eye_qgrade(0, good, warn, h, EYE_Q_NONE), EYE_Q_WARN);
+  T_EQ(eye_qgrade(-1, good, warn, h, EYE_Q_NONE), EYE_Q_BAD);
+
+  //From GOOD: the first value below `good` is WARN at once, below `warn` BAD at once
+  T_EQ(eye_qgrade(199, good, warn, h, EYE_Q_GOOD), EYE_Q_WARN);
+  T_EQ(eye_qgrade(-1, good, warn, h, EYE_Q_GOOD), EYE_Q_BAD);
+  T_EQ(eye_qgrade(200, good, warn, h, EYE_Q_GOOD), EYE_Q_GOOD);
+
+  //From WARN: back to GOOD only at good + hyst; BAD at once below warn
+  T_EQ(eye_qgrade(200, good, warn, h, EYE_Q_WARN), EYE_Q_WARN);
+  T_EQ(eye_qgrade(202, good, warn, h, EYE_Q_WARN), EYE_Q_WARN);
+  T_EQ(eye_qgrade(203, good, warn, h, EYE_Q_WARN), EYE_Q_GOOD);
+  T_EQ(eye_qgrade(-1, good, warn, h, EYE_Q_WARN), EYE_Q_BAD);
+
+  //From BAD: WARN at warn + hyst, GOOD at good + hyst (it may skip a grade)
+  T_EQ(eye_qgrade(0, good, warn, h, EYE_Q_BAD), EYE_Q_BAD);
+  T_EQ(eye_qgrade(2, good, warn, h, EYE_Q_BAD), EYE_Q_BAD);
+  T_EQ(eye_qgrade(3, good, warn, h, EYE_Q_BAD), EYE_Q_WARN);
+  T_EQ(eye_qgrade(202, good, warn, h, EYE_Q_BAD), EYE_Q_WARN);
+  T_EQ(eye_qgrade(203, good, warn, h, EYE_Q_BAD), EYE_Q_GOOD);
+
+  //A value that wobbles on the limit does not flap
+  prev = EYE_Q_GOOD;
+  for(i = 0; i < 8; i++)
+  {
+    prev = eye_qgrade(wob[i], good, warn, h, prev);
+    T_EQ(prev, want[i]);
+  }
+
+  //TIE (lower is better) is passed negated, as eye_quality_update does
+  T_EQ(eye_qgrade(-200, -200, -350, 20, EYE_Q_NONE), EYE_Q_GOOD);
+  T_EQ(eye_qgrade(-201, -200, -350, 20, EYE_Q_NONE), EYE_Q_WARN);
+  T_EQ(eye_qgrade(-350, -200, -350, 20, EYE_Q_NONE), EYE_Q_WARN);
+  T_EQ(eye_qgrade(-351, -200, -350, 20, EYE_Q_NONE), EYE_Q_BAD);
+  T_EQ(eye_qgrade(-180, -200, -350, 20, EYE_Q_WARN), EYE_Q_GOOD);
+  T_EQ(eye_qgrade(-190, -200, -350, 20, EYE_Q_WARN), EYE_Q_WARN);
+}
+
+//The criteria: the table (8 Mb/s relaxes only the eye width), the check, setting by hand and back
+static void test_qcrit(void)
+{
+  eye_cfg c;
+  int16_t g, w, g2, w2;
+  uint8_t m;
+
+  eye_qcrit_default(EYE_QM_MARGIN, 2000000, &g, &w);   T_EQ(g, 20);  T_EQ(w, 0);
+  eye_qcrit_default(EYE_QM_WIDTH, 2000000, &g, &w);    T_EQ(g, 800); T_EQ(w, 600);
+  eye_qcrit_default(EYE_QM_WIDTH, 5000000, &g, &w);    T_EQ(g, 800); T_EQ(w, 600);
+  eye_qcrit_default(EYE_QM_WIDTH, 8000000, &g, &w);    T_EQ(g, 750); T_EQ(w, 600);
+  eye_qcrit_default(EYE_QM_WIDTH, 10000000, &g, &w);   T_EQ(g, 750);
+  eye_qcrit_default(EYE_QM_HEIGHT, 8000000, &g, &w);   T_EQ(g, 700); T_EQ(w, 500);
+  eye_qcrit_default(EYE_QM_TIE, 8000000, &g, &w);      T_EQ(g, 200); T_EQ(w, 350);
+
+  for(m = 0; m < EYE_QM_N; m++)
+    if(m != EYE_QM_WIDTH)
+    {
+      eye_qcrit_default(m, 500000, &g, &w);
+      eye_qcrit_default(m, 8000000, &g2, &w2);
+      T_EQ(g, g2);
+      T_EQ(w, w2);
+    }
+
+  //The criteria follow the rate that is shown
+  eye_cfg_defaults(&c, EYE_PROBE_DIFF);
+  c.nominal_bps = 500000; c.data_bps = 8000000; c.phase = EYE_PHASE_NOMINAL;
+  start(&c);
+  eye_qcrit_get(&st, EYE_QM_WIDTH, &g, &w);   T_EQ(g, 800);
+  c.phase = EYE_PHASE_DATA;
+  eye_set_cfg(&st, &c);
+  eye_qcrit_get(&st, EYE_QM_WIDTH, &g, &w);   T_EQ(g, 750);
+
+  //The check: ranges and order
+  T_EQ(eye_qcrit_check(EYE_QM_MARGIN, 20, 0), -1);
+  T_EQ(eye_qcrit_check(EYE_QM_WIDTH, 800, 600), -1);
+  T_EQ(eye_qcrit_check(EYE_QM_HEIGHT, 700, 500), -1);
+  T_EQ(eye_qcrit_check(EYE_QM_TIE, 200, 350), -1);
+  T_EQ(eye_qcrit_check(4, 20, 0), 2);
+  T_EQ(eye_qcrit_check(EYE_QM_WIDTH, 1001, 600), 4);
+  T_EQ(eye_qcrit_check(EYE_QM_WIDTH, 800, -1), 6);
+  T_EQ(eye_qcrit_check(EYE_QM_WIDTH, 600, 600), 4);       //good must beat warn
+  T_EQ(eye_qcrit_check(EYE_QM_WIDTH, 500, 600), 4);
+  T_EQ(eye_qcrit_check(EYE_QM_TIE, 350, 200), 4);         //TIE: lower is better
+  T_EQ(eye_qcrit_check(EYE_QM_TIE, 200, 200), 4);
+  T_EQ(eye_qcrit_check(EYE_QM_MARGIN, 301, 0), 4);
+  T_EQ(eye_qcrit_check(EYE_QM_MARGIN, -100, -101), 6);
+
+  //By hand: one metric, marked; the others stay with the table; Defaults clears all marks
+  eye_qcrit_set(&st, EYE_QM_WIDTH, 900, 700);
+  T_EQ(st.q_hand, 1u << EYE_QM_WIDTH);
+  eye_qcrit_get(&st, EYE_QM_WIDTH, &g, &w);   T_EQ(g, 900); T_EQ(w, 700);
+  eye_qcrit_get(&st, EYE_QM_TIE, &g, &w);     T_EQ(g, 200);
+  eye_qcrit_set(&st, EYE_QM_TIE, 100, 150);
+  T_EQ(st.q_hand, (1u << EYE_QM_WIDTH) | (1u << EYE_QM_TIE));
+  eye_qcrit_defaults(&st);
+  T_EQ(st.q_hand, 0);
+  eye_qcrit_get(&st, EYE_QM_WIDTH, &g, &w);   T_EQ(g, 750);
+
+  //Hand criteria survive a new configuration and the counters being cleared
+  eye_qcrit_set(&st, EYE_QM_MARGIN, 50, 10);
+  eye_set_cfg(&st, &c);
+  eye_clear_counts(&st);
+  T_EQ(st.q_hand, 1u << EYE_QM_MARGIN);
+  eye_qcrit_get(&st, EYE_QM_MARGIN, &g, &w);  T_EQ(g, 50); T_EQ(w, 10);
+}
+
+//Auto measuring the levels first (the height needs them), then more captures of a bus of `amp` mV
+static void quality_run(double amp, uint32_t n_extra, uint32_t seed0)
+{
+  eye_cfg c;
+
+  lut_init();
+  eye_cfg_defaults(&c, EYE_PROBE_DIFF);
+  c.auto_status = EYE_AUTO_PRESET | EYE_AUTO_MEASURING;
+  start(&c);
+  bus_amp = amp;
+  rate_until_done(25.0, 40);
+  bus_amp = 2000.0;
+  level_feed(amp, n_extra, seed0);
+}
+
+static void test_quality_engine(void)
+{
+  eye_quality q;
+  eye_refl    rf;
+  eye_result  r;
+  eye_cfg     c;
+  uint8_t     pk[EYE_QUALITY_LEN], worst = EYE_Q_NONE, i;
+  uint32_t    more = 0;
+  int16_t     m0;
+
+  //Before anything: nothing judged
+  lut_init();
+  eye_cfg_defaults(&c, EYE_PROBE_DIFF);
+  start(&c);
+  eye_quality_get(&st, &q, &rf);
+  T_EQ(q.grade, EYE_Q_NONE);
+  T_EQ(q.decider, 0xFF);
+  T_EQ(q.valid, 0);
+  T_EQ(rf.ok[0] | rf.ok[1], 0);
+  T_EQ(q.good[EYE_QM_MARGIN], 20);                         //the criteria in force are there before the first waveform
+  T_EQ(q.warn[EYE_QM_WIDTH], 600);
+
+  //A clean 2.0 V bus at 8 Mb/s, a few waveforms: judged, provisional
+  quality_run(2000.0, 8, 1300);
+  eye_quality_get(&st, &q, &rf);
+  eye_result_get(&st, &r);
+  printf("  quality: grade %u prov %u decider %u valid 0x%02X margin %d W %u H %d (%d mV) TIE %u pm (%u ps) dom %d rec %d wfm %u/%u\n",
+         q.grade, q.provisional, q.decider, q.valid, q.margin_pct, q.width_pm, q.height_pm, q.height_mv, q.tie_pp_pm, q.tie_pp_ps,
+         q.dom_mv, q.rec_mv, q.wfm_tested, q.wfm_failed);
+  T_TRUE(q.valid & EYE_QV_MARGIN);
+  T_TRUE(q.valid & EYE_QV_WIDTH);
+  T_TRUE(q.valid & EYE_QV_HEIGHT);
+  T_TRUE(q.valid & EYE_QV_LEVELS);
+  T_TRUE(q.grade != EYE_Q_NONE);
+  T_TRUE(q.decider < EYE_QM_N);
+  T_EQ(q.mgrade[q.decider], q.grade);                      //the decider has the worst grade
+  T_EQ(q.provisional, 1);
+  T_TRUE(st.wfm_tested < EYE_Q_MIN_WFM);
+  T_EQ(q.wfm_tested, r.wfm_tested);
+  T_EQ(q.wfm_failed, r.wfm_failed);
+  T_TRUE(q.dom_mv > 1800 && q.dom_mv < 2200);
+  T_TRUE(q.rec_mv > -200 && q.rec_mv < 200);
+  T_EQ(q.dom_range, EYE_QD_INSIDE);
+  T_EQ(q.dom_low, 0);
+  T_EQ(q.width_pm, r.eye_width_pm);
+  T_EQ(q.height_mv, r.eye_height_mv);
+  T_TRUE(q.height_pm > 700 && q.height_pm <= 1000);
+  T_TRUE(q.margin_pct > 0);
+  T_EQ(q.margin_pct, (st.q_scale_pm - 1000 + 5) / 10);     //per mille -> % rounded to the nearest (the margin is positive here)
+  T_TRUE(q.wfm_failed == 0 && r.mask_hits == 0);
+  m0 = q.margin_pct;
+
+  //Each metric is judged when valid; the grade is the worst of them
+  for(i = 0; i < EYE_QM_N; i++)
+  {
+    if(q.mgrade[i] > worst)
+      worst = q.mgrade[i];
+    T_EQ((q.valid >> i) & 1, q.mgrade[i] != EYE_Q_NONE);
+  }
+  T_EQ(q.grade, worst);
+
+  //More waveforms: the provisional mark goes at EYE_Q_MIN_WFM tested waveforms
+  while((st.wfm_tested < EYE_Q_MIN_WFM) && (more < 400))
+  {
+    eye_quality_get(&st, &q, &rf);
+    T_EQ(q.provisional, 1);
+    more += level_feed(2000.0, 20, 3000 + more);
+  }
+
+  T_TRUE(st.wfm_tested >= EYE_Q_MIN_WFM);
+  eye_quality_get(&st, &q, &rf);
+  T_EQ(q.provisional, 0);
+  T_TRUE(q.margin_pct <= m0);                              //the first-hit scale only ever falls as waveforms are added
+
+  //Display only: no hits, no failed waveforms, the verdict stands
+  eye_result_get(&st, &r);
+  T_EQ(r.mask_hits, 0);
+  T_EQ(r.verdict, EYE_V_PASS);
+
+  //The wire body: layout
+  eye_quality_pack(&st, pk);
+  T_EQ(pk[0], q.grade);
+  T_EQ(pk[1], q.provisional);
+  T_EQ(pk[2], q.decider);
+  T_EQ(pk[3], q.valid);
+  T_EQ(pk[4], st.q_overlay);
+  T_EQ(pk[5], q.hand);
+  T_EQ(pk[6], q.dom_range);
+  T_EQ(pk[7], q.dom_low);
+  T_EQ(pk[8], q.mgrade[0]);
+  T_EQ(pk[11], q.mgrade[3]);
+  T_EQ((int16_t)(pk[16] | (pk[17] << 8)), q.margin_pct);
+  T_EQ(pk[18] | (pk[19] << 8), q.width_pm);
+  T_EQ((int16_t)(pk[20] | (pk[21] << 8)), q.height_mv);
+  T_EQ((int16_t)(pk[22] | (pk[23] << 8)), q.height_pm);
+  T_EQ((uint32_t)pk[24] | ((uint32_t)pk[25] << 8) | ((uint32_t)pk[26] << 16) | ((uint32_t)pk[27] << 24), q.tie_pp_ps);
+  T_EQ(pk[28] | (pk[29] << 8), q.tie_pp_pm);
+  T_EQ(pk[30] | (pk[31] << 8), st.q_scale_pm);
+  T_EQ((int16_t)(pk[32] | (pk[33] << 8)), q.dom_mv);
+  T_EQ((int16_t)(pk[34] | (pk[35] << 8)), q.rec_mv);
+  T_EQ((uint32_t)pk[36] | ((uint32_t)pk[37] << 8) | ((uint32_t)pk[38] << 16) | ((uint32_t)pk[39] << 24), q.wfm_tested);
+  T_EQ((int16_t)(pk[44] | (pk[45] << 8)), q.good[0]);
+  T_EQ((int16_t)(pk[52] | (pk[53] << 8)), q.warn[0]);
+  T_EQ(pk[60], rf.ok[0]);
+  T_EQ(pk[88], rf.ok[1]);
+
+  for(i = 116; i < 128; i++)
+    T_EQ(pk[i], 0);                                        //reserved
+
+  //The overlay flag is part of the body but never of the settings
+  {
+    uint16_t w1[16], w2[16];
+
+    st.q_overlay = 1;
+    eye_quality_pack(&st, pk);
+    T_EQ(pk[4], 1);
+    memset(w1, 0, sizeof(w1));
+    memset(w2, 0, sizeof(w2));
+    eye_persist_pack(&st.cfg, w1);
+    st.q_overlay = 0;
+    eye_persist_pack(&st.cfg, w2);
+    T_MEM(w1, w2, sizeof(w1));
+  }
+
+  //Counters cleared: the grade and the first-hit scale go with them, the criteria by hand do not
+  eye_qcrit_set(&st, EYE_QM_WIDTH, 900, 700);
+  eye_clear_counts(&st);
+  eye_quality_get(&st, &q, &rf);
+  T_EQ(q.grade, EYE_Q_NONE);
+  T_EQ(q.valid, 0);
+  T_EQ(q.wfm_tested, 0);
+  T_EQ(st.q_scale_pm, EYE_Q_SCALE_MAX);                    //the tracking starts again from its cap
+  T_EQ(q.hand, 1u << EYE_QM_WIDTH);
+  T_EQ(rf.ok[0] | rf.ok[1], 0);
+  T_EQ(rf.n[0] | rf.n[1], 0);
+}
+
+//Feeds `n` fixed captures against the mask margin `mp` (percent added to the mask), levels known; returns the hits
+static uint32_t margin_replay(const eye_cfg *base, int mp, uint32_t n, uint32_t *scale)
+{
+  eye_cfg    c = *base;
+  eye_result r;
+  uint32_t   k;
+
+  c.mask_margin_pct = (int16_t)mp;
+  c.auto_status     = EYE_AUTO_PRESET | EYE_AUTO_LEVELS;
+  c.flags          |= EYE_FLAG_AUTO_OFF;
+  start(&c);
+
+  for(k = 0; k < n; k++)
+  {
+    rate_capture(25.0, (k % 5) * 3300.0, 4000 + k);
+    eye_add_capture(&st, ch1, ch2, 16000, 5000, lut, lut);
+  }
+
+  eye_result_get(&st, &r);
+  *scale = st.q_scale_pm;
+  return r.mask_hits;
+}
+
+//The margin: how far the mask can grow before the first hit. Replayed with the mask grown by that much and a little more
+static void test_quality_margin(void)
+{
+  eye_cfg  c;
+  uint32_t hits, scale, scale2;
+  int      mg;
+
+  quality_run(2000.0, 0, 4000);
+  c = st.cfg;
+  c.mask_hh_mv = 600;                                      //a mask of 1.2 V in height: samples of the edges come within reach of it
+  hits = margin_replay(&c, 0, 6, &scale);
+  mg = ((int)scale - 1000 + 5) / 10;
+  printf("  margin replay: hits %u at the mask as set, scale %u per mille (margin %d %%)\n", hits, scale, mg);
+  T_TRUE(scale > 0 && scale < EYE_Q_SCALE_MAX);
+
+  if(hits == 0)
+  {
+    //Grown by the margin minus 2 %: no hit; by the margin plus 3 %: hits (the scale is where the first sample falls inside)
+    hits = margin_replay(&c, mg - 2, 6, &scale2);
+    T_EQ(hits, 0);
+    hits = margin_replay(&c, mg + 3, 6, &scale2);
+    T_TRUE(hits > 0);
+    T_TRUE(scale2 < 1000);                                 //then the margin is negative: the mask has hits
+  }
+  else
+    T_TRUE(scale < 1000);
+
+  //A mask that is hit has a negative margin and a BAD grade decided by it
+  T_TRUE(mg + 10 <= 100);
+  hits = margin_replay(&c, mg + 10, 6, &scale2);
+  T_TRUE(hits > 0);
+  T_TRUE(scale2 < 1000);
+  {
+    eye_quality q;
+    eye_refl    rf;
+
+    eye_quality_get(&st, &q, &rf);
+    T_TRUE(q.margin_pct < 0);
+    T_EQ(q.mgrade[EYE_QM_MARGIN], EYE_Q_BAD);
+    T_EQ(q.grade, EYE_Q_BAD);
+    T_EQ(q.decider, EYE_QM_MARGIN);
+  }
+
+  //No mask: no margin
+  c.mask_shape = EYE_MASK_OFF;
+  margin_replay(&c, 0, 3, &scale);
+  {
+    eye_quality q;
+    eye_refl    rf;
+
+    eye_quality_get(&st, &q, &rf);
+    T_EQ(q.valid & EYE_QV_MARGIN, 0);
+    T_EQ(q.mgrade[EYE_QM_MARGIN], EYE_Q_NONE);
+    T_TRUE(q.valid & EYE_QV_WIDTH);
+  }
+}
+
+//The edge shape from synthetic histograms: a step plateau, a clean edge, a flat part too short, too few edges, both directions
+static void refl_fill(uint32_t dir, const int32_t *f, uint32_t n_edges, int falling)
+{
+  uint32_t j;
+
+  for(j = 0; j < EYE_REFL_W; j++)
+  {
+    int32_t pm = falling ? 1000 - f[j] : f[j];
+    int32_t b = pm / EYE_REFL_BIN_PM + EYE_REFL_LO_BINS;
+
+    memset(st.refl_h[dir][j], 0, EYE_REFL_BINS);
+    st.refl_h[dir][j][b] = (uint8_t)((n_edges > 200) ? 200 : n_edges);
+  }
+
+  st.refl_n[dir] = n_edges;
+}
+
+static void test_quality_refl(void)
+{
+  eye_cfg  c;
+  eye_refl r;
+  int32_t  step[EYE_REFL_W], clean[EYE_REFL_W], shortflat[EYE_REFL_W], j;
+
+  for(j = 0; j < EYE_REFL_W; j++)
+  {
+    step[j]      = (j <= 36) ? 0 : (j == 37) ? 150 : (j == 38) ? 450 : (j == 39) ? 700 : (j == 40) ? 800 : (j <= 52) ? 820 : (j == 53) ? 975 : 1000;
+    clean[j]     = (j <= 36) ? 0 : (j == 37) ? 300 : (j == 38) ? 700 : 1000;
+    shortflat[j] = (j <= 36) ? 0 : (j == 37) ? 150 : (j == 38) ? 450 : (j == 39) ? 700 : (j <= 41) ? 750 : (j == 42) ? 975 : 1000;
+  }
+
+  lut_init();
+  eye_cfg_defaults(&c, EYE_PROBE_DIFF);
+  c.nominal_bps = 500000; c.data_bps = 8000000; c.phase = EYE_PHASE_DATA;     //UI 125 ns
+  start(&c);
+  st.sample_ps = 5000;
+  st.refl_sw   = 2000;
+
+  //Nothing counted: nothing read
+  eye_refl_read(&st, &r);
+  T_EQ(r.ok[0] | r.ok[1], 0);
+
+  //A step: Rec > Dom is the rising edge (dir 0) with the differential probe, Dom > Rec the falling one (dir 1)
+  refl_fill(0, step, 50, 0);
+  refl_fill(1, step, 50, 1);
+  eye_refl_read(&st, &r);
+
+  for(j = 0; j < 2; j++)
+  {
+    T_EQ(r.ok[j], 1);
+    T_EQ(r.rt_ok[j], 1);
+    T_EQ(r.step[j], 1);
+    T_EQ(r.n[j], 50);
+    T_TRUE(r.rt_ps[j] > 75000 && r.rt_ps[j] < 85000);        //10 - 90 % over about 16 samples of 5 ns
+    T_TRUE(r.rt_ui_pm[j] > 600 && r.rt_ui_pm[j] < 680);      //of the 125 ns UI
+    T_EQ(r.rt_label[j], EYE_Q_BAD);                           //> 30 % UI (a label only: it never grades)
+    T_TRUE(r.step_pm[j] > 790 && r.step_pm[j] < 840);
+    T_EQ(r.width_ps[j], 65000);                               //13 samples
+    T_EQ(r.dist_dm[j], 65);
+  }
+
+  //A clean edge: no plateau below 90 %
+  refl_fill(0, clean, 50, 0);
+  refl_fill(1, clean, 50, 1);
+  eye_refl_read(&st, &r);
+  T_EQ(r.ok[0], 1); T_EQ(r.step[0], 0); T_EQ(r.rt_ok[0], 1);
+  T_EQ(r.ok[1], 1); T_EQ(r.step[1], 0);
+  T_TRUE(r.rt_ps[0] < 20000);                                 //2 - 3 samples
+  T_EQ(r.rt_label[0], EYE_Q_GOOD);                            //< 15 % of the UI
+
+  //A flat part under 15 ns is no step
+  refl_fill(0, shortflat, 50, 0);
+  eye_refl_read(&st, &r);
+  T_EQ(r.ok[0], 1);
+  T_EQ(r.step[0], 0);
+  T_TRUE(r.width_ps[0] < EYE_REFL_MIN_W_PS);
+
+  //Edge count: 19 are too few, 20 are enough
+  refl_fill(0, step, 19, 0);
+  eye_refl_read(&st, &r);
+  T_EQ(r.ok[0], 0);
+  T_EQ(r.n[0], 19);
+  refl_fill(0, step, 20, 0);
+  eye_refl_read(&st, &r);
+  T_EQ(r.ok[0], 1);
+
+  //CH2 (CANL) as the probe: the dominant level is the low one, so Rec > Dom is the falling edge
+  c.probe = EYE_PROBE_CH2;
+  eye_set_cfg(&st, &c);
+  st.sample_ps = 5000;
+  st.refl_sw   = 2000;
+  refl_fill(0, clean, 50, 0);
+  refl_fill(1, step, 50, 1);
+  eye_refl_read(&st, &r);
+  T_EQ(r.step[0], 1);                                         //k 0 reads dir 1
+  T_EQ(r.step[1], 0);
+
+  //Not an edge profile at all (the rising part never reaches 10 %): nothing read
+  {
+    int32_t flat[EYE_REFL_W];
+
+    for(j = 0; j < EYE_REFL_W; j++)
+      flat[j] = 0;
+    c.probe = EYE_PROBE_DIFF;
+    eye_set_cfg(&st, &c);
+    st.sample_ps = 5000;
+    st.refl_sw   = 2000;
+    refl_fill(0, flat, 50, 0);
+    eye_refl_read(&st, &r);
+    T_EQ(r.ok[0], 0);
+  }
+}
+
 int main(void)
 {
   printf("test_eye: map %u B, work %u B, edges %u B, cols %u B, state %u B\n", (unsigned)EYE_MEM_MAP,
@@ -2296,6 +2758,11 @@ int main(void)
   test_persist();
   test_rate_watch();
   test_level_watch();
+  test_qgrade();
+  test_qcrit();
+  test_quality_engine();
+  test_quality_margin();
+  test_quality_refl();
 
   return t_report("test_eye");
 }

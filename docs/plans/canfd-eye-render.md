@@ -592,3 +592,80 @@ is above the scope's vertical range reads clipped and the levels follow the clip
 **To check on the panel**: start with both terminations, take one off while the eye runs: within a few seconds the note says
 `re-measured levels`, threshold about 1.5 V, range about -1.4 .. 4.5 V, the map starts again and the eye passes; put it back:
 the same the other way. With a range or mask set by hand they stay.
+
+## 18. Signal quality badge and overlay (owner-approved design, fw 0.4.13, protocol 1.38; not benched)
+
+**Why**: the eye shows the picture and the numbers but leaves the judgement to the reader. A first-time user cannot tell a
+healthy bus from a marginal one. The panel now says it in one line (a badge) and, on a button, in five numbers with bars.
+Display only: the pass/fail judgement, the counters and the Classic golden hash (0x3B7C80A1) are unchanged, nothing new is
+saved to the SD card (settings word 709 is untouched).
+
+**Badge** (top right corner, always shown): `GOOD - Margin +35%`, `WARN - Width 0.62 UI`, `BAD - TIE 41.2% UI`, with the
+colour of the grade (green / amber / red). `Prov.` in front while fewer than 100 waveforms are folded. `Quality --` before
+the first waveform. The text names the metric that decided the grade.
+
+**Overlay** (Quality button, 5th button of the row; lit while open; a tap anywhere inside the panel closes it): background
+dimmed to a quarter so the traces do not bleed through. Per metric one row: value, bar with the good and warn limits as
+ticks, grade word, and a line with the limits. The deciding metric is marked with `>`. Below: levels Dom/Rec and swing,
+the dominant-level label, waveform count and mask failure rate, and the edge/reflection lines.
+
+| Metric | Meaning | Good | Warn | Why this value |
+|---|---|---|---|---|
+| Mask margin | smallest mask scale at which every folded sample is inside, as `(scale-1000)/10` % | >= +20 % | >= 0 % | 0 % = on the edge of the mask; 20 % = the healthy 8M long-wire value, just below it |
+| Eye width W | UI fraction of the open eye at the sample point | >= 0.80 UI (0.75 at 8 Mb/s and above) | >= 0.60 UI | relative to UI so the same limit serves 500 k to 8 M; 8M is the owner's 0.75 |
+| Eye height H | % of the swing (mV shown too) | >= 70 % | >= 50 % | healthy buses measured 89-95 % |
+| TIE pk-pk | % UI (ns in brackets) | <= 20 % | <= 35 % | 8M long wire 13 %, 2M one-term 14.5 % |
+
+**All limits are "권장 기준(미검증)"**: they are set just below the values of buses known to work, not derived from a
+standard and not tested on a failing bus. A limit changed by hand is shown with `(hand)`. The grade is the worst of the
+four (3-level traffic light). Hysteresis at each boundary (3 / 20 / 30 / 20 per mille of the unit) stops the badge from
+flickering when a value sits on a limit. Excluded from the grade on purpose: ppm, overshoot, rise time alone, bathtub,
+BER. The dominant level is compared with 1.5 .. 3.0 V as a label only (`미검증`, not graded).
+
+**Reflection (reference only)**: the edge-shape histogram (`refl_h[2][80][64]`, 25 per mille per bin) is searched for a
+step after the edge (Rec>Dom and Dom>Rec each), giving the step height in % of the swing, its length in ns and the
+round-trip time. The "estimated reflection distance" uses 5 ns/m for the round trip and is not the length of the bus. It
+never changes the grade (light blue for a step, grey for clean, never the grade colours).
+
+**Wire**: GET 0x0605 (128 bytes, caps bit 30) and SET 0x0606 (16 bytes: overlay on/off, one criterion by hand, or
+defaults). Criteria by hand and the overlay flag live in `eye_state` only, so they are lost at power cycle. MCP:
+`scope_canfd_eye_*` results carry `quality`; `scope_canfd_eye_config` takes `quality_overlay`, `quality_criterion`,
+`quality_good`, `quality_warn`, `quality_defaults`. Old firmware (minor 37) answers with a clear "needs fw 0.4.13" error.
+
+**Real data** (Python engine, Auto levels, 8M data phase, Auto mask 15 % of the swing):
+
+| Data | Result |
+|---|---|
+| 8M long wire, 300 captures | GOOD, margin +20 % (on the limit), W 0.857, H 886 per mille / 2029 mV, TIE 131 per mille (16.4 ns), dom 2345 / rec 56 mV, 293 waveforms tested |
+| 8M reflection, 60 captures | Rec>Dom step 83 % for 60 ns, RT 78 ns (63 % UI); Dom>Rec step 69 % for 70 ns, RT 88 ns (71 % UI) |
+| 2M one-term, 40 captures | provisional WARN, margin +16 %, W 0.841, H 95 %, TIE 14.5 % (72 ns), dom 2985 mV |
+| 2M reflection | steps 64 % / 65 ns and 35 % / 70 ns; RT 83 ns (17 % UI) rising, 182 ns (36 % UI) falling |
+
+The engine is bit-exact with the Python mirror (`eye_cli quality`, 4 data sets). Screenshots rendered by the firmware
+drawing code on the host (`host_tests/eye_shot.c`, same fonts and display_lib): `docs/plans/quality-shots/8M_badge.png`,
+`8M_overlay.png`, `2M_oneterm_badge.png`, `2M_oneterm_overlay.png`. They show the layout, not the real panel.
+
+**Limits**:
+- The mask margin depends on the configured mask. On 8M it is +20 % with the Auto mask (borderline on the GOOD limit; a
+  different prototype mask gave +51 %), so a bus can flip between GOOD and WARN on a re-measure.
+- TIE pk-pk is dominated by single outliers; more captures push it up. That is why the limit is loose.
+- Height and levels need Auto (or a correct manual range); with a wrong range they are wrong.
+- Rise-time mismatch: the owner's estimate (2M 13 %, 8M 52 %, about 65 ns) was not reproduced by any definition tried
+  (10-90, 20-80, CH1 only, per edge, from the profile); 78-89 ns on 8M. It never affects the grade.
+- 5 ns/m is a rule of thumb; the reflection distance is not the bus length.
+- The simulator is synthetic: it proves the wire and the tools, not the thresholds.
+- Criteria by hand and the overlay flag are not persisted. `eye_state` grows by about 10 KB of RAM.
+- The dominant-level range 1.5 .. 3.0 V is not verified against a standard.
+
+**Tests**: host C `test_eye` (grade, criteria, hysteresis, margin replay, reflection), `test_ui` (badge strings, widths,
+geometry, rows, buttons), `test_session` (wire commands, protocol 1.38); Python `test_canfd_eye_quality.py` (C = Python,
+vectors, simulator wire, old firmware, tools, host-rendered pixels); `docs/protocol-vectors.json` 198 vectors.
+
+**To check on the panel**:
+1. Badge position: it must not cover the legend text on the right of the top lines, in Classic and CAN FD data views.
+2. Quality button: lights up, opens the overlay, a tap in the panel closes it; the other buttons still work.
+3. Overlay readability at arm length (font size, dimming) and that it leaves the number line and button row free.
+4. Grades against intuition: a healthy bus GOOD or provisional GOOD, one termination off WARN or BAD, the 8M long wire
+   near +20 % (watch for flipping).
+5. Compare the reflection lines with the known cable: step present with one termination, clean with both.
+6. Criteria by hand through MCP (`quality_criterion`), `(hand)` shows; `quality_defaults` restores.

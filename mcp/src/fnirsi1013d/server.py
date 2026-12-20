@@ -736,7 +736,35 @@ def _eye_marks(cfg: Any) -> dict[str, Any]:
             "range_set_by": "hand" if cfg.flags & EYE.FLAG_RANGE_HAND else "auto setup (or the default)"}
 
 
-def _eye_result_dict(r: Any, cfg: Any, rate: bool = True, marks: bool = False) -> dict[str, Any]:
+EYE_QUALITY_NOTES = (
+    "quality: the grade is the worst of mask margin, eye width, eye height and TIE peak-to-peak against criteria that are "
+    "recommended starting points, not verified against a standard or a conformance test (8 Mb/s relaxes only the eye width "
+    "good limit to 0.75 UI; metrics.*.criterion says 'hand' for a limit you set); it is a display aid, never a test verdict "
+    "(PASS / FAIL stays the mask test's)",
+    "quality: provisional below 100 tested waveforms; TIE peak-to-peak is dominated by single outlier edges; the eye height and "
+    "the levels need Auto setup's measured levels (with Auto setup off they are not judged)",
+    "quality.reflection_info is for reference only and never graded: the estimated reflection distance assumes about 5 ns/m "
+    "round trip and is not the bus length; the 10-90 % rise time label (good < 15 % UI, bad > 30 % UI) is not graded either "
+    "(it differed from a hand estimate on the bench, so treat it as a number to compare, not a verdict); the dominant "
+    "differential level range 1.5 .. 3.0 V is an unverified label",
+)
+
+
+def _eye_quality_extra(q: Any) -> tuple[dict[str, Any], list[str]]:
+    """The ``quality`` object of the eye tools and its caveats (a short warning when something deserves one)."""
+    d = q.describe()
+    cav: list[str] = []
+    if d["grade"] and d["provisional"]:
+        cav.append(f"quality {d['grade']} is provisional ({q.wfm_tested} of {EYE.Q_MIN_WFM} waveforms tested)")
+    if q.valid & EYE.QV_LEVELS and q.dom_range in (EYE.QD_BELOW, EYE.QD_ABOVE):
+        cav.append("quality: " + d["levels"]["dominant_range_note"])
+    if not q.valid & EYE.QV_HEIGHT and q.wfm_tested:
+        cav.append("quality: eye height is not judged (no measured levels: Auto setup off or not finished)")
+    cav.extend(EYE_QUALITY_NOTES)
+    return d, cav
+
+
+def _eye_result_dict(r: Any, cfg: Any, rate: bool = True, marks: bool = False, quality: Any = None) -> dict[str, Any]:
     d = r.describe()
     caveats = [EYE_WARN_TEXT.get(w, w) for w in d["warnings"]]
     if d["state"] == "off":
@@ -793,7 +821,11 @@ def _eye_result_dict(r: Any, cfg: Any, rate: bool = True, marks: bool = False) -
         caveats.append("captures arrive but none had a usable bit run in the chosen phase: check bit rates, phase, "
                        "record length and the time base")
     caveats.append(EYE_LIMITS_NOTE)
-    return {"ok": True, "result": d, "config": cfgd, "caveats": caveats}
+    out = {"ok": True, "result": d, "config": cfgd, "caveats": caveats}
+    if quality is not None:
+        out["quality"], qcav = _eye_quality_extra(quality)
+        caveats.extend(qcav)
+    return out
 
 
 def _err_text(tool: str, e: Exception) -> str:
@@ -3614,7 +3646,13 @@ def build_server(cfg: ServerConfig | None = None) -> tuple[FastMCP, Session]:
                             f"protocol 1.36 on); it speaks 1.{s.info.proto_minor}. No eye diagram on this scope")
         return s
 
+    def _eye_quality_of(s: Scope) -> Any:
+        """EYE_GET_QUALITY (fw 0.4.13, protocol 1.38) or None on an older firmware."""
+        return s.eye_quality() if s.has_eye_quality else None
+
     def _eye_device_error(tool: str, e: DeviceError) -> ToolError | None:
+        if e.status == P.Status.E_BAD_ARG and e.cmd == P.Cmd.EYE_SET_QUALITY:
+            return ToolError(f"{tool}: the quality criterion is refused (nothing was changed): {e}")
         if e.status == P.Status.E_BAD_ARG and e.cmd == P.Cmd.EYE_SET_CFG:
             hint = "; a firmware before 0.4.5 (canfd-render) has no auto_setup switch" if e.detail == 53 else ""
             return ToolError(f"{tool}: {EYE.cfg_error_text(e.detail)} (nothing was changed{hint}; {e})")
@@ -3759,6 +3797,19 @@ def build_server(cfg: ServerConfig | None = None) -> tuple[FastMCP, Session]:
                         "mask_half_height_mv were set by hand, and show the data phase once the data rate is "
                         "confirmed unless phase was set by hand. Off: start uses the settings as they are. "
                         "Changing it clears nothing")] = None,
+        quality_overlay: Annotated[bool | None, Field(
+            description="show (true) or hide the signal quality detail overlay on the scope's screen (the Quality button; "
+                        "firmware 0.4.13 and later). The badge at the top right is always shown. Not saved to the card: "
+                        "off again after a restart")] = None,
+        quality_criterion: Annotated[Literal["mask_margin", "eye_width", "eye_height", "tie"] | None, Field(
+            description="set one grading criterion by hand (with quality_good and quality_warn): mask_margin in %, "
+                        "eye_width in UI (0 .. 1), eye_height in % of the swing, tie in % of the UI (lower is better, so "
+                        "good < warn). Shown as '(hand)' on the scope and criterion 'hand' in scope_canfd_eye_result; "
+                        "not saved")] = None,
+        quality_good: Annotated[float | None, Field(description="the criterion's GOOD limit (with quality_criterion)")] = None,
+        quality_warn: Annotated[float | None, Field(description="the criterion's WARN limit (with quality_criterion)")] = None,
+        quality_defaults: Annotated[bool, Field(
+            description="give all grading criteria back to the recommended defaults (applied before quality_criterion)")] = False,
     ) -> dict[str, Any]:
         """The CAN / CAN FD eye diagram's settings on the scope (caps bit 30 CANFD_EYE): bit rates, the phase
         folded, probe mode, clock, threshold / hysteresis / band, vertical range, sample point, the keep-out mask and
@@ -3775,7 +3826,10 @@ def build_server(cfg: ServerConfig | None = None) -> tuple[FastMCP, Session]:
         of the new rates, except those set by hand (a value that differs from the preset); the answer's `preset` lists
         the values, what this call moved (`applied`: [before, after]) and what is by hand (`by_hand`).
         restore_preset gives chosen items (or 'all') back to the preset. The preset values are unverified starting
-        points, not from ISO 11898. Start the eye with scope_canfd_eye_control."""
+        points, not from ISO 11898. Start the eye with scope_canfd_eye_control. Firmware 0.4.13 and later (protocol 1.38):
+        quality_overlay shows or hides the signal quality detail overlay on the scope, quality_criterion with
+        quality_good / quality_warn sets one grading criterion by hand and quality_defaults gives them all back
+        (docs: the defaults are recommended starting points, unverified); the answer then carries `quality`."""
         given = {k: v for k, v in {
             "nominal_bps": nominal_bps, "data_bps": data_bps, "phase": phase, "probe": probe, "clock": clock,
             "sync_edge": sync_edge, "threshold_mv": threshold_mv, "hysteresis_mv": hysteresis_mv, "band_mv": band_mv,
@@ -3787,12 +3841,17 @@ def build_server(cfg: ServerConfig | None = None) -> tuple[FastMCP, Session]:
             "stop_on_fail": stop_on_fail, "test_waveforms": test_waveforms,
             "sp_tolerance_ppm": sp_tolerance_ppm, "render": render, "palette": palette,
             "intensity": intensity, "interp": interp, "guides": guides, "auto_setup": auto_setup,
-            "restore_preset": restore_preset}.items()
+            "restore_preset": restore_preset, "quality_overlay": quality_overlay,
+            "quality_criterion": quality_criterion, "quality_good": quality_good,
+            "quality_warn": quality_warn}.items()
             if v is not None}
         if defaults:
             given["defaults"] = True
         if limits_off:
             given["limits_off"] = True
+        if quality_defaults:
+            given["quality_defaults"] = True
+        given_cfg = {k: v for k, v in given.items() if not k.startswith("quality_")}
         tool = "scope_canfd_eye_config"
 
         def go() -> dict[str, Any]:
@@ -3800,7 +3859,7 @@ def build_server(cfg: ServerConfig | None = None) -> tuple[FastMCP, Session]:
             s = _eye_scope(tool)
             cur = s.eye_get_cfg()
             out = cur
-            if given:
+            if given_cfg:
                 if limits_off and (limit_upper_mv is not None or limit_lower_mv is not None):
                     raise ValueError("limits_off goes without limit_upper_mv / limit_lower_mv")
                 pr = EYE.PROBE_NAMES.index(probe) if probe is not None else cur.probe
@@ -3909,6 +3968,29 @@ def build_server(cfg: ServerConfig | None = None) -> tuple[FastMCP, Session]:
                     if err is not None:
                         raise err from e
                     raise
+            qual = None
+            if any(a is not None for a in (quality_overlay, quality_criterion, quality_good, quality_warn)) or quality_defaults:
+                if not s.has_eye_quality:
+                    raise ToolError(f"{tool}: the signal quality needs firmware 0.4.13 (protocol 1.{P.QUALITY_MINOR}); this "
+                                    f"firmware speaks 1.{s.info.proto_minor}")
+                metric = good = warn = None
+                if any(a is not None for a in (quality_criterion, quality_good, quality_warn)):
+                    if quality_criterion is None or quality_good is None or quality_warn is None:
+                        raise ToolError(f"{tool}: quality_criterion, quality_good and quality_warn go together")
+                    metric = EYE.QM_NAMES.index(quality_criterion)
+                    good, warn = (round(v * EYE.QCRIT_SCALE[metric]) for v in (quality_good, quality_warn))
+                    bad = EYE.quality_set_error(EYE.QS_CRITERION, 0, metric, good, warn)
+                    if bad is not None:
+                        raise ToolError(f"{tool}: {bad[1]} (the metric's good limit must be better than its warn limit, "
+                                        f"both inside its range; nothing was changed)")
+                try:
+                    qual = s.eye_set_quality(overlay=quality_overlay, metric=metric, good=good, warn=warn,
+                                             defaults=quality_defaults)
+                except DeviceError as e:
+                    err = _eye_device_error(tool, e)
+                    if err is not None:
+                        raise err from e
+                    raise
             caveats = list(notes)
             eff = [n for b, n in ((EYE.E_MAP_CLEARED, "MAP_CLEARED"), (EYE.E_COUNTS_CLEARED, "COUNTS_CLEARED"))
                    if out.effects & b]
@@ -3938,9 +4020,12 @@ def build_server(cfg: ServerConfig | None = None) -> tuple[FastMCP, Session]:
                 cfg_out.update(_eye_marks(out))
             res = {"ok": True, "config": cfg_out, "effects": eff,
                    "suggested_sample_rate": _eye_rate_hint(out), "applied": given or None, "caveats": caveats}
+            if qual is not None:
+                res["quality"], qcav = _eye_quality_extra(qual)
+                caveats.extend(qcav)
             if _eye_fw_rate(s):
                 # the rate presets (firmware 0.4.6): what the rates in force give, what this call moved, what is by hand
-                pd = EYE.preset_describe(out, cur if given else None)
+                pd = EYE.preset_describe(out, cur if given_cfg else None)
                 res["preset"] = pd
                 if given and pd.get("applied"):
                     caveats.append("the bit rates' preset moved " + ", ".join(pd["applied"]) +
@@ -3995,7 +4080,7 @@ def build_server(cfg: ServerConfig | None = None) -> tuple[FastMCP, Session]:
             if a == EYE.A_START:
                 s.invalidate()  # start may have switched roll off or closed the Frequency response view
             cfg = s.eye_get_cfg()
-            out = _eye_result_dict(r, cfg, _eye_fw_rate(s), _eye_fw_marks(s))
+            out = _eye_result_dict(r, cfg, _eye_fw_rate(s), _eye_fw_marks(s), _eye_quality_of(s))
             if before is not None:
                 out["auto_setup"] = _eye_auto_changes(s, cfg, before, notes)
             out["caveats"] = notes + out["caveats"]
@@ -4013,12 +4098,23 @@ def build_server(cfg: ServerConfig | None = None) -> tuple[FastMCP, Session]:
         recovered clock, the usable sample-point window and a recommended sample point, samples per UI and warnings.
         Counters are cumulative since the last reset. config.data_rate (firmware 0.4.6 and later, after Auto setup
         found the levels) says whether Auto setup is still reading the data rate from the bus (measuring), has it (ok),
-        could not (failed: the caveat says why) or was overruled by a hand-set data_bps (set_by_hand). Read-only."""
+        could not (failed: the caveat says why) or was overruled by a hand-set data_bps (set_by_hand).
+        Firmware 0.4.13 and later (protocol 1.38) add the `quality` object, the signal quality the scope shows as a badge
+        ("GOOD - Margin +35%"): grade GOOD / WARN / BAD (the worst of four metrics, with a hysteresis; `provisional` below
+        100 tested waveforms) and `deciding_metric`; `metrics` mask_margin (how far % the keep-out mask can grow before the
+        first hit; negative = it has hits), eye_width (UI), eye_height (% of the swing, needs Auto setup's levels) and tie
+        (peak-to-peak % of the UI, lower is better) each with value, grade, the good / warn criteria and whether they are the
+        default or set by hand; `levels` (dominant / recessive mV, with the 1.5 .. 3.0 V range as an unverified label);
+        `waveforms` (tested, failed, mask failure rate); `reflection_info` (reference only, never graded: rise time, first
+        step, flat width and an estimated reflection distance for Rec>Dom and Dom>Rec edges). The criteria are recommended
+        starting points, not verified. Read-only."""
         tool = "scope_canfd_eye_result"
 
         def go() -> dict[str, Any]:
             s = _eye_scope(tool)
-            out = _eye_result_dict(s.eye_result(), s.eye_get_cfg(), _eye_fw_rate(s), _eye_fw_marks(s))
+            out = _eye_result_dict(s.eye_result(), s.eye_get_cfg(), _eye_fw_rate(s), _eye_fw_marks(s), _eye_quality_of(s))
+            if not s.has_eye_quality:
+                out["caveats"].append("no quality object: this firmware predates fw 0.4.13 (protocol 1.38, signal quality)")
             if columns:
                 _hdr, cols = s.eye_col_stats()
                 out["columns"] = {
@@ -4043,10 +4139,13 @@ def build_server(cfg: ServerConfig | None = None) -> tuple[FastMCP, Session]:
             cfg = s.eye_get_cfg()
             hdr, m = s.eye_read_map()
             r = s.eye_result()
-            out = _eye_result_dict(r, cfg, _eye_fw_rate(s), _eye_fw_marks(s))
+            qual = _eye_quality_of(s)
+            out = _eye_result_dict(r, cfg, _eye_fw_rate(s), _eye_fw_marks(s), qual)
             if hdr.get("torn"):
                 out["caveats"].append("a capture was folded while the map was read: rows may differ by one capture")
             title = f"CAN{' FD' if cfg.data_bps > cfg.nominal_bps else ''} {EYE.PHASE_NAMES[cfg.phase]} phase eye"
+            if qual is not None:
+                title += "   " + EYE.quality_label(qual)
             return EYE.render_png(m, cfg, r, title=title), out
         png, out = await run(tool, 0, {}, go)
         import base64

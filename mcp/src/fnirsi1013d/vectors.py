@@ -151,6 +151,7 @@ def build_host_vectors() -> list[dict[str, Any]]:
     v += build_host_vectors_1_34()
     v += build_host_vectors_1_36()
     v += build_host_vectors_1_37()
+    v += build_host_vectors_1_38()
     return v
 
 
@@ -250,6 +251,29 @@ def build_host_vectors_1_37() -> list[dict[str, Any]]:
             _vec("host_resp_save_picture_e_io_full", _f(P.Cmd.SAVE_PICTURE, 86, full, status=P.Status.E_IO,
                                                         flags=R).encode(),
                  "1.37 SAVE_PICTURE refused: E_IO detail 10, the scope's picture list holds 1000 pictures")]
+
+
+def build_host_vectors_1_38() -> list[dict[str, Any]]:
+    """Protocol 1.38 (row 81): EYE_GET_QUALITY 0x0605 / EYE_SET_QUALITY 0x0606 (cap CANFD_EYE), the CAN FD eye's signal quality."""
+    from . import canfd_eye as EYE
+    R = P.FLAG_RESPONSE
+    q = EYE.EyeQuality(grade=EYE.Q_GOOD, decider=EYE.QM_MARGIN, valid=0x1F, mgrade=[1, 1, 1, 1], margin_pct=35,
+                       width_pm=857, height_mv=2030, height_pm=890, tie_pp_ps=16400, tie_pp_pm=131, scale_pm=1350,
+                       dom_mv=2350, rec_mv=60, wfm_tested=292, good=[20, 800, 700, 200], warn=[0, 600, 500, 350])
+    bad = P.error_payload(4, "criterion: good beyond warn, inside the metric's range")
+    return [_vec("host_req_eye_get_quality", _f(P.Cmd.EYE_GET_QUALITY, 87).encode(),
+                 "1.38 EYE_GET_QUALITY 0x0605: no payload"),
+            _vec("host_resp_eye_get_quality", _f(P.Cmd.EYE_GET_QUALITY, 87, q.pack(), flags=R).encode(),
+                 "1.38 EYE_GET_QUALITY answer, 128 bytes (eye_quality_pack): grade 1 GOOD, decider 0 (mask margin), valid 0x1F, "
+                 "margin +35 %, width 857, height 2030 mV / 890, TIE 16400 ps / 131, 292 waveforms, the criteria in force"),
+            _vec("host_req_eye_set_quality", _f(P.Cmd.EYE_SET_QUALITY, 88,
+                                                EYE.pack_quality_set(EYE.QS_OVERLAY | EYE.QS_CRITERION, 1, EYE.QM_WIDTH,
+                                                                     900, 700)).encode(),
+                 "1.38 EYE_SET_QUALITY 0x0606, 16 bytes: mask 3 (overlay + criterion), overlay 1, metric 1 (eye width), "
+                 "good 900, warn 700 (per mille of the UI), 8 reserved"),
+            _vec("host_resp_eye_set_quality_e_bad_arg", _f(P.Cmd.EYE_SET_QUALITY, 89, bad, status=P.Status.E_BAD_ARG,
+                                                           flags=R).encode(),
+                 "1.38 EYE_SET_QUALITY refused: E_BAD_ARG detail 4, good is not beyond warn (nothing applied)")]
 
 
 def build_host_vectors_1_32() -> list[dict[str, Any]]:

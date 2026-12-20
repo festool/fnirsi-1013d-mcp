@@ -82,7 +82,11 @@ PROTO_MAJOR = 1
 #: ``CANFD_EYE``, display_mode 6: detect it by the cap bit only
 #: 1.37 (canfd-render, row 80): SAVE_PICTURE 0x0505, MENU > Save picture from the host (pictures/N.bmp on the card's
 #: FAT partition; cap SD_SECTORS, no new cap bit: bits 0-31 are all used, detect it by the minor); ``SavePictureResp``
-PROTO_MINOR = 37
+#: 1.38 (canfd-render, fw 0.4.13, row 81): EYE_GET_QUALITY 0x0605 / EYE_SET_QUALITY 0x0606 (caps bit 30 ``CANFD_EYE``): the eye's
+#: signal quality (``canfd_eye.EyeQuality``) and the overlay / criteria switches
+PROTO_MINOR = 38
+#: 1.38: the first protocol minor with EYE_GET_QUALITY / EYE_SET_QUALITY (the CANFD_EYE bit says the eye is there; this the quality)
+QUALITY_MINOR = 38
 #: 1.30: the first protocol minor with the kept host capture
 KEPT_MINOR = 30
 #: 1.32: the first protocol minor with GET_MEASURES / SET_MEASURES
@@ -199,6 +203,9 @@ class Cmd(enum.IntEnum):
     EYE_CTRL = 0x0602
     EYE_GET_RESULT = 0x0603
     EYE_READ_MAP = 0x0604
+    #: protocol 1.38 (fw 0.4.13, row 81): the eye's signal quality (``canfd_eye.EyeQuality``) and its switches
+    EYE_GET_QUALITY = 0x0605
+    EYE_SET_QUALITY = 0x0606
     #: protocol 1.31 (fw 0.3.5): AUTO SET as the Scope view's button
     AUTO_SET = 0x021B
     GET_GEN = 0x0300
@@ -440,6 +447,8 @@ CMD_CAP: dict[Cmd, Caps] = {
     Cmd.EYE_CTRL: Caps.CANFD_EYE,
     Cmd.EYE_GET_RESULT: Caps.CANFD_EYE,
     Cmd.EYE_READ_MAP: Caps.CANFD_EYE,
+    Cmd.EYE_GET_QUALITY: Caps.CANFD_EYE,
+    Cmd.EYE_SET_QUALITY: Caps.CANFD_EYE,
 }
 
 
@@ -3981,7 +3990,8 @@ LOG_ALLOWED = frozenset({
     Cmd.GET_COUNTER, Cmd.LOG_READ, Cmd.LOG_STOP,
     Cmd.GET_VIEW,  # 1.33: F_MODAL (memory reads only), allowed while logging
     Cmd.GET_DISPLAY, Cmd.GET_CARDS,  # 1.34: F_MODAL as well
-    Cmd.EYE_GET_CFG, Cmd.EYE_GET_RESULT, Cmd.EYE_READ_MAP})  # canfd-p4 (caps bit 30): F_MODAL reads
+    Cmd.EYE_GET_CFG, Cmd.EYE_GET_RESULT, Cmd.EYE_READ_MAP,
+    Cmd.EYE_GET_QUALITY})  # canfd-p4 (caps bit 30): F_MODAL reads (1.38: EYE_GET_QUALITY; EYE_SET_QUALITY is MAIN)
 #: LOG_START E_STATE details (row 67): 0 a host capture is armed, 10 not in the Scope view (fw-roll: a rolling UI no
 #: longer refuses with detail 2, it stops as for a host capture)
 LOG_S_ARMED, LOG_S_VIEW = 0, 10
@@ -5363,6 +5373,7 @@ REQUEST_SIZES: dict[Cmd, int] = {
     Cmd.GET_DISPLAY: 0, Cmd.SET_DISPLAY: Display.size(), Cmd.GET_CARDS: 0, Cmd.SET_CARDS: Cards.size(),
     Cmd.REBOOT: 8,
     Cmd.EYE_GET_CFG: 0, Cmd.EYE_SET_CFG: 64, Cmd.EYE_CTRL: 4, Cmd.EYE_GET_RESULT: 0, Cmd.EYE_READ_MAP: 8,
+    Cmd.EYE_GET_QUALITY: 0, Cmd.EYE_SET_QUALITY: 16,
 }
 
 

@@ -2938,8 +2938,297 @@ static void test_eye_buttons(void)
   T_EQ(ui_eye_btn_action(UI_EYE_B_RESET, EYE_ST_PAUSED), EYE_A_RESET);
   T_EQ(ui_eye_btn_action(UI_EYE_B_EXIT, EYE_ST_RUNNING), EYE_A_EXIT);
   T_EQ(ui_eye_btn_action(UI_EYE_B_SETUP, EYE_ST_RUNNING), EYE_A_STATUS);
+  T_STR(ui_eye_btn_label(UI_EYE_B_QUALITY, EYE_ST_RUNNING), "Quality");   //fw 0.4.13: between Reset and Setup, no EYE_CTRL action
+  T_EQ(ui_eye_btn_action(UI_EYE_B_QUALITY, EYE_ST_RUNNING), EYE_A_STATUS);
+  T_EQ(ui_eye_btn_action(UI_EYE_B_QUALITY, EYE_ST_PAUSED), EYE_A_STATUS);
+  T_TRUE((UI_EYE_B_RESET < UI_EYE_B_QUALITY) && (UI_EYE_B_QUALITY < UI_EYE_B_SETUP) && (UI_EYE_B_SETUP < UI_EYE_B_EXIT));
+  T_EQ(UI_EYE_BUTTONS, 5);
   for(i = 0; i < UI_EYE_BUTTONS; i++)
     T_EQ(ui_eye_btn_action(i, EYE_ST_OFF), EYE_A_STATUS);
+}
+
+//fw 0.4.13: the signal quality texts (badge, overlay rows and lines): contents, lengths, widths against their room
+static eye_quality q_make(uint8 grade, uint8 prov, uint8 decider)
+{
+  eye_quality q;
+
+  memset(&q, 0, sizeof(q));
+  q.grade = grade;
+  q.provisional = prov;
+  q.decider = decider;
+  q.valid = EYE_QV_MARGIN | EYE_QV_WIDTH | EYE_QV_HEIGHT | EYE_QV_TIE | EYE_QV_LEVELS;
+  q.margin_pct = 35;
+  q.width_pm = 857;
+  q.height_mv = 2030;
+  q.height_pm = 890;
+  q.tie_pp_pm = 131;
+  q.tie_pp_ps = 16400;
+  q.dom_mv = 2350;
+  q.rec_mv = 60;
+  q.dom_range = EYE_QD_INSIDE;
+  q.wfm_tested = 292;
+  q.wfm_failed = 0;
+  eye_qcrit_default(EYE_QM_MARGIN, 2000000, &q.good[0], &q.warn[0]);
+  eye_qcrit_default(EYE_QM_WIDTH, 2000000, &q.good[1], &q.warn[1]);
+  eye_qcrit_default(EYE_QM_HEIGHT, 2000000, &q.good[2], &q.warn[2]);
+  eye_qcrit_default(EYE_QM_TIE, 2000000, &q.good[3], &q.warn[3]);
+  q.mgrade[0] = q.mgrade[1] = q.mgrade[2] = q.mgrade[3] = EYE_Q_GOOD;
+  return q;
+}
+
+static void test_eye_quality_ui(void)
+{
+  eye_quality q = q_make(EYE_Q_GOOD, 0, EYE_QM_MARGIN);
+  eye_refl    r;
+  ui_eye_qrow row;
+  char        t[160];
+  int         m, k, tone;
+  uint32      w;
+
+  //The badge
+  T_EQ(ui_eye_q_badge(&q, t), EYE_Q_GOOD);
+  T_STR(t, "GOOD - Margin +35%");
+
+  q.grade = EYE_Q_WARN; q.provisional = 1; q.decider = EYE_QM_WIDTH; q.width_pm = 620;
+  T_EQ(ui_eye_q_badge(&q, t), EYE_Q_WARN);
+  T_STR(t, "Prov. WARN - Width 0.62 UI");
+
+  q.grade = EYE_Q_BAD; q.provisional = 0; q.decider = EYE_QM_MARGIN; q.margin_pct = -12;
+  T_EQ(ui_eye_q_badge(&q, t), EYE_Q_BAD);
+  T_STR(t, "BAD - Margin -12%");
+
+  q.grade = EYE_Q_GOOD; q.margin_pct = 100;
+  ui_eye_q_badge(&q, t);
+  T_STR(t, "GOOD - Margin +100%+");                       //the screen's cap (the wire carries the value)
+  q.margin_pct = 99;
+  ui_eye_q_badge(&q, t);
+  T_STR(t, "GOOD - Margin +99%");
+  q.margin_pct = 0;
+  ui_eye_q_badge(&q, t);
+  T_STR(t, "GOOD - Margin +0%");
+
+  q.decider = EYE_QM_HEIGHT; q.height_pm = 890;
+  ui_eye_q_badge(&q, t);
+  T_STR(t, "GOOD - Height 89%");
+  q.decider = EYE_QM_TIE;
+  ui_eye_q_badge(&q, t);
+  T_STR(t, "GOOD - TIE 13.1% UI");
+
+  q = q_make(EYE_Q_NONE, 0, 0xFF);
+  T_EQ(ui_eye_q_badge(&q, t), EYE_Q_NONE);
+  T_STR(t, "Quality --");
+
+  //The widest badge: clear of the legend's text (x 600) to its left, and of the right bar
+  for(m = 0; m < EYE_QM_N; m++)
+    for(k = 0; k < 2; k++)
+    {
+      q = q_make(EYE_Q_WARN, (uint8)k, (uint8)m);
+      q.margin_pct = -100; q.width_pm = 1000; q.height_pm = 1000; q.tie_pp_pm = 1000;
+      ui_eye_q_badge(&q, t);
+      T_TRUE(strlen(t) <= UI_EYE_Q_MAX);
+      w = ui_text_width(&font_2, t) + 14;
+      T_TRUE(UI_EYE_Q_BADGE_RIGHT - w >= 426);
+    }
+
+  T_TRUE(UI_EYE_Q_BADGE_Y >= 49 + 34);                    //under the legend's "N hits" line (y 69 .. 82)
+  T_TRUE(UI_EYE_Q_BADGE_Y + UI_EYE_Q_BADGE_H <= UI_EYE_Q_Y);
+  T_TRUE(UI_EYE_Q_BADGE_RIGHT <= 728);
+
+  //The panel: inside the trace area, above the sample point labels (y 390), the numbers line and the button row
+  T_TRUE(UI_EYE_Q_X >= 2);
+  T_TRUE(UI_EYE_Q_X + UI_EYE_Q_W <= 728);
+  T_TRUE(UI_EYE_Q_Y + UI_EYE_Q_H <= 390);
+  T_TRUE(UI_EYE_Q_Y + UI_EYE_Q_H <= UI_EYE_NUMBERS_Y);
+  T_TRUE(UI_EYE_Q_Y + UI_EYE_Q_H <= UI_EYE_BTN_Y);
+  T_TRUE(ui_eye_q_inside(UI_EYE_Q_X, UI_EYE_Q_Y));
+  T_TRUE(ui_eye_q_inside(UI_EYE_Q_X + UI_EYE_Q_W - 1, UI_EYE_Q_Y + UI_EYE_Q_H - 1));
+  T_FALSE(ui_eye_q_inside(UI_EYE_Q_X - 1, UI_EYE_Q_Y));
+  T_FALSE(ui_eye_q_inside(UI_EYE_Q_X, UI_EYE_Q_Y - 1));
+  T_FALSE(ui_eye_q_inside(UI_EYE_Q_X + UI_EYE_Q_W, UI_EYE_Q_Y));
+  T_FALSE(ui_eye_q_inside(UI_EYE_Q_X, UI_EYE_Q_Y + UI_EYE_Q_H));
+  T_TRUE(UI_EYE_Q_BAR_X + UI_EYE_Q_BAR_W < UI_EYE_Q_WORD_X);
+  T_TRUE(UI_EYE_Q_WORD_X + ui_text_width(&font_2, "GOOD") < UI_EYE_Q_W - 6);
+
+  //The rows
+  q = q_make(EYE_Q_GOOD, 0, EYE_QM_MARGIN);
+  ui_eye_q_row(EYE_QM_MARGIN, &q, &row);
+  T_STR(row.name, "Mask margin");
+  T_STR(row.value, "+35%");
+  T_STR(row.crit, "good >= +20%, warn >= +0%");
+  T_EQ(row.tone, EYE_Q_GOOD);
+  T_EQ(row.deciding, 1);
+  T_TRUE((row.fill_pm >= 0) && (row.warn_pm < row.good_pm) && (row.fill_pm > row.good_pm));
+
+  ui_eye_q_row(EYE_QM_WIDTH, &q, &row);
+  T_STR(row.name, "Eye width");
+  T_STR(row.value, "0.857 UI");
+  T_STR(row.crit, "good >= 0.80 UI, warn >= 0.60 UI");
+  T_EQ(row.deciding, 0);
+
+  ui_eye_q_row(EYE_QM_HEIGHT, &q, &row);
+  T_STR(row.name, "Eye height");
+  T_STR(row.value, "2.03 V (89%)");
+  T_STR(row.crit, "good >= 70%, warn >= 50% of the swing");
+
+  ui_eye_q_row(EYE_QM_TIE, &q, &row);
+  T_STR(row.name, "TIE pk-pk");
+  T_STR(row.value, "13.1% UI (16.4 ns)");
+  T_STR(row.crit, "good <= 20.0%, warn <= 35.0% UI");
+  T_TRUE(row.good_pm > row.warn_pm);                       //TIE's bar runs backwards: the better limit is further right
+
+  q.hand = 1u << EYE_QM_WIDTH;
+  ui_eye_q_row(EYE_QM_WIDTH, &q, &row);
+  T_TRUE(strstr(row.crit, "(hand)") != 0);
+  ui_eye_q_row(EYE_QM_MARGIN, &q, &row);
+  T_TRUE(strstr(row.crit, "(hand)") == 0);
+
+  q.valid = 0;
+  q.wfm_tested = 0;
+  ui_eye_q_row(EYE_QM_MARGIN, &q, &row);
+  T_STR(row.value, "--");
+  T_EQ(row.fill_pm, -1);
+  T_STR(row.crit, "waiting for a waveform");
+  q.wfm_tested = 5;
+  ui_eye_q_row(EYE_QM_HEIGHT, &q, &row);
+  T_STR(row.crit, "needs the bus levels of Auto setup");
+
+  //The extremes still fit: name + value before the bar, the criteria line inside the panel (a rate of 500 kb/s: a 1000 ns TIE)
+  for(m = 0; m < EYE_QM_N; m++)
+  {
+    uint32 pass;
+
+    for(pass = 0; pass < 4; pass++)
+    {
+      q = q_make(EYE_Q_BAD, 0, (uint8)m);
+      q.hand = (uint8)((pass & 1) ? 0x0F : 0);
+      q.margin_pct = (pass & 2) ? -100 : 4000;
+      q.width_pm = (pass & 2) ? 0 : 1000;
+      q.height_mv = (pass & 2) ? -3000 : 4500;
+      q.height_pm = (pass & 2) ? 0 : 1000;
+      q.tie_pp_pm = 500;
+      q.tie_pp_ps = 1000000;
+      q.good[m] = (m == EYE_QM_MARGIN) ? -100 : (m == EYE_QM_TIE) ? 1000 : 1000;
+      q.warn[m] = (m == EYE_QM_MARGIN) ? -100 : (m == EYE_QM_TIE) ? 1000 : 0;
+      ui_eye_q_row(m, &q, &row);
+      T_TRUE(strlen(row.value) < sizeof(row.value));
+      T_TRUE(ui_text_width(&font_2, row.value) <= UI_EYE_Q_VAL_W);
+      T_TRUE(ui_text_width(&font_2, row.crit) <= UI_EYE_Q_W - 20);
+      T_TRUE(strlen(row.crit) <= UI_EYE_Q_MAX);
+      T_TRUE((row.fill_pm >= -1) && (row.fill_pm <= 1000) && (row.warn_pm <= 1000) && (row.good_pm <= 1000));
+    }
+  }
+
+  //The lines
+  q = q_make(EYE_Q_GOOD, 0, EYE_QM_MARGIN);
+  T_EQ(ui_eye_q_title(&q, t), EYE_Q_GOOD);
+  T_STR(t, "Quality: GOOD, decided by Mask margin");
+  q.provisional = 1; q.grade = EYE_Q_WARN; q.decider = EYE_QM_TIE;
+  T_EQ(ui_eye_q_title(&q, t), EYE_Q_WARN);
+  T_STR(t, "Quality: provisional WARN, decided by TIE pk-pk");
+  q.grade = EYE_Q_NONE;
+  T_EQ(ui_eye_q_title(&q, t), EYE_Q_NONE);
+  T_STR(t, "Quality: no data yet");
+
+  q = q_make(EYE_Q_GOOD, 0, EYE_QM_MARGIN);
+  ui_eye_q_levels(&q, t);
+  T_STR(t, "Dom 2.35 V   Rec 0.06 V   swing 2.29 V");
+  q.valid &= (uint8)~EYE_QV_LEVELS;
+  ui_eye_q_levels(&q, t);
+  T_TRUE(strstr(t, "not measured") != 0);
+
+  q = q_make(EYE_Q_GOOD, 0, EYE_QM_MARGIN);
+  T_EQ(ui_eye_q_range(&q, t), EYE_Q_NONE);
+  T_TRUE(strstr(t, "inside") != 0);
+  q.dom_range = EYE_QD_BELOW;
+  T_EQ(ui_eye_q_range(&q, t), EYE_Q_WARN);
+  T_TRUE(strstr(t, "below") != 0);
+  q.dom_range = EYE_QD_ABOVE;
+  T_EQ(ui_eye_q_range(&q, t), EYE_Q_WARN);
+  T_TRUE(strstr(t, "above") != 0);
+  q.dom_range = EYE_QD_UNKNOWN;
+  ui_eye_q_range(&q, t);
+  T_TRUE(strstr(t, "differential probe") != 0);
+  q.valid &= (uint8)~EYE_QV_LEVELS;
+  T_EQ(ui_eye_q_range(&q, t), EYE_Q_NONE);
+  T_EQ(t[0], 0);
+
+  q = q_make(EYE_Q_GOOD, 0, EYE_QM_MARGIN);
+  ui_eye_q_count(&q, t);
+  T_STR(t, "Waveforms 292, mask failed 0 (0.0%)");
+  q.wfm_tested = 37; q.wfm_failed = 3;
+  ui_eye_q_count(&q, t);
+  T_STR(t, "Waveforms 37 of 100 for a final grade, mask failed 3 (8.1%)");
+  q.wfm_tested = 292; q.wfm_failed = 292;
+  ui_eye_q_count(&q, t);
+  T_STR(t, "Waveforms 292, mask failed 292 (100.0%)");
+
+  //Every line stays within 88 characters and the panel's width, over the extremes
+  q = q_make(EYE_Q_BAD, 1, EYE_QM_TIE);
+  q.wfm_tested = 0xFFFFFFFFu; q.wfm_failed = 0xFFFFFFFFu;
+  memset(&r, 0, sizeof(r));
+  for(k = 0; k < 6; k++)
+  {
+    int (*f[6])(const eye_quality *, char *) = { ui_eye_q_title, ui_eye_q_levels, ui_eye_q_range, ui_eye_q_count, ui_eye_q_title, ui_eye_q_levels };
+
+    q.dom_range = (uint8)(k & 3);
+    f[k](&q, t);
+    T_TRUE(strlen(t) <= UI_EYE_Q_MAX);
+    T_TRUE(ui_text_width(&font_2, t) <= UI_EYE_Q_W - 20);
+  }
+
+  //The edge shape lines
+  memset(&r, 0, sizeof(r));
+  for(k = 0; k < 2; k++)
+  {
+    tone = ui_eye_q_refl(&r, k, t);
+    T_EQ(tone, EYE_Q_NONE);
+    T_TRUE(strstr(t, "no isolated edges") != 0);
+  }
+  T_TRUE(strncmp(t, "Dom>Rec", 7) == 0);
+  ui_eye_q_refl(&r, 0, t);
+  T_TRUE(strncmp(t, "Rec>Dom", 7) == 0);
+
+  r.n[0] = 7;
+  ui_eye_q_refl(&r, 0, t);
+  T_TRUE(strstr(t, "collecting edges (7 of 20)") != 0);
+
+  r.n[0] = 40; r.ok[0] = 1; r.rt_ok[0] = 1; r.rt_ps[0] = 78000; r.rt_ui_pm[0] = 625;
+  T_EQ(ui_eye_q_refl(&r, 0, t), EYE_Q_GOOD);
+  T_STR(t, "Rec>Dom  RT 78 ns (63% UI)  Clean");
+
+  r.step[0] = 1; r.step_pm[0] = 828; r.width_ps[0] = 60000; r.dist_dm[0] = 60;
+  T_EQ(ui_eye_q_refl(&r, 0, t), EYE_Q_WARN);
+  T_STR(t, "Rec>Dom  RT 78 ns (63% UI)  Step 83% for 60 ns");
+
+  r.rt_ok[0] = 0;
+  ui_eye_q_refl(&r, 0, t);
+  T_STR(t, "Rec>Dom  RT over the window  Step 83% for 60 ns");
+
+  T_EQ(ui_eye_q_refl_note(&r, t), EYE_Q_NONE);
+  T_STR(t, "Est. reflection ~6.0 m (Rec>Dom; 5 ns/m round trip), not the bus length");
+  r.n[1] = 30; r.ok[1] = 1; r.step[1] = 1; r.step_pm[1] = 690; r.width_ps[1] = 70000; r.dist_dm[1] = 70;
+  ui_eye_q_refl_note(&r, t);
+  T_STR(t, "Est. reflection ~6.0 m / ~7.0 m (5 ns/m round trip), not the bus length");
+  T_TRUE(strlen(t) <= UI_EYE_Q_MAX);
+  T_TRUE(ui_text_width(&font_2, t) <= UI_EYE_Q_W - 20);
+  r.step[0] = 0;
+  ui_eye_q_refl_note(&r, t);
+  T_TRUE(strstr(t, "Dom>Rec;") != 0);
+  r.step[1] = 0;
+  ui_eye_q_refl_note(&r, t);
+  T_EQ(t[0], 0);
+
+  //The widest edge line
+  memset(&r, 0, sizeof(r));
+  r.ok[0] = r.ok[1] = 1; r.rt_ok[0] = r.rt_ok[1] = 1; r.step[0] = r.step[1] = 1;
+  r.rt_ps[0] = r.rt_ps[1] = 999000; r.rt_ui_pm[0] = r.rt_ui_pm[1] = 999; r.step_pm[0] = r.step_pm[1] = 899;
+  r.width_ps[0] = r.width_ps[1] = 999000;
+  for(k = 0; k < 2; k++)
+  {
+    ui_eye_q_refl(&r, k, t);
+    T_TRUE(strlen(t) <= UI_EYE_Q_MAX);
+    T_TRUE(ui_text_width(&font_2, t) <= UI_EYE_Q_W - 20);
+  }
 }
 
 //Value texts that must fit their rows: every ladder value, host values off the ladders, the extremes of each field
@@ -3650,6 +3939,7 @@ int main(void)
   test_bode_grid();
   test_eye_plan();
   test_eye_buttons();
+  test_eye_quality_ui();
   test_eye_page();
   test_eye_steps();
   return t_report("test_ui");

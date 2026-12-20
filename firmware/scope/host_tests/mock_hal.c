@@ -1317,6 +1317,20 @@ void pc_hal_eye_result(eye_result *r) { eye_result_get(mock_eye(), r); }
 
 const eye_state *pc_hal_eye_state(void) { return mock_eye(); }
 
+void pc_hal_eye_quality_set(uint32_t mask, uint8_t overlay, uint8_t metric, int16_t good, int16_t warn)
+{
+  eye_state *e = mock_eye();
+
+  if(mask & EYE_QS_DEFAULTS)
+    eye_qcrit_defaults(e);
+  if(mask & EYE_QS_CRITERION)
+    eye_qcrit_set(e, metric, good, warn);
+  if(mask & EYE_QS_OVERLAY)
+    e->q_overlay = overlay ? 1 : 0;
+  if(mask & (EYE_QS_DEFAULTS | EYE_QS_CRITERION))
+    eye_quality_update(e);
+}
+
 uint8_t pc_hal_display_mode(void) { return (mock_eye()->state != EYE_ST_OFF) ? 6 : mock_display_mode; }
 
 int32_t pc_hal_spectrum_read(int ch, uint32_t first, uint32_t max_bins, uint8_t *hdr, uint8_t *levels)

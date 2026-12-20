@@ -10,7 +10,7 @@
 // Classic (CFG display bit 4): the picture before canfd-render. Then the recommended sample point, and the counters as
 // text. RUN accumulates, STOP freezes (no new captures arrive).
 //
-// canfd-ui: the button row at the bottom right of the plot (Pause / Resume, Reset, Setup, Exit; ui_eye.h) and its touch
+// canfd-ui: the button row at the bottom right of the plot (Pause / Resume, Reset, Quality, Setup, Exit; ui_eye.h) and its touch
 // (eye_view_touch, pc_glue_spectrum_touch); the actions run pc_hal_eye_ctrl, the function EYE_CTRL runs.
 //
 // Not benched: CPU time per capture, the record length the UI captures have (scopesettings.samplecount), the decimated
@@ -572,22 +572,149 @@ static void ev_draw_text(const eye_result *r)
 }
 
 //----------------------------------------------------------------------------------------------------------------------------------
+// fw 0.4.13: signal quality. The badge (top right, always shown) and the detail overlay (the Quality button), both text and bars
+// from ui_eye.c's pure functions (host_tests/test_ui.c); display only
+
+#define EV_Q_GOOD       0x0040D060
+#define EV_Q_WARN       0x00FFB000
+#define EV_Q_BAD        0x00FF4040
+#define EV_Q_NONE       0x00909090
+#define EV_Q_REFL       0x0070B8FF
+#define EV_Q_PANEL_EDGE 0x00606060
+
+static uint32_t ev_q_color(uint8_t tone)
+{
+  return (tone == EYE_Q_GOOD) ? EV_Q_GOOD : (tone == EYE_Q_WARN) ? EV_Q_WARN : (tone == EYE_Q_BAD) ? EV_Q_BAD : EV_Q_NONE;
+}
+
+static void ev_draw_q_badge(const eye_quality *q)
+{
+  char     t[96];
+  int      tone = ui_eye_q_badge(q, t);
+  uint32_t w = ui_text_width(&font_2, t) + 14, x = UI_EYE_Q_BADGE_RIGHT - w, y = UI_EYE_Q_BADGE_Y;
+
+  display_set_fg_color(0x00101010);
+  display_fill_rounded_rect(x, y, w, UI_EYE_Q_BADGE_H, 4);
+  display_set_fg_color(ev_q_color((uint8_t)tone));
+  display_draw_rounded_rect(x, y, w, UI_EYE_Q_BADGE_H, 4);
+  ev_text(x + 7, y + 2, ev_q_color((uint8_t)tone), t);
+}
+
+//The overlay's bar: a dark track, the value's fill in the metric's colour, a tick at each limit
+static void ev_q_bar(uint32_t x, uint32_t y, const ui_eye_qrow *r)
+{
+  #define EV_QB_W UI_EYE_Q_BAR_W
+  #define EV_QB_H 8
+
+  display_set_fg_color(0x00303030);
+  display_fill_rect(x, y, EV_QB_W, EV_QB_H);
+
+  if(r->fill_pm >= 0)
+  {
+    uint32_t f = ((uint32_t)r->fill_pm * EV_QB_W) / 1000;
+
+    if(f)
+    {
+      display_set_fg_color(ev_q_color(r->tone));
+      display_fill_rect(x, y, f, EV_QB_H);
+    }
+
+    display_set_fg_color(WHITE_COLOR);
+    display_draw_vert_line(x + ((uint32_t)r->warn_pm * (EV_QB_W - 1)) / 1000, y - 2, y + EV_QB_H + 1);
+    display_draw_vert_line(x + ((uint32_t)r->good_pm * (EV_QB_W - 1)) / 1000, y - 2, y + EV_QB_H + 1);
+  }
+}
+
+static void ev_draw_q_overlay(const eye_quality *q, const eye_refl *rf)
+{
+  static const char *const gw[4] = { "", "GOOD", "WARN", "BAD" };
+  char     t[96];
+  uint32_t x = UI_EYE_Q_X, y = UI_EYE_Q_Y, px, py, tx = x + 10, ly;
+  int      m, k;
+
+  //Dim what is behind (every colour channel to a quarter), then the panel's frame
+  for(py = y; py < y + UI_EYE_Q_H; py++)
+    for(px = x; px < x + UI_EYE_Q_W; px++)
+    {
+      uint16 *c = &displaybuffertmp[py * 800 + px];
+
+      *c = (uint16)((*c >> 2) & 0x39E7);
+    }
+
+  display_set_fg_color(EV_Q_PANEL_EDGE);
+  display_draw_rect(x, y, UI_EYE_Q_W, UI_EYE_Q_H);
+
+  ly = y + 6;
+  ev_text(tx, ly, ev_q_color((uint8_t)ui_eye_q_title(q, t)), t);
+  ly += UI_EYE_Q_LINE + 4;
+
+  for(m = 0; m < EYE_QM_N; m++)
+  {
+    ui_eye_qrow r;
+
+    ui_eye_q_row(m, q, &r);
+
+    if(r.deciding)
+      ev_text(x + 4, ly, ev_q_color(r.tone), ">");
+
+    ev_text(tx + 6, ly, WHITE_COLOR, r.name);
+    ev_text(x + UI_EYE_Q_VAL_X, ly, ev_q_color(r.tone), r.value);
+    ev_q_bar(x + UI_EYE_Q_BAR_X, ly + 3, &r);
+
+    if(r.tone != EYE_Q_NONE)
+      ev_text(x + UI_EYE_Q_WORD_X, ly, ev_q_color(r.tone), gw[r.tone & 3]);
+
+    ev_text(tx + 6, ly + UI_EYE_Q_LINE - 2, 0x00909090, r.crit);
+    ly += 2 * UI_EYE_Q_LINE;
+  }
+
+  ly += 2;
+  ev_text(tx, ly, ev_q_color((uint8_t)ui_eye_q_levels(q, t)), t);
+  ly += UI_EYE_Q_LINE;
+
+  k = ui_eye_q_range(q, t);
+  if(t[0])
+  {
+    ev_text(tx, ly, ev_q_color((uint8_t)k), t);
+    ly += UI_EYE_Q_LINE;
+  }
+
+  ev_text(tx, ly, WHITE_COLOR, (ui_eye_q_count(q, t), t));
+  ly += UI_EYE_Q_LINE + 2;
+
+  for(k = 0; k < 2; k++)
+  {
+    int tone = ui_eye_q_refl(rf, k, t);
+
+    //Reference only, not a grade: a step in light blue, a clean edge and no data in grey (never the grade colours)
+    ev_text(tx, ly, (tone == EYE_Q_WARN) ? EV_Q_REFL : (tone == EYE_Q_GOOD) ? 0x00C0C0C0 : EV_Q_NONE, t);
+    ly += UI_EYE_Q_LINE;
+  }
+
+  ui_eye_q_refl_note(rf, t);
+  if(t[0])
+    ev_text(tx, ly, EV_Q_NONE, t);
+}
+
+//----------------------------------------------------------------------------------------------------------------------------------
 // canfd-ui: the button row (ui_eye.h), in the full-screen pages' blue (ui_settings_ui.c); a button with no action now (Done)
 // is drawn with grey text
 
 #define EV_BTN_FILL     0x000F2447
 #define EV_BTN_EDGE     0x001F3A66
 #define EV_BTN_PRESSED  0x00CCCCCC
+#define EV_BTN_ON       0x00205A3A      //fw 0.4.13: the Quality button while the overlay shows
 
 static void ev_button(int b, int pressed)
 {
   const char *label = ui_eye_btn_label(b, ev.state);
   uint32      x = UI_EYE_BTN_X(b), y = UI_EYE_BTN_Y;
-  int         inert = (b != UI_EYE_B_SETUP) && (ui_eye_btn_action(b, ev.state) == EYE_A_STATUS);
+  int         inert = (b != UI_EYE_B_SETUP) && (b != UI_EYE_B_QUALITY) && (ui_eye_btn_action(b, ev.state) == EYE_A_STATUS);
+  int         on = (b == UI_EYE_B_QUALITY) && ev.q_overlay;
 
-  display_set_fg_color(pressed ? EV_BTN_PRESSED : EV_BTN_FILL);
+  display_set_fg_color(pressed ? EV_BTN_PRESSED : on ? EV_BTN_ON : EV_BTN_FILL);
   display_fill_rounded_rect(x, y, UI_EYE_BTN_W, UI_EYE_BTN_H, 4);
-  display_set_fg_color(pressed ? EV_BTN_PRESSED : EV_BTN_EDGE);
+  display_set_fg_color(pressed ? EV_BTN_PRESSED : on ? EV_Q_GOOD : EV_BTN_EDGE);
   display_draw_rounded_rect(x, y, UI_EYE_BTN_W, UI_EYE_BTN_H, 4);
   display_set_fg_color(pressed ? BLACK_COLOR : inert ? 0x00909090 : WHITE_COLOR);
   display_set_font(&font_3);
@@ -659,6 +786,18 @@ int eye_view_display(void)
   }
 
   ev_draw_text(&r);
+
+  //fw 0.4.13: the quality badge, and the overlay when the button is on
+  {
+    eye_quality q;
+    eye_refl    rf;
+
+    eye_quality_get(&ev, &q, &rf);
+    ev_draw_q_badge(&q);
+    if(ev.q_overlay)
+      ev_draw_q_overlay(&q, &rf);
+  }
+
   ev_draw_buttons();
 
   display_set_source_buffer(displaybuffertmp);
@@ -684,7 +823,16 @@ int eye_view_touch(void)
   b = ui_eye_btn_at(xtouch, ytouch);
   a = (b >= 0) ? ui_eye_btn_action(b, ev.state) : EYE_A_STATUS;
 
-  if((b < 0) || ((b != UI_EYE_B_SETUP) && (a == EYE_A_STATUS)))
+  //fw 0.4.13: a tap on the open overlay closes it
+  if((b < 0) && ev.q_overlay && ui_eye_q_inside(xtouch, ytouch))
+  {
+    tp_i2c_wait_for_touch_release();
+    ev.q_overlay = 0;
+    eye_view_display();
+    return 1;
+  }
+
+  if((b < 0) || ((b != UI_EYE_B_SETUP) && (b != UI_EYE_B_QUALITY) && (a == EYE_A_STATUS)))
   {
     tp_i2c_wait_for_touch_release();
     return 1;
@@ -709,6 +857,8 @@ int eye_view_touch(void)
 
   if(b == UI_EYE_B_SETUP)
     eye_setup_run();
+  else if(b == UI_EYE_B_QUALITY)
+    ev.q_overlay ^= 1;                     //fw 0.4.13: the view's own state, not saved
   else
     pc_eye_ctrl(pc_glue_session(), a);     //canfd-render: a start goes through the auto setup
 

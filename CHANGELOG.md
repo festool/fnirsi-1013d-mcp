@@ -131,6 +131,24 @@ share one version from the first tag on. A release tag `vX.Y.Z` requires both to
   unless by hand, map and counters cleared, 8 captures of rest; note `re-measured levels`, `rate_why` 5). The estimate itself was
   checked on 40 real open-bus captures (dominant 2.98 V from the first capture) and is unchanged. Real-capture fixture, buses
   of 2.3 / 2.97 / 4.0 V mid-run in the simulator, C = Python. Host tests only; not benched.
+- CAN FD eye signal quality (branch canfd-render, fw 0.4.13, protocol 1.38 / row 81; owner-approved design, muse and pickle agree):
+  a badge in the top right corner of the eye screen (`GOOD - Margin +35%`, `Prov. WARN - Width 0.62 UI`, `Quality --`) and a
+  Quality button (between Reset and Setup) that opens a detail overlay: the four core metrics (mask margin %, eye width UI, eye
+  height mV and % of the swing, TIE peak to peak % UI and ns) as value, bar with the warn / good ticks and colour, the deciding one
+  marked, the levels (Dom / Rec), the waveform count with the mask failure rate, and the edge shape for Rec>Dom and Dom>Rec. The
+  grade is the worst of the metrics (a 3-level traffic light; a hysteresis at each limit) and is provisional below 100 tested
+  waveforms; the mask margin is how far the configured mask can grow before the first hit (the engine keeps the smallest
+  scale at which a folded sample is inside it; the screen caps at +100%+). The limits are one table in eye_core.c (all in
+  per cent of the UI or of the swing; only the eye width relaxes to 0.75 UI from 8 Mb/s); they are recommended starting points,
+  not verified (`docs/plans/canfd-eye-render.md` section 18). Display only: counters, verdict, map and the Classic golden hash
+  are unchanged. Reference only, never graded: rise time, the first reflection step (a plateau below 90 % of the swing lasting
+  15 ns or more, from a 80 x 64 histogram per edge direction), an estimated reflection distance (5 ns/m, not the bus length),
+  and the dominant level against 1.5 .. 3.0 V as an unverified label. Wire: EYE_GET_QUALITY 0x0605 (128 bytes) and
+  EYE_SET_QUALITY 0x0606 (overlay, one criterion by hand, the criteria back to the table); nothing is saved to the card (SD
+  709 is unchanged). `eye_state` grows by about 10 KB (the histograms, RAM). Host tests (grade boundaries, hysteresis, margin
+  replayed against the mask, edge shape from synthetic profiles, the wire, the texts and their widths) and the screen rendered on
+  the host (`host_tests/eye_shot.c`); not benched.
+- Firmware version 0.4.13 (`PC_FW_VERSION`; proto 1.38).
 - Firmware version 0.4.12 (`PC_FW_VERSION`; proto stays 1.37).
 - Firmware version 0.4.11 (`PC_FW_VERSION`; proto stays 1.37).
 - Firmware version 0.4.10 (`PC_FW_VERSION`; proto stays 1.37; the string is NUL-padded text in a 16-byte field, no numeric encoding).
@@ -182,6 +200,13 @@ share one version from the first tag on. A release tag `vX.Y.Z` requires both to
   cases); the simulator follows.
 - `scope_capture` while the CAN FD eye view shows in RUN puts the scope back in RUN after its single (the eye folds
   only in RUN) and says so, instead of leaving it in STOP.
+- CAN FD eye signal quality (protocol 1.38): `scope_canfd_eye_result`, `scope_canfd_eye_control` and `scope_canfd_eye_image` carry a
+  `quality` object (grade, provisional, deciding metric, the four metrics with value, grade, criteria and `hand` flag, levels,
+  waveform count and mask failure rate, the edge-shape reference numbers, the overlay flag) and caveats that say the criteria are
+  unverified; `scope_canfd_eye_config` `quality_overlay`, `quality_criterion` with `quality_good` / `quality_warn` (in the metric's
+  unit) and `quality_defaults`. `canfd_eye.EyeQuality` / `qgrade` / `quality_label` mirror the firmware (C = Python, bit for bit, on
+  synthetic and real captures); the simulator answers EYE_GET_QUALITY / EYE_SET_QUALITY; Scope `eye_quality()` /
+  `eye_set_quality()`; four new vectors.
 
 ## [0.4.4] - 2026-11-30
 

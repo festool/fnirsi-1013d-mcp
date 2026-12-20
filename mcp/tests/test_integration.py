@@ -31,7 +31,7 @@ def fw_text(name: str) -> str:
 
 
 def test_numbering_constants():
-    assert P.REBOOT_MINOR == 36 and P.PROTO_MINOR == P.SAVE_PICTURE_MINOR == 37 and P.DISPLAY_MINOR == 34 and P.VIEW_MINOR == 33
+    assert P.REBOOT_MINOR == 36 and P.PROTO_MINOR == P.QUALITY_MINOR == 38 and P.SAVE_PICTURE_MINOR == 37 and P.DISPLAY_MINOR == 34 and P.VIEW_MINOR == 33
     for bit, cap in CAP_BITS.items():
         assert cap == 1 << bit
     assert P.Caps.CANFD_EYE == 1 << 30 and P.EYE_FIRST_MINOR == 36  # canfd-p4: detected by the bit only
@@ -64,7 +64,7 @@ def test_firmware_sources_agree():
 
 def test_simulator_advertises_28_29_31(scope):
     i = scope.info
-    assert (i.proto_major, i.proto_minor) == (1, P.PROTO_MINOR)  # 1.37: SAVE_PICTURE
+    assert (i.proto_major, i.proto_minor) == (1, P.PROTO_MINOR)  # 1.38: EYE_GET_QUALITY / EYE_SET_QUALITY
     for bit in CAP_BITS:
         assert i.caps >> bit & 1, bit
     assert i.caps >> 30 & 1  # canfd-p4: CANFD_EYE

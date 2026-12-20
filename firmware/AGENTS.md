@@ -8261,3 +8261,43 @@ re-runs `eye_auto_levels` on the mean (mask / range by hand are kept by it), wri
 map and counters, `rate_why` = `EYE_RATE_WHY_RELV`, cooldown `EYE_LVWATCH_COOL`. State `lvw_*` in `eye_state`, cleared with the
 counters. `ui_eye_auto_text`: `, re-measured levels`. Python mirror `_level_watch`, `relv`. Reasons, the real-capture check
 and limits: `docs/plans/canfd-eye-render.md` section 17. Not benched.
+
+## 119. CAN FD eye: signal quality badge and overlay (branch canfd-render, fw 0.4.13, protocol 1.38, row 81)
+
+**Engine** (eye_core.c, "signal quality"; mirror `canfd_eye.py` `quality_update`): `eye_quality_update` runs after every capture
+(after `rate_watch`) and fills `eye_state.q`: four metrics (`EYE_QM_*`: mask margin %, eye width pm UI, eye height pm of the swing,
+TIE pk-pk pm UI) each graded by `eye_qgrade` (good / warn limit from `qcrit_table`, or the pair set by hand; hysteresis against
+`q_prev[m]`: a better grade needs the limit plus `hyst`, a worse one is at once); `grade` = the worst judged metric, `decider` the
+first metric with that grade, `provisional` below `EYE_Q_MIN_WFM` 100 tested waveforms. Margin: `mask_scale_add` (called from `run_fold`
+for every folded sample) keeps `q_scale_pm`, the smallest mask scale (per mille, closed form from the hexagon / rectangle geometry
+incl. `mask_margin_pct`) at which a sample is inside, capped at `EYE_Q_SCALE_MAX` 4000; `margin_pct` = (scale - 1000) / 10; it is
+cleared with the counters. Height and the levels need `lvl_*` (the levels `auto_measure` / `level_watch` measured, valid for their
+probe; `eye_set_cfg` clears `lvl_ok` when Auto is off / measuring again), TIE needs `EYE_Q_MIN_TIE_N` 20 edges. Edge shape:
+`refl_add` (after the fold, needs `lvl_ok`) adds the signal around every isolated edge (next edge >= `EYE_REFL_AHEAD_PS` 150 ns,
+previous >= 50 ns) to `refl_h[dir][80][64]` (uint8, 25 per mille per bin, halved on saturation; bins fixed at the first edge by
+`refl_lo` / `refl_sw` / `refl_k` until the counters are cleared); `eye_refl_read` takes the median per column and `refl_analyse`
+reads the 10-90 % rise time, the first step (flat < 40 per mille per sample after a rise >= 100, within 150 per mille of where it
+flattened; a step = first step < 90 % and width >= 15 ns) and the distance (width ns / 10 m). `eye_state` grows by about 10 KB.
+Not graded (design): bit-rate deviation, overshoot, rise time alone, bathtub / BER; the dominant level against 1.5 .. 3.0 V is a
+label only (`EYE_QD_*`, unverified).
+
+**Wire**: `PC_CMD_EYE_GET_QUALITY` 0x0605 (F_MODAL, 128 bytes `eye_quality_pack`) and `PC_CMD_EYE_SET_QUALITY` 0x0606 (MAIN, 16 bytes:
+mask `EYE_QS_*`, overlay, metric, good, warn; `pc_hal_eye_quality_set` applies defaults, criterion, overlay and judges again);
+`h_eye_set_quality` checks everything first (`eye_qcrit_check`; E_BAD_ARG details 0 / 1 / 2 / 4 / 6). `PC_PROTO_MINOR` 38; GET_INFO,
+`#VER`, the vectors and every test expectation follow. **Settings**: nothing new is saved: `q_hand` / `q_crit` / `q_overlay` live in
+`eye_state` only (not in the CFG body, not in the settings words, SD 709 unchanged), `eye_set_cfg` and `eye_clear_counts` keep them.
+`eye_quality_get` fills good / warn from the criteria in force even before the first waveform.
+
+**UI** (ui_eye.c text, eye_view.c drawing): `UI_EYE_B_QUALITY` (button 2; Setup 3, Exit 4; five 84 x 44 buttons, row from x 282),
+`ui_eye_q_badge` (pill, right edge 727, y 83, 18 px, tone colours good 0x0040D060 / warn 0x00FFB000 / bad 0x00FF4040 / none grey),
+the overlay panel x 300, y 104, 427 x 278 (the plot behind dimmed to a quarter, 15 lines: title, four metrics with value, bar with the
+warn / good ticks and the grade word, the criteria and `(hand)`, levels, range label, waveforms and the mask failure rate, two edge
+lines in light blue (reference), the reflection note); a tap inside the open panel closes it. Strings <= 88 characters and inside
+their room in font_2 (`test_eye_quality_ui`). The view reads `eye_quality_get` once per pass.
+
+**Host render**: `host_tests/eye_shot.c` includes eye_view.c with display_lib.c and renders the screen from the eye_cli input
+(`make build/eye_shot`, not in `all`; display_lib.c is not -Wextra clean): `mcp/tests/test_canfd_eye_quality.py` checks the badge colour,
+the overlay's dimming and the lit Quality button on it. **Tests**: test_eye.c (`test_qgrade`, `test_qcrit`, `test_quality_engine`,
+`test_quality_margin` replays the mask grown by the margin, `test_quality_refl` synthetic edge profiles), test_ui.c, test_session.c
+(`test_eye_quality_cmds`), mcp `test_canfd_eye_quality.py` (C = Python bit for bit on synthetic and the real captures). Reasons, the
+criteria with their rationale, real-capture numbers and limits: `docs/plans/canfd-eye-render.md` section 18. Not benched.

@@ -1233,6 +1233,11 @@ class Device:
         return not self.cfg.legacy and (self.cfg.proto_minor is None or self.cfg.proto_minor >= P.SAVE_PICTURE_MINOR)
 
     @property
+    def quality_on(self) -> bool:
+        """Protocol 1.38 (row 81): EYE_GET_QUALITY / EYE_SET_QUALITY (with the eye itself)."""
+        return not self.cfg.legacy and (self.cfg.proto_minor is None or self.cfg.proto_minor >= P.QUALITY_MINOR)
+
+    @property
     def reboot_on(self) -> bool:
         """Protocol 1.36 (row 78): REBOOT."""
         return not self.cfg.legacy and (self.cfg.proto_minor is None or self.cfg.proto_minor >= P.REBOOT_MINOR)
@@ -2733,7 +2738,8 @@ class Device:
             if (cmd in (P.Cmd.GET_VIEW, P.Cmd.SET_VIEW) and not self.view_on) or (cmd == P.Cmd.REBOOT
                                                                                   and not self.reboot_on) or \
                     (cmd == P.Cmd.SAVE_PICTURE and not self.save_picture_on) or \
-                    (P.CMD_CAP.get(cmd) == P.Caps.CANFD_EYE and not self.eye_on):
+                    (P.CMD_CAP.get(cmd) == P.Caps.CANFD_EYE and not self.eye_on) or \
+                    (cmd in (P.Cmd.EYE_GET_QUALITY, P.Cmd.EYE_SET_QUALITY) and not self.quality_on):
                 # firmware before protocol 1.33 does not know them
                 return self._done(req, self._err(req, P.Status.E_UNKNOWN_CMD, 0, f"cmd 0x{req.cmd:04X}"))
             if cmd in (P.Cmd.GET_DISPLAY, P.Cmd.SET_DISPLAY, P.Cmd.GET_CARDS, P.Cmd.SET_CARDS) and not self.display_on:
@@ -3284,7 +3290,7 @@ class Device:
         new, eff, bad = EYE.merge_cfg(self.eye.cfg, EYE.EyeConfig.unpack(req.payload))
         if new is None:
             raise _DevErr(P.Status.E_BAD_ARG, bad or 0, EYE.cfg_error_text(bad or 0))
-        self.eye.cfg = new
+        self.eye.set_cfg(new)
         if eff & EYE.E_MAP_CLEARED:
             self.eye.clear_map()
         if eff & EYE.E_COUNTS_CLEARED:
@@ -3334,6 +3340,23 @@ class Device:
         """EYE_GET_RESULT (canfd-p4): the counters and statistics (the UI loop folds while it runs: ``eye_per_poll``)."""
         self.eye_fold(self.cfg.eye_per_poll)
         return self._ok(req, self.eye.result().pack())
+
+    def _cmd_eye_get_quality(self, req: P.Frame) -> P.Frame:
+        """EYE_GET_QUALITY (1.38, row 81): the 128-byte signal quality body (the UI loop folds while it runs)."""
+        self.eye_fold(self.cfg.eye_per_poll)
+        return self._ok(req, self.eye.quality().pack())
+
+    def _cmd_eye_set_quality(self, req: P.Frame) -> P.Frame:
+        """EYE_SET_QUALITY (1.38, row 81; h_eye_set_quality): the criteria back to the table, one criterion by hand, the
+        overlay on / off, every field checked before anything changes; answers the GET body."""
+        if self._req_len != EYE.QSET_LEN:
+            raise _DevErr(P.Status.E_BAD_LEN, 0, "16 bytes")
+        mask, overlay, metric, _z, good, warn = EYE.QSET.unpack_from(req.payload)
+        bad = EYE.quality_set_error(mask, overlay, metric, good, warn)
+        if bad is not None:
+            raise _DevErr(P.Status.E_BAD_ARG, bad[0], bad[1])
+        self.eye.quality_set(mask, overlay, metric, good, warn)
+        return self._ok(req, self.eye.quality().pack())
 
     def _cmd_eye_read_map(self, req: P.Frame) -> P.Frame:
         """EYE_READ_MAP (canfd-p4): what 0 map rows (at most MAP_ROWS_MAX per request; nrows 0 = as many as fit), what 1

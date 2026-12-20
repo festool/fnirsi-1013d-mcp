@@ -136,6 +136,52 @@
 #define EYE_LVWATCH_COOL    8
 #define EYE_LVWATCH_PCT     15
 #define EYE_LVWATCH_MIN_MV  100
+//fw 0.4.13, signal quality (docs/plans/canfd-eye-render.md section 18): a traffic-light grade from four measured metrics (worst of),
+//and, as information only, the shape of the rising and falling edges (reflection steps). Every threshold lives in the one
+//table eye_qcrit_default (eye_core.c); the ones listed here are the evaluation's own constants.
+#define EYE_QM_MARGIN      0          //mask margin, % of the configured mask (it can grow by this much before the first hit)
+#define EYE_QM_WIDTH       1          //eye width (the usable sample-point window), per mille of the UI
+#define EYE_QM_HEIGHT      2          //eye height, per mille of the measured swing (needs the levels of Auto setup)
+#define EYE_QM_TIE         3          //TIE peak to peak, per mille of the UI (lower is better)
+#define EYE_QM_N           4
+#define EYE_Q_NONE         0          //grades: nothing to judge yet
+#define EYE_Q_GOOD         1
+#define EYE_Q_WARN         2
+#define EYE_Q_BAD          3
+#define EYE_Q_MIN_WFM      100        //fewer tested waveforms: the grade is provisional
+#define EYE_Q_MIN_TIE_N    20         //fewer TIE edges: no TIE grade
+#define EYE_Q_SCALE_MAX    4000       //mask scale (permille) the margin tracking starts from and is capped at
+#define EYE_Q_SHOW_MAX_PCT 100        //the screen shows "+100%+" from here (the wire carries the value)
+#define EYE_Q_RELAX_BPS    8000000    //from this rate the eye width's good limit is the relaxed one
+#define EYE_Q_DOM_LO_MV    1500       //dominant differential level of ISO 11898-2 at 60 ohm [U]: a range label, never a grade
+#define EYE_Q_DOM_HI_MV    3000
+#define EYE_QV_MARGIN      0x01       //valid bits of eye_quality (the metric was judged)
+#define EYE_QV_WIDTH       0x02
+#define EYE_QV_HEIGHT      0x04
+#define EYE_QV_TIE         0x08
+#define EYE_QV_LEVELS      0x10       //the bus levels are known (Auto setup measured them)
+#define EYE_QD_UNKNOWN     0          //dom_range: not known (levels, or a single-ended probe)
+#define EYE_QD_INSIDE      1
+#define EYE_QD_BELOW       2
+#define EYE_QD_ABOVE       3
+//Edge shape: a histogram per direction of the signal around the isolated edges (the next edge at least EYE_REFL_AHEAD_PS away,
+//the previous one at least EYE_REFL_BEHIND_PS): EYE_REFL_W samples (EYE_REFL_W / 2 before the crossing, nearest sample = column
+//EYE_REFL_W / 2) by EYE_REFL_BINS voltage bins of EYE_REFL_BIN_PM per mille of the swing, from -EYE_REFL_LO_BINS bins below the
+//low level, 8 bits per cell (all cells halve when one would pass 255). The median per column gives the profile.
+#define EYE_REFL_W         80
+#define EYE_REFL_BINS      64
+#define EYE_REFL_BIN_PM    25
+#define EYE_REFL_LO_BINS   12
+#define EYE_REFL_AHEAD_PS  150000
+#define EYE_REFL_BEHIND_PS 50000
+#define EYE_REFL_MIN_N     20         //edges per direction before the profile is read
+#define EYE_REFL_FLAT      40         //per mille per sample: a step is flatter than this
+#define EYE_REFL_FAST      100        //... and follows a rise of at least this much in one sample
+#define EYE_REFL_RISE      150        //the step ends where the profile is this far above its start
+#define EYE_REFL_MAX_STEP  900        //a first step below 90 % of the swing ...
+#define EYE_REFL_MIN_W_PS  15000      //... lasting at least 15 ns is a reflection step
+#define EYE_REFL_RT_GOOD   150        //RT / UI per mille: good below, bad above EYE_REFL_RT_BAD (reference label only)
+#define EYE_REFL_RT_BAD    300
 //Acquisition preset (pc_cmds.c pc_eye_ctrl): 200 MS/s (time/div index 28, 500 ns/div), filter off, the longest
 //record, a short pretrigger, Auto trigger mode (records keep coming without traffic or with a wrong level: the eye
 //aligns on its own clock, not on the trigger), the trigger channel's dominant edge, RUN
@@ -253,6 +299,44 @@ typedef struct
   uint32_t total;
 } eye_col;
 
+//fw 0.4.13: the last evaluation of the signal quality (eye_quality_update, after every capture; cleared with the counters)
+typedef struct
+{
+  uint8_t  grade;                   //EYE_Q_*: the worst grade of the metrics that could be judged (EYE_Q_NONE: none)
+  uint8_t  provisional;             //fewer than EYE_Q_MIN_WFM waveforms tested
+  uint8_t  decider;                 //EYE_QM_* of the metric that decides (0xFF: none)
+  uint8_t  valid;                   //EYE_QV_*
+  uint8_t  mgrade[EYE_QM_N];        //grade per metric (EYE_Q_NONE: not judged)
+  uint8_t  hand;                    //bit per metric: the criterion was set by hand
+  uint8_t  dom_range;               //EYE_QD_*
+  uint8_t  dom_low;                 //the probe is CH2 (CANL): the dominant level is the lower one
+  uint8_t  pad;
+  int16_t  margin_pct;              //mask margin (valid MARGIN): the mask can grow by this much % before the first hit; < 0: hits
+  uint16_t width_pm;                //eye width, per mille of the UI (valid WIDTH)
+  int16_t  height_mv;               //eye height in mV (valid HEIGHT)
+  int16_t  height_pm;               //... per mille of the swing (valid HEIGHT and LEVELS)
+  uint32_t tie_pp_ps;               //TIE peak to peak (valid TIE)
+  uint16_t tie_pp_pm;               //... per mille of the UI
+  int16_t  dom_mv, rec_mv;          //measured levels (valid LEVELS)
+  int16_t  good[EYE_QM_N], warn[EYE_QM_N];     //the criteria in force (units of the metric)
+  uint32_t wfm_tested, wfm_failed;
+} eye_quality;
+
+//The edge shape, read from the histograms (eye_refl_read): index 0 = Rec -> Dom, 1 = Dom -> Rec. Information only.
+typedef struct
+{
+  uint8_t  ok[2];                   //profile read (at least EYE_REFL_MIN_N edges)
+  uint8_t  rt_ok[2];                //10 % and 90 % crossed inside the window
+  uint8_t  step[2];                 //a reflection step was found (first step < EYE_REFL_MAX_STEP and wide enough)
+  uint8_t  rt_label[2];             //EYE_Q_GOOD / WARN / BAD by RT / UI (EYE_Q_NONE without rt_ok)
+  uint32_t n[2];                    //edges counted
+  uint32_t rt_ps[2];                //10-90 % rise time
+  uint16_t rt_ui_pm[2];             //... per mille of the UI of the phase shown
+  uint16_t step_pm[2];              //first step, per mille of the swing (0 without a step plateau)
+  uint32_t width_ps[2];             //its flat width
+  uint16_t dist_dm[2];              //estimated distance to the reflection, decimetres (flat width in ns / 10 m, 5 ns/m, round trip)
+} eye_refl;
+
 typedef struct
 {
   uint16_t *map;                    //EYE_W x EYE_H, row-major (map[row * EYE_W + x])
@@ -307,6 +391,23 @@ typedef struct
   uint8_t  lvw_cool;
   int32_t  lvw_lo;
   int32_t  lvw_hi;
+
+  //fw 0.4.13, signal quality: the smallest scale (permille of the configured mask) at which a folded sample is inside it,
+  //the grades of the last evaluation (hysteresis), the criteria set by hand, the detail overlay, the last evaluation, the bus
+  //levels Auto setup measured (valid for the probe they were measured with) and the edge-shape histograms
+  uint16_t q_scale_pm;
+  uint8_t  q_prev[EYE_QM_N];
+  uint8_t  q_hand;
+  uint8_t  q_overlay;
+  int16_t  q_crit[EYE_QM_N][2];
+  eye_quality q;
+  int16_t  lvl_lo, lvl_hi;
+  uint8_t  lvl_ok, lvl_probe;
+  int16_t  refl_lo;
+  uint16_t refl_sw;
+  int32_t  refl_k;
+  uint32_t refl_n[2];
+  uint8_t  refl_h[2][EYE_REFL_W][EYE_REFL_BINS];
 } eye_state;
 
 typedef struct
@@ -466,6 +567,28 @@ int      eye_rate_pick(const eye_rate_acc *a, uint32_t nominal_bps, uint32_t *bp
 //Results computed from the counters and the column statistics
 void     eye_result_get(const eye_state *s, eye_result *r);
 void     eye_result_pack(const eye_result *r, uint8_t *p);
+
+//fw 0.4.13, signal quality (docs/plans/canfd-eye-render.md section 18). eye_quality_update runs after every capture (and
+//eye_clear_counts empties the result): the four metrics (EYE_QM_*) are judged against the criteria in force (eye_qcrit_get: the
+//table of eye_qcrit_default for the rate shown, or the pair set by hand), each with a hysteresis against its last grade, the
+//grade is the worst of them and the metric that decides is named. Display only: nothing here changes a counter, the verdict or
+//the map. eye_quality_get adds the edge shape read from the histograms; eye_quality_pack is the 128-byte wire body.
+#define EYE_QUALITY_LEN    128
+#define EYE_QSET_LEN       16
+#define EYE_QS_OVERLAY     0x01       //SET_QUALITY mask bits: the overlay on / off, one criterion, all criteria back to the table
+#define EYE_QS_CRITERION   0x02
+#define EYE_QS_DEFAULTS    0x04
+#define EYE_QS_ALL         0x07
+void     eye_qcrit_default(uint8_t metric, uint32_t bps, int16_t *good, int16_t *warn);   //the table's pair for a rate
+void     eye_qcrit_get(const eye_state *s, uint8_t metric, int16_t *good, int16_t *warn); //by hand or the table
+int      eye_qcrit_check(uint8_t metric, int32_t good, int32_t warn);                      //-1 valid, else the E_BAD_ARG detail
+void     eye_qcrit_set(eye_state *s, uint8_t metric, int16_t good, int16_t warn);          //by hand (checked by the caller)
+void     eye_qcrit_defaults(eye_state *s);                                                //all back to the table
+uint8_t  eye_qgrade(int32_t v, int32_t good, int32_t warn, int32_t hyst, uint8_t prev);   //one metric: good > warn higher is better
+void     eye_quality_update(eye_state *s);
+void     eye_refl_read(const eye_state *s, eye_refl *r);
+void     eye_quality_get(const eye_state *s, eye_quality *q, eye_refl *r);
+void     eye_quality_pack(const eye_state *s, uint8_t *p);                                 //EYE_QUALITY_LEN bytes
 
 //Mask outline for drawing: up to 6 vertices in map coordinates x Q4 (x 0 .. EYE_W x 16, y 0 .. EYE_H x 16), the
 //vertices of the copy centred in the shown UI (0 .. 1 UI). Returns the vertex count (0: no mask).

@@ -94,6 +94,34 @@ LVWATCH_EVERY, LVWATCH_CONFIRM, LVWATCH_COOL, LVWATCH_PCT, LVWATCH_MIN_MV = 2, 3
 #: estimate; WATCH_CONFIRM windows in a row that name another standard rate replace a rate not set by hand (else only
 #: flag it); WATCH_COOL captures of waiting after a change
 WATCH_EVERY, WATCH_CONFIRM, WATCH_COOL = 2, 2, 8
+#: fw 0.4.13, signal quality (eye_core.h EYE_Q* / EYE_REFL_*; docs/plans/canfd-eye-render.md section 18). Display only: four
+#: metrics judged against criteria (worst of), and the shape of the edges as information.
+QM_MARGIN, QM_WIDTH, QM_HEIGHT, QM_TIE = 0, 1, 2, 3
+QM_N = 4
+QM_NAMES = ("mask_margin", "eye_width", "eye_height", "tie")
+QM_SHORT = ("Margin", "Width", "Height", "TIE")   # the badge's names
+Q_NONE, Q_GOOD, Q_WARN, Q_BAD = 0, 1, 2, 3
+Q_NAMES = ("none", "GOOD", "WARN", "BAD")
+Q_MIN_WFM, Q_MIN_TIE_N, Q_SCALE_MAX, Q_SHOW_MAX_PCT, Q_RELAX_BPS = 100, 20, 4000, 100, 8_000_000
+Q_DOM_LO_MV, Q_DOM_HI_MV = 1500, 3000
+QV_MARGIN, QV_WIDTH, QV_HEIGHT, QV_TIE, QV_LEVELS = 0x01, 0x02, 0x04, 0x08, 0x10
+QD_UNKNOWN, QD_INSIDE, QD_BELOW, QD_ABOVE = 0, 1, 2, 3
+QD_NAMES = ("unknown", "inside", "below", "above")
+#: the criteria: (good, warn, good at Q_RELAX_BPS and above, hysteresis) per metric, in the metric's unit (margin %, width and
+#: TIE per mille of the UI, height per mille of the swing; TIE is the one where lower is better). Proposals, not verified.
+QCRIT = ((20, 0, 20, 3), (800, 600, 750, 20), (700, 500, 700, 30), (200, 350, 200, 20))
+QCRIT_UNITS = ("%", "per mille UI", "per mille of the swing", "per mille UI")
+QCRIT_LO = (-100, 0, -1000, 0)
+QCRIT_HI = (300, 1000, 1000, 2000)
+QUALITY_LEN, QSET_LEN = 128, 16
+#: wire units per user unit of a criterion: margin %, width UI, height % of the swing, TIE % of the UI
+QCRIT_SCALE = (1, 1000, 10, 10)
+QS_OVERLAY, QS_CRITERION, QS_DEFAULTS = 0x01, 0x02, 0x04
+QS_ALL = QS_OVERLAY | QS_CRITERION | QS_DEFAULTS
+REFL_W, REFL_BINS, REFL_BIN_PM, REFL_LO_BINS = 80, 64, 25, 12
+REFL_AHEAD_PS, REFL_BEHIND_PS, REFL_MIN_N = 150_000, 50_000, 20
+REFL_FLAT, REFL_FAST, REFL_RISE, REFL_MAX_STEP, REFL_MIN_W_PS = 40, 100, 150, 900, 15_000
+REFL_RT_GOOD, REFL_RT_BAD = 150, 300
 AUTO_BINS, AUTO_LO_MV, AUTO_MIN_SEP_MV, AUTO_MIN_SEP_CODES, AUTO_MIN_SAMPLES = 512, -2048, 300, 8, 64
 #: the acquisition preset a start from off applies (pc_eye_auto_preset): time/div index 28 (500 ns/div, 200 MS/s),
 #: 16382 samples, pretrigger preset_pretrigger(nominal_bps) (fw 0.4.9; 1500 before), Auto trigger mode, filter off, RUN
@@ -720,6 +748,266 @@ class EyeResult:
         return out
 
 
+# --- signal quality (fw 0.4.13) -------------------------------------------------------------------------------------------
+
+def qgrade(v: int, good: int, warn: int, hyst: int, prev: int) -> int:
+    """eye_qgrade: one metric, higher is better (TIE is passed negated): GOOD at or above ``good``, WARN at or above ``warn``,
+    else BAD; against the last grade ``prev`` a better one needs the value ``hyst`` beyond the limit it crosses."""
+    raw = Q_GOOD if v >= good else Q_WARN if v >= warn else Q_BAD
+    if prev == Q_NONE or raw >= prev:
+        return raw
+    strict = Q_GOOD if v >= good + hyst else Q_WARN if v >= warn + hyst else Q_BAD
+    return min(max(strict, raw), prev)
+
+
+def qcrit_default(metric: int, bps: int) -> tuple[int, int]:
+    """eye_qcrit_default: the table's (good, warn) of a metric at a bit rate."""
+    good, warn, fast, _h = QCRIT[metric if 0 <= metric < QM_N else 0]
+    return (fast if bps >= Q_RELAX_BPS else good), warn
+
+
+def qcrit_check(metric: int, good: int, warn: int) -> int | None:
+    """eye_qcrit_check: None when valid, else the SET_QUALITY body offset of the first bad field (2, 4 or 6)."""
+    if not 0 <= metric < QM_N:
+        return 2
+    if not QCRIT_LO[metric] <= good <= QCRIT_HI[metric]:
+        return 4
+    if not QCRIT_LO[metric] <= warn <= QCRIT_HI[metric]:
+        return 6
+    if (good >= warn) if metric == QM_TIE else (good <= warn):
+        return 4
+    return None
+
+
+_Q_HEAD = struct.Struct("<8B4B4x hHhhIHH hhIIhhhhhhhh")   # offsets 0..59 (the reflection blocks follow at 60)
+_Q_REFL = struct.Struct("<4BIIHHIH6x")
+assert _Q_HEAD.size == 60 and _Q_REFL.size == 28 and 60 + 2 * 28 <= QUALITY_LEN
+
+
+@dataclass
+class EyeRefl:
+    """The shape of one edge direction (``ReflEdge`` of eye_refl): information only, never part of the grade."""
+
+    ok: int = 0
+    rt_ok: int = 0
+    step: int = 0
+    rt_label: int = 0
+    n: int = 0
+    rt_ps: int = 0
+    rt_ui_pm: int = 0
+    step_pm: int = 0
+    width_ps: int = 0
+    dist_dm: int = 0
+
+    def describe(self) -> dict[str, Any]:
+        out: dict[str, Any] = {"edges": self.n, "profile": bool(self.ok)}
+        if not self.ok:
+            return out
+        out["rise_time_10_90_ns"] = self.rt_ps / 1000 if self.rt_ok else None
+        out["rise_time_pct_ui"] = self.rt_ui_pm / 10 if self.rt_ok else None
+        out["rise_time_label"] = Q_NAMES[self.rt_label] if self.rt_ok and self.rt_label else None
+        out["reflection_step"] = bool(self.step)
+        out["first_step_pct"] = self.step_pm / 10 if self.width_ps else None
+        out["flat_width_ns"] = self.width_ps / 1000 if self.width_ps else None
+        out["estimated_reflection_distance_m"] = self.dist_dm / 10 if self.step else None
+        return out
+
+
+@dataclass
+class EyeQuality:
+    """The EYE_GET_QUALITY body (128 bytes): the grade, its metrics, the criteria in force and the edge shape."""
+
+    grade: int = Q_NONE
+    provisional: int = 0
+    decider: int = 0xFF
+    valid: int = 0
+    overlay: int = 0
+    hand: int = 0
+    dom_range: int = QD_UNKNOWN
+    dom_low: int = 0
+    mgrade: list = dataclasses.field(default_factory=lambda: [0] * QM_N)
+    margin_pct: int = 0
+    width_pm: int = 0
+    height_mv: int = 0
+    height_pm: int = 0
+    tie_pp_ps: int = 0
+    tie_pp_pm: int = 0
+    scale_pm: int = Q_SCALE_MAX
+    dom_mv: int = 0
+    rec_mv: int = 0
+    wfm_tested: int = 0
+    wfm_failed: int = 0
+    good: list = dataclasses.field(default_factory=lambda: [0] * QM_N)
+    warn: list = dataclasses.field(default_factory=lambda: [0] * QM_N)
+    refl: list = dataclasses.field(default_factory=lambda: [EyeRefl(), EyeRefl()])   # [0] Rec -> Dom, [1] Dom -> Rec
+
+    def pack(self) -> bytes:
+        out = bytearray(QUALITY_LEN)
+        _Q_HEAD.pack_into(out, 0, self.grade, self.provisional, self.decider, self.valid, self.overlay, self.hand,
+                          self.dom_range, self.dom_low, *self.mgrade, self.margin_pct, self.width_pm, self.height_mv,
+                          self.height_pm, self.tie_pp_ps, self.tie_pp_pm, self.scale_pm, self.dom_mv, self.rec_mv,
+                          self.wfm_tested, self.wfm_failed, *self.good, *self.warn)
+        for k, r in enumerate(self.refl):
+            _Q_REFL.pack_into(out, 60 + 28 * k, r.ok, r.rt_ok, r.step, r.rt_label, r.n, r.rt_ps, r.rt_ui_pm, r.step_pm,
+                              r.width_ps, r.dist_dm)
+        return bytes(out)
+
+    @classmethod
+    def unpack(cls, data: bytes) -> EyeQuality:
+        data = bytes(data) + b"\0" * max(0, QUALITY_LEN - len(data))
+        v = _Q_HEAD.unpack_from(data)
+        q = cls(*v[:8], mgrade=list(v[8:12]), margin_pct=v[12], width_pm=v[13], height_mv=v[14], height_pm=v[15],
+                tie_pp_ps=v[16], tie_pp_pm=v[17], scale_pm=v[18], dom_mv=v[19], rec_mv=v[20], wfm_tested=v[21],
+                wfm_failed=v[22], good=list(v[23:27]), warn=list(v[27:31]))
+        q.refl = [EyeRefl(*_Q_REFL.unpack_from(data, 60 + 28 * k)) for k in range(2)]
+        return q
+
+    @property
+    def deciding_metric(self) -> str | None:
+        return QM_NAMES[self.decider] if self.decider < QM_N else None
+
+    def describe(self) -> dict[str, Any]:
+        """The ``quality`` object of ``scope_canfd_eye_result``: the grade and what decides it, every metric with its value,
+        grade and criteria (and whether a criterion was set by hand), the levels, the waveform count and failure rate, the
+        edge shape."""
+        v = self.valid
+        vals = {QM_MARGIN: (self.margin_pct if v & QV_MARGIN else None, "%"),
+                QM_WIDTH: (self.width_pm / 1000 if v & QV_WIDTH else None, "UI"),
+                QM_HEIGHT: (self.height_pm / 10 if v & QV_HEIGHT else None, "% of the swing"),
+                QM_TIE: (self.tie_pp_pm / 10 if v & QV_TIE else None, "% UI pk-pk")}
+        divs = {QM_MARGIN: 1, QM_WIDTH: 1000, QM_HEIGHT: 10, QM_TIE: 10}
+        metrics: dict[str, Any] = {}
+        for m in range(QM_N):
+            val, unit = vals[m]
+            d = divs[m]
+            metrics[QM_NAMES[m]] = {
+                "value": val, "unit": unit, "grade": Q_NAMES[self.mgrade[m]] if self.mgrade[m] else None,
+                "good": self.good[m] / d, "warn": self.warn[m] / d, "criterion": "hand" if self.hand >> m & 1 else "default",
+                "direction": "lower is better" if m == QM_TIE else "higher is better"}
+        metrics[QM_NAMES[QM_MARGIN]]["shown"] = (None if not v & QV_MARGIN else
+                                                 f"+{Q_SHOW_MAX_PCT}%+" if self.margin_pct >= Q_SHOW_MAX_PCT else
+                                                 f"{self.margin_pct:+d}%")
+        metrics[QM_NAMES[QM_MARGIN]]["mask_scale_at_first_hit"] = round(self.scale_pm / 1000, 3) if v & QV_MARGIN else None
+        metrics[QM_NAMES[QM_HEIGHT]]["mv"] = self.height_mv if v & QV_HEIGHT or self.height_mv else None
+        metrics[QM_NAMES[QM_TIE]]["ns"] = self.tie_pp_ps / 1000 if v & QV_TIE else None
+        lv: dict[str, Any] = {"known": bool(v & QV_LEVELS)}
+        if v & QV_LEVELS:
+            lv.update({"dominant_mv": self.dom_mv, "recessive_mv": self.rec_mv, "swing_mv": abs(self.dom_mv - self.rec_mv),
+                       "dominant_range": QD_NAMES[self.dom_range],
+                       "dominant_range_note": ("differential dominant level inside 1.5 .. 3.0 V [unverified: ISO 11898-2 at "
+                                               "60 ohm; it depends on the termination]" if self.dom_range == QD_INSIDE else
+                                               "differential dominant level outside 1.5 .. 3.0 V (check the termination; "
+                                               "[unverified] range of ISO 11898-2 at 60 ohm, not a grade)"
+                                               if self.dom_range in (QD_BELOW, QD_ABOVE) else
+                                               "not judged: only the differential probe is compared with 1.5 .. 3.0 V")})
+        rate = (self.wfm_failed / self.wfm_tested) if self.wfm_tested else None
+        grade = Q_NAMES[self.grade] if self.grade else None
+        names = ("rec_to_dom", "dom_to_rec")
+        return {
+            "grade": grade, "provisional": bool(self.provisional and self.grade),
+            "label": quality_label(self), "deciding_metric": self.deciding_metric,
+            "mask_margin_pct": self.margin_pct if v & QV_MARGIN else None,
+            "metrics": metrics, "levels": lv,
+            "waveforms": {"tested": self.wfm_tested, "failed": self.wfm_failed,
+                          "mask_fail_rate": None if rate is None else round(rate, 4),
+                          "provisional_below": Q_MIN_WFM},
+            "reflection_info": {"note": "information only: not part of the grade; the estimated reflection distance is not "
+                                        "the bus length (assumes 5 ns/m, round trip)",
+                                **{names[k]: self.refl[k].describe() for k in range(2)}},
+            "overlay": bool(self.overlay),
+            "criteria_by_hand": [QM_NAMES[m] for m in range(QM_N) if self.hand >> m & 1]}
+
+
+def _q_margin_text(pct: int) -> str:
+    return f"+{Q_SHOW_MAX_PCT}%+" if pct >= Q_SHOW_MAX_PCT else f"{pct:+d}%"
+
+
+def _q_pct_pm(pm: int) -> str:
+    return f"{(pm + 5) // 10 if pm >= 0 else -((-pm + 5) // 10)}%"
+
+
+def quality_metric_text(q: EyeQuality, m: int) -> str:
+    """The deciding metric's value as the badge writes it (ui_eye.c put_metric)."""
+    if m == QM_MARGIN:
+        return _q_margin_text(q.margin_pct)
+    if m == QM_WIDTH:
+        v = (max(q.width_pm, 0) + 5) // 10
+        return f"{v // 100}.{v % 100:02d} UI"
+    if m == QM_HEIGHT:
+        return _q_pct_pm(q.height_pm)
+    return f"{q.tie_pp_pm // 10}.{q.tie_pp_pm % 10}% UI"
+
+
+def quality_label(q: EyeQuality) -> str:
+    """The badge text of the scope's screen, as ui_eye_q_badge writes it: ``GOOD - Margin +35%``, ``Prov. WARN - Width
+    0.62 UI``, ``Quality --`` (the deciding metric and its value)."""
+    if not q.grade:
+        return "Quality --"
+    text = ("Prov. " if q.provisional else "") + Q_NAMES[q.grade]
+    if q.decider < QM_N:
+        text += f" - {QM_SHORT[q.decider]} {quality_metric_text(q, q.decider)}"
+    return text
+
+
+#: SET_QUALITY request: mask, overlay, metric, 0, good, warn, 8 reserved bytes
+QSET = struct.Struct("<BBBBhh8x")
+assert QSET.size == QSET_LEN
+
+
+def pack_quality_set(mask: int, overlay: int = 0, metric: int = 0, good: int = 0, warn: int = 0) -> bytes:
+    return QSET.pack(mask, overlay, metric, 0, good, warn)
+
+
+def quality_set_error(mask: int, overlay: int, metric: int, good: int, warn: int) -> tuple[int, str] | None:
+    """h_eye_set_quality's checks: None when valid, else (E_BAD_ARG detail, text): 0 an unknown mask bit, 1 the overlay
+    value, 2 the metric, 4 good, 6 warn (``qcrit_check``). Nothing is applied when this is not None."""
+    if mask & ~QS_ALL:
+        return 0, "mask bits 0..2"
+    if mask & QS_OVERLAY and overlay > 1:
+        return 1, "overlay 0 or 1"
+    bad = qcrit_check(metric, good, warn) if mask & QS_CRITERION else None
+    if bad is not None:
+        return bad, "metric 0..3" if bad == 2 else "criterion: good beyond warn, inside the metric's range"
+    return None
+
+
+def _refl_cross_q4(p: list[int], j: int, lv: int) -> int:
+    d = p[j] - p[j - 1]
+    return 16 * (j - 1) + (2 * 16 * (lv - p[j - 1]) + d) // (2 * d)
+
+
+def _refl_analyse(p: list[int], sample_ps: int, ui_ps: int, r: EyeRefl) -> None:
+    """refl_analyse: one profile (per mille of the swing, 0 = the level the edge starts from) into ``r``."""
+    n = len(p)
+    j10 = next((j for j in range(1, n) if p[j] >= 100 and p[j - 1] < 100), -1)
+    if j10 < 0:
+        return
+    r.ok = 1
+    j90 = next((j for j in range(j10, n) if p[j] >= 900), -1)
+    if j90 >= 0:
+        d = _refl_cross_q4(p, j90, 900) - _refl_cross_q4(p, j10, 100)
+        r.rt_ok = 1
+        r.rt_ps = (d * sample_ps + 8) // 16
+        if ui_ps:
+            r.rt_ui_pm = div_round(r.rt_ps * 1000, ui_ps)
+            r.rt_label = Q_GOOD if r.rt_ui_pm < REFL_RT_GOOD else Q_WARN if r.rt_ui_pm <= REFL_RT_BAD else Q_BAD
+    js = next((j for j in range(j10, n - 1) if p[j + 1] - p[j] < REFL_FLAT), -1)
+    if js < 0:
+        return
+    fast = 0
+    for j in range(j10 - 1, js):
+        fast = max(fast, p[j + 1] - p[j])
+    je = js
+    while je + 1 < n and p[je + 1] <= p[js] + REFL_RISE:
+        je += 1
+    nw = je - js + 1
+    lvl = sorted(p[js:je + 1])[nw // 2]
+    r.step_pm = max(lvl, 0)
+    r.width_ps = nw * sample_ps
+    r.step = int(fast >= REFL_FAST and lvl < REFL_MAX_STEP and r.width_ps >= REFL_MIN_W_PS)
+    r.dist_dm = (r.width_ps + 500) // 1000
+
+
 # --- engine ---------------------------------------------------------------------------------------------------------------
 
 def edges(v: np.ndarray, thr: int, hyst: int, max_edges: int = MAX_EDGES) -> tuple[np.ndarray, np.ndarray, bool]:
@@ -868,9 +1156,22 @@ class EyeEngine:
         self.auto_trig_code = 0   # canfd-render auto setup: the trigger level found (raw code), 1 until written
         self.auto_trig_new = 0
         self.rate_why = RATE_WHY_NONE   # P3: why the data rate could not be read (the screen's line; not compared with C)
+        # fw 0.4.13: what survives a clearing of the counters: the criteria set by hand, the overlay, the bus levels Auto setup measured
+        self.q_hand = 0
+        self.q_crit = [[0, 0] for _ in range(QM_N)]
+        self.q_overlay = 0
+        self.lvl_lo = self.lvl_hi = self.lvl_ok = self.lvl_probe = 0
         self.clear_counts()
         self.relv = 0    # fw 0.4.12: how many times the level watch measured the levels again (simulator and tests)
         self.reest = 0   # fw 0.4.9: how many times the rate watch replaced the data rate (simulator and tests; not on the wire)
+
+    def set_cfg(self, cfg: EyeConfig) -> None:
+        """eye_set_cfg: no clearing (the caller decides). The bus levels Auto setup measured stay valid for their probe until Auto
+        setup measures again (a start with it on: MEASURING without LEVELS) or is off."""
+        self.cfg = cfg
+        if (cfg.probe != self.lvl_probe or cfg.flags & FLAG_AUTO_OFF
+                or cfg.auto_status & (AUTO_MEASURING | AUTO_LEVELS) == AUTO_MEASURING):
+            self.lvl_ok = 0
 
     def clear_map(self) -> None:
         self.map[:] = 0
@@ -901,6 +1202,12 @@ class EyeEngine:
         self.watch = RateAcc()
         self.watch_caps = self.watch_miss = self.watch_cool = 0
         self.lvw_n = self.lvw_cool = self.lvw_lo = self.lvw_hi = 0
+        self.q_scale_pm = Q_SCALE_MAX        # fw 0.4.13: the signal quality starts again
+        self.q_prev = [0] * QM_N
+        self.q = EyeQuality()
+        self.refl_sw = self.refl_lo = self.refl_k = 0
+        self.refl_n = [0, 0]
+        self.refl_h = np.zeros((2, REFL_W, REFL_BINS), np.int64)
         self.seq += 1
         if self.state == ST_DONE:
             self.state = ST_RUNNING
@@ -991,9 +1298,11 @@ class EyeEngine:
             if (fail and c.flags & FLAG_STOP_ON_FAIL) or (c.test_waveforms and self.wfm_tested >= c.test_waveforms):
                 self.state = ST_DONE
         self.warn = self._warn
+        self._refl_add(et, ep, n, sample_ps)
         self._auto_rate_step(et, sample_ps)
         self._level_watch(ch2 if c.probe == PROBE_CH2 else ch1)
         self._rate_watch(et, sample_ps)
+        self.quality_update()
         return self._folded
 
     def _auto_measure(self, tc: np.ndarray) -> None:
@@ -1019,6 +1328,8 @@ class EyeEngine:
             self.cfg = nc
             self.clear_map()
             self.clear_counts()
+            self.lvl_lo, self.lvl_hi = lv[0] + AUTO_LO_MV, lv[1] + AUTO_LO_MV    # fw 0.4.13: what the quality calls Dom / Rec
+            self.lvl_ok, self.lvl_probe = 1, nc.probe
             return
         if self.auto_caps >= AUTO_NOSIG_CAPS:
             self.cfg.auto_status |= AUTO_NO_SIGNAL
@@ -1094,6 +1405,7 @@ class EyeEngine:
         tol = max(div_round((rhi - rlo) * LVWATCH_PCT, 100), LVWATCH_MIN_MV)
         if max(abs(lo - rlo), abs(hi - rhi)) <= tol:
             self.lvw_n = 0
+            self.lvl_lo, self.lvl_hi, self.lvl_ok, self.lvl_probe = lo, hi, 1, c.probe   # fw 0.4.13: the levels shown follow
             return
         if self.lvw_n:
             mlo, mhi = int(self.lvw_lo / self.lvw_n), int(self.lvw_hi / self.lvw_n)   # C division truncates toward 0
@@ -1108,6 +1420,7 @@ class EyeEngine:
             return
         lo, hi = int(self.lvw_lo / self.lvw_n), int(self.lvw_hi / self.lvw_n)
         self.lvw_n = 0
+        lvl = (lo, hi)
         ns, nc = auto_levels(c, lo, hi)
         if not ns or nc is None:
             return
@@ -1121,6 +1434,7 @@ class EyeEngine:
         self.cfg = nc
         self.clear_map()
         self.clear_counts()
+        self.lvl_lo, self.lvl_hi, self.lvl_ok, self.lvl_probe = lvl[0], lvl[1], 1, nc.probe
         if not st & AUTO_RATE_FAIL:
             self.rate_why = RATE_WHY_RELV      # (a failed rate keeps its own words)
         self.lvw_cool = LVWATCH_COOL
@@ -1175,6 +1489,163 @@ class EyeEngine:
         self.rate_why = RATE_WHY_REEST
         self.watch_cool = WATCH_COOL
         self.reest += 1
+
+    # signal quality (fw 0.4.13) -----------------------------------------------------------------------------------------
+
+    def _shown_bps(self) -> int:
+        c = self.cfg
+        return c.data_bps if (c.phase == PHASE_DATA and c.data_bps > c.nominal_bps) else c.nominal_bps
+
+    def qcrit(self, metric: int) -> tuple[int, int]:
+        """eye_qcrit_get: the pair set by hand or the table's for the rate shown."""
+        if self.q_hand >> metric & 1:
+            return self.q_crit[metric][0], self.q_crit[metric][1]
+        return qcrit_default(metric, self._shown_bps())
+
+    def qcrit_set(self, metric: int, good: int, warn: int) -> None:
+        self.q_crit[metric] = [good, warn]
+        self.q_hand |= 1 << metric
+
+    def qcrit_defaults(self) -> None:
+        self.q_hand = 0
+        self.q_crit = [[0, 0] for _ in range(QM_N)]
+
+    def quality_set(self, mask: int, overlay: int = 0, metric: int = 0, good: int = 0, warn: int = 0) -> None:
+        """pc_hal_eye_quality_set (the caller checked the values with ``quality_set_error``): the criteria back to the
+        table, one criterion by hand, the overlay - in that order; a criterion change is judged again at once."""
+        if mask & QS_DEFAULTS:
+            self.qcrit_defaults()
+        if mask & QS_CRITERION:
+            self.qcrit_set(metric, good, warn)
+        if mask & QS_OVERLAY:
+            self.q_overlay = 1 if overlay else 0
+        if mask & (QS_DEFAULTS | QS_CRITERION):
+            self.quality_update()
+
+    def quality_update(self) -> None:
+        """eye_quality_update (after every capture): the four metrics judged against the criteria in force, a hysteresis
+        against each one's last grade, the worst of them, the metric that decides."""
+        c, r = self.cfg, self.result()
+        q = EyeQuality(scale_pm=self.q_scale_pm)
+        q.hand = self.q_hand
+        q.dom_low = int(c.probe == PROBE_CH2)
+        q.wfm_tested, q.wfm_failed = self.wfm_tested, self.wfm_failed
+        for m in range(QM_N):
+            q.good[m], q.warn[m] = self.qcrit(m)
+        swing = self.lvl_hi - self.lvl_lo if self.lvl_ok and self.lvl_probe == c.probe else 0
+        if swing > 0:
+            q.valid |= QV_LEVELS
+            q.dom_mv, q.rec_mv = (self.lvl_lo, self.lvl_hi) if q.dom_low else (self.lvl_hi, self.lvl_lo)
+            if c.probe == PROBE_DIFF:
+                q.dom_range = QD_BELOW if q.dom_mv < Q_DOM_LO_MV else QD_ABOVE if q.dom_mv > Q_DOM_HI_MV else QD_INSIDE
+        val = [0] * QM_N
+        if self.wfm_tested:
+            if c.mask_shape != MASK_OFF:
+                q.valid |= QV_MARGIN
+                q.margin_pct = div_round(self.q_scale_pm - 1000, 10)
+                val[QM_MARGIN] = q.margin_pct
+            q.valid |= QV_WIDTH
+            q.width_pm = r.eye_width_pm if r.sp_lo_pm != PM_NONE else 0
+            val[QM_WIDTH] = q.width_pm
+            if r.eye_height_mv != HEIGHT_NONE and swing > 0:
+                q.valid |= QV_HEIGHT
+                q.height_mv = r.eye_height_mv
+                q.height_pm = div_round(r.eye_height_mv * 1000, swing)
+                val[QM_HEIGHT] = q.height_pm
+            elif r.eye_height_mv != HEIGHT_NONE:
+                q.height_mv = r.eye_height_mv
+            if self.tie_n >= Q_MIN_TIE_N and r.ui_ps:
+                q.valid |= QV_TIE
+                q.tie_pp_ps = r.tie_pp_ps
+                q.tie_pp_pm = div_round(r.tie_pp_ps * 1000, r.ui_ps)
+                val[QM_TIE] = q.tie_pp_pm
+        worst = Q_NONE
+        for m in range(QM_N):
+            g = Q_NONE
+            if q.valid >> m & 1:
+                h = QCRIT[m][3]
+                g = (qgrade(-val[m], -q.good[m], -q.warn[m], h, self.q_prev[m]) if m == QM_TIE
+                     else qgrade(val[m], q.good[m], q.warn[m], h, self.q_prev[m]))
+            q.mgrade[m] = self.q_prev[m] = g
+            worst = max(worst, g)
+        q.grade = worst
+        if worst:
+            q.decider = q.mgrade.index(worst)
+            q.provisional = int(self.wfm_tested < Q_MIN_WFM)
+        self.q = q
+
+    def _refl_add(self, et: np.ndarray, ep: np.ndarray, n: int, sample_ps: int) -> None:
+        """refl_add: the signal around every isolated edge into the histograms of its direction (halved when a cell would pass 255)."""
+        c = self.cfg
+        sw = self.lvl_hi - self.lvl_lo
+        if not self.lvl_ok or self.lvl_probe != c.probe or sw < AUTO_MIN_SEP_MV or not sample_ps:
+            return
+        if not self.refl_sw:
+            self.refl_lo, self.refl_sw = self.lvl_lo, sw
+            self.refl_k = (1000 << 16) // (REFL_BIN_PM * sw)
+        ahead = (REFL_AHEAD_PS << 16) // sample_ps
+        behind = (REFL_BEHIND_PS << 16) // sample_ps
+        m, half, cols = len(et), REFL_W // 2, np.arange(REFL_W)
+        ets = [int(x) for x in et]
+        for i in range(m):
+            cs = (ets[i] + 32768) >> 16
+            if cs < half or cs + half > n:
+                continue
+            if i + 1 < m and ets[i + 1] - ets[i] < ahead:
+                continue
+            if i and ets[i] - ets[i - 1] < behind:
+                continue
+            d = 0 if ep[i] else 1
+            b = np.clip((((self.work[cs - half:cs + half] - self.refl_lo) * self.refl_k) >> 16) + REFL_LO_BINS, 0, REFL_BINS - 1)
+            h = self.refl_h[d]
+            if (h[cols, b] == 255).any():
+                h >>= 1
+            h[cols, b] += 1
+            self.refl_n[d] += 1
+
+    def _refl_median(self, d: int) -> list[int] | None:
+        h = self.refl_h[d]
+        total = h.sum(axis=1)
+        if (total == 0).any():
+            return None
+        cum = np.cumsum(h, axis=1)
+        b = np.argmax(2 * cum >= total[:, None], axis=1)
+        cols = np.arange(REFL_W)
+        cn = h[cols, b]
+        prev = cum[cols, b] - cn
+        p = (b - REFL_LO_BINS) * REFL_BIN_PM + (REFL_BIN_PM * (total - 2 * prev)) // (2 * cn)
+        return [int(x) for x in p]
+
+    def refl(self) -> list[EyeRefl]:
+        """eye_refl_read: the edge shape of Rec -> Dom and Dom -> Rec (information only)."""
+        c = self.cfg
+        out = [EyeRefl(), EyeRefl()]
+        bps = self._shown_bps()
+        ui_ps = div_round(10 ** 12, bps) if bps else 0
+        if not self.refl_sw or not self.sample_ps:
+            return out
+        for k in range(2):
+            d = 0 if (k == 0) == (c.probe != PROBE_CH2) else 1
+            out[k].n = self.refl_n[d]
+            if self.refl_n[d] < REFL_MIN_N:
+                continue
+            p = self._refl_median(d)
+            if p is None:
+                continue
+            if d:
+                p = [1000 - x for x in p]
+            _refl_analyse(p, self.sample_ps, ui_ps, out[k])
+        return out
+
+    def quality(self) -> EyeQuality:
+        """eye_quality_get: the last evaluation with the criteria set by hand, the overlay and the edge shape."""
+        q = dataclasses.replace(self.q, mgrade=list(self.q.mgrade), good=list(self.q.good), warn=list(self.q.warn))
+        q.hand = self.q_hand
+        q.overlay = self.q_overlay
+        for m in range(QM_N):
+            q.good[m], q.warn[m] = self.qcrit(m)
+        q.refl = self.refl()
+        return q
 
     def _segment(self, j0: int, j1: int, started: bool, ended: bool) -> None:
         a = b = -1
@@ -1349,6 +1820,12 @@ class EyeEngine:
             mh = mask_inside(dx, v - g.vc, g.w, g.c, g.h)
             self.mask_hits += int(mh.sum())
             hit |= mh
+            # fw 0.4.13 mask_scale_add: the smallest scale (permille, ceiling) of the mask at which a sample is inside it
+            ax, ay = np.abs(dx), np.abs(v - g.vc)
+            gw = max(g.w, 1)
+            ka = -((-1000 * ay) // g.h)
+            kb = -((-1000 * (ax * g.h + g.c * ay)) // (gw * g.h))
+            self.q_scale_pm = min(self.q_scale_pm, int(np.maximum(ka, kb).min()))
         lim = np.zeros(cnt, bool)
         if c.limit_hi_mv != LIMIT_HI_OFF:
             lim |= v > c.limit_hi_mv

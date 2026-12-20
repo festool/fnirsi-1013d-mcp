@@ -839,6 +839,37 @@ class Scope:
         self._need_eye("EYE_READ_MAP")
         return EYE.unpack_col_stats(self._req(P.Cmd.EYE_READ_MAP, EYE.MAP_REQ.pack(1, 0, 0, 0, 0)))
 
+    @property
+    def has_eye_quality(self) -> bool:
+        """Protocol 1.38 (row 81): EYE_GET_QUALITY / EYE_SET_QUALITY, on top of caps bit 30."""
+        return self.has_eye and self.info.proto_minor >= P.QUALITY_MINOR
+
+    def _need_eye_quality(self, what: str) -> None:
+        self._need_eye(what)
+        if not self.has_eye_quality:
+            raise ScopeError(f"{what} needs protocol 1.{P.QUALITY_MINOR} (fw 0.4.13); this firmware speaks "
+                             f"1.{self.info.proto_minor}")
+
+    def eye_quality(self) -> EYE.EyeQuality:
+        """EYE_GET_QUALITY (1.38): the signal quality of the eye (``canfd_eye.EyeQuality``): grade, the four metrics, the
+        criteria in force, the levels, the edge shape, the overlay flag."""
+        self._need_eye_quality("EYE_GET_QUALITY")
+        return EYE.EyeQuality.unpack(self._req(P.Cmd.EYE_GET_QUALITY))
+
+    def eye_set_quality(self, overlay: bool | None = None, metric: int | None = None, good: int | None = None,
+                        warn: int | None = None, defaults: bool = False) -> EYE.EyeQuality:
+        """EYE_SET_QUALITY (1.38): the overlay on / off, one criterion by hand (``metric`` ``canfd_eye.QM_*`` with ``good``
+        and ``warn`` in its unit: %, per mille of the UI, per mille of the swing), and / or the criteria back to the table
+        (``defaults``, applied first). Nothing is saved to the card. Returns the quality body afterwards."""
+        self._need_eye_quality("EYE_SET_QUALITY")
+        mask = (EYE.QS_OVERLAY if overlay is not None else 0) | (EYE.QS_DEFAULTS if defaults else 0)
+        if metric is not None or good is not None or warn is not None:
+            if metric is None or good is None or warn is None:
+                raise ScopeError("a criterion needs metric, good and warn together")
+            mask |= EYE.QS_CRITERION
+        body = EYE.pack_quality_set(mask, int(bool(overlay)), metric or 0, good or 0, warn or 0)
+        return EYE.EyeQuality.unpack(self._req(P.Cmd.EYE_SET_QUALITY, body))
+
     def capture_info(self, kept: bool = False) -> P.CaptureInfo:
         """GET_CAPTURE_INFO: the settings the latest finished capture (any origin) was taken with. ``kept`` (protocol
         1.30): the host's kept single capture instead (DeviceError E_STATE detail ``P.STATE_NO_KEPT`` when none)."""

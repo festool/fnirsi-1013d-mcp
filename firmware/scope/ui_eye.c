@@ -65,6 +65,7 @@ const char *ui_eye_btn_label(int button, uint8 state)
   {
     case UI_EYE_B_RUN:   return (state == EYE_ST_PAUSED) ? "Resume" : (state == EYE_ST_DONE) ? "Done" : "Pause";
     case UI_EYE_B_RESET: return "Reset";
+    case UI_EYE_B_QUALITY: return "Quality";
     case UI_EYE_B_SETUP: return "Setup";
     case UI_EYE_B_EXIT:  return "Exit";
     default:             return "";
@@ -83,7 +84,7 @@ uint8 ui_eye_btn_action(int button, uint8 state)
 
     case UI_EYE_B_RESET: return EYE_A_RESET;
     case UI_EYE_B_EXIT:  return EYE_A_EXIT;
-    default:             return EYE_A_STATUS;     //Setup opens the page, no action
+    default:             return EYE_A_STATUS;     //Setup opens the page, Quality shows the overlay: no action
   }
 }
 
@@ -865,4 +866,352 @@ void ui_eye_label_ys(const uint32 line_y[3], int mask, uint32 y_top, uint32 y_bo
   if(mask)
     out[3] = ((last + 2 * UI_EYE_LABEL_H <= y_bot) || (first < y_top + UI_EYE_LABEL_H)) ? last + UI_EYE_LABEL_H
                                                                                         : first - UI_EYE_LABEL_H;
+}
+
+//----------------------------------------------------------------------------------------------------------------------------------
+// fw 0.4.13: signal quality as text (ui_eye.h)
+
+static const char *const q_names[EYE_QM_N]  = { "Mask margin", "Eye width", "Eye height", "TIE pk-pk" };
+static const char *const q_short[EYE_QM_N]  = { "Margin", "Width", "Height", "TIE" };
+static const char *const q_grades[4]        = { "--", "GOOD", "WARN", "BAD" };
+
+//v / div with exactly as many decimals as div has zeros (div 10, 100 or 1000): 857 / 1000 -> "0.857", 800 / 1000 -> "0.800"
+static char *put_fix(char *p, uint32 v, uint32 div)
+{
+  uint32 f = v % div, d;
+
+  p = putu(p, v / div);
+  *p++ = '.';
+
+  for(d = div / 10; d; d /= 10)
+  {
+    *p++ = (char)('0' + f / d);
+    f %= d;
+  }
+
+  *p = 0;
+  return p;
+}
+
+//A signed percentage, "+35%", "-12%", "+100%+" from the screen's cap
+static char *put_margin(char *p, int32 pct)
+{
+  if(pct >= EYE_Q_SHOW_MAX_PCT)
+    return put(p, "+100%+");
+
+  if(pct >= 0)
+    *p++ = '+';
+
+  p = puti(p, pct);
+  return put(p, "%");
+}
+
+//Per mille as hundredths ("0.86"), the screen's width figure
+static char *put_hund(char *p, int32 pm)
+{
+  return put_fix(p, (uint32)(((pm < 0) ? 0 : pm) + 5) / 10, 100);
+}
+
+static char *put_pct_pm(char *p, int32 pm)
+{
+  p = puti(p, (pm >= 0) ? (pm + 5) / 10 : -((-pm + 5) / 10));
+  return put(p, "%");
+}
+
+//The deciding metric's value for the badge
+static char *put_metric(char *p, const eye_quality *q, int m)
+{
+  switch(m)
+  {
+    case EYE_QM_MARGIN: return put_margin(p, q->margin_pct);
+    case EYE_QM_WIDTH:  p = put_hund(p, q->width_pm); return put(p, " UI");
+    case EYE_QM_HEIGHT: return put_pct_pm(p, q->height_pm);
+    default:            p = put_fix(p, q->tie_pp_pm, 10); return put(p, "% UI");
+  }
+}
+
+int ui_eye_q_badge(const eye_quality *q, char *buf)
+{
+  char *p;
+
+  if(q->grade == EYE_Q_NONE)
+  {
+    put(buf, "Quality --");
+    return EYE_Q_NONE;
+  }
+
+  p = put(buf, q->provisional ? "Prov. " : "");
+  p = put(p, q_grades[q->grade]);
+
+  if(q->decider < EYE_QM_N)
+  {
+    p = put(p, " - ");
+    p = put(p, q_short[q->decider]);
+    p = put(p, " ");
+    put_metric(p, q, q->decider);
+  }
+
+  return q->grade;
+}
+
+//The bar scale of a metric: the value at the empty end and at the full end (units of the metric; TIE runs backwards)
+static int32 q_bar(int32 v, int32 lo, int32 hi, int rev)
+{
+  int32 f = (v - lo) * 1000 / (hi - lo);
+
+  f = (f < 0) ? 0 : (f > 1000) ? 1000 : f;
+  return rev ? 1000 - f : f;
+}
+
+void ui_eye_q_row(int m, const eye_quality *q, ui_eye_qrow *o)
+{
+  static const int32 lo[EYE_QM_N] = { -20, 400, 300, 0 }, hi[EYE_QM_N] = { 60, 1000, 1000, 500 };
+  char *p;
+  int32 v = 0;
+
+  o->name[0] = o->value[0] = o->crit[0] = 0;
+  o->tone     = ((m >= 0) && (m < EYE_QM_N)) ? q->mgrade[m] : EYE_Q_NONE;
+  o->deciding = (uint8)((q->grade != EYE_Q_NONE) && (q->decider == m));
+  o->fill_pm  = o->warn_pm = o->good_pm = -1;
+
+  if((m < 0) || (m >= EYE_QM_N))
+    return;
+
+  put(o->name, q_names[m]);
+
+  //The criteria in force
+  p = put(o->crit, "good ");
+  p = put(p, (m == EYE_QM_TIE) ? "<= " : ">= ");
+
+  switch(m)
+  {
+    case EYE_QM_MARGIN:
+      p = put_margin(p, q->good[m]);
+      p = put(p, ", warn >= ");
+      p = put_margin(p, q->warn[m]);
+      break;
+    case EYE_QM_WIDTH:
+      p = put_hund(p, q->good[m]);
+      p = put(p, " UI, warn >= ");
+      p = put_hund(p, q->warn[m]);
+      p = put(p, " UI");
+      break;
+    case EYE_QM_HEIGHT:
+      p = put_pct_pm(p, q->good[m]);
+      p = put(p, ", warn >= ");
+      p = put_pct_pm(p, q->warn[m]);
+      p = put(p, " of the swing");
+      break;
+    default:
+      p = put_fix(p, (uint32)q->good[m], 10);
+      p = put(p, "%, warn <= ");
+      p = put_fix(p, (uint32)q->warn[m], 10);
+      p = put(p, "% UI");
+      break;
+  }
+
+  if(q->hand & (1u << m))
+    put(p, " (hand)");
+
+  if(!(q->valid & (1u << m)))
+  {
+    //Why there is no value
+    put(o->value, "--");
+    put(o->crit, (m == EYE_QM_MARGIN) ? (q->wfm_tested ? "needs a mask (Setup > Mask)" : "waiting for a waveform") :
+                 (m == EYE_QM_HEIGHT) ? (q->wfm_tested ? "needs the bus levels of Auto setup" : "waiting for a waveform") :
+                 (m == EYE_QM_TIE)    ? (q->wfm_tested ? "needs 20 edges" : "waiting for a waveform") :
+                                        "waiting for a waveform");
+    return;
+  }
+
+  p = o->value;
+
+  switch(m)
+  {
+    case EYE_QM_MARGIN:
+      put_margin(p, q->margin_pct);
+      v = q->margin_pct;
+      break;
+    case EYE_QM_WIDTH:
+      p = put_fix(p, q->width_pm, 1000);
+      put(p, " UI");
+      v = q->width_pm;
+      break;
+    case EYE_QM_HEIGHT:
+      p = put_volts_sp(p, q->height_mv);
+      p = put(p, " (");
+      p = put_pct_pm(p, q->height_pm);
+      put(p, ")");
+      v = q->height_pm;
+      break;
+    default:
+      p = put_fix(p, q->tie_pp_pm, 10);
+      p = put(p, "% UI (");
+      p = put_fix(p, (q->tie_pp_ps + 50) / 100, 10);
+      put(p, " ns)");
+      v = q->tie_pp_pm;
+      break;
+  }
+
+  o->fill_pm = (int16)q_bar(v, lo[m], hi[m], m == EYE_QM_TIE);
+  o->warn_pm = (int16)q_bar(q->warn[m], lo[m], hi[m], m == EYE_QM_TIE);
+  o->good_pm = (int16)q_bar(q->good[m], lo[m], hi[m], m == EYE_QM_TIE);
+}
+
+int ui_eye_q_title(const eye_quality *q, char *buf)
+{
+  char *p = put(buf, "Quality: ");
+
+  if(q->grade == EYE_Q_NONE)
+  {
+    put(p, "no data yet");
+    return EYE_Q_NONE;
+  }
+
+  p = put(p, q->provisional ? "provisional " : "");
+  p = put(p, q_grades[q->grade]);
+
+  if(q->decider < EYE_QM_N)
+  {
+    p = put(p, ", decided by ");
+    put(p, q_names[q->decider]);
+  }
+
+  return q->grade;
+}
+
+int ui_eye_q_levels(const eye_quality *q, char *buf)
+{
+  char *p;
+
+  if(!(q->valid & EYE_QV_LEVELS))
+  {
+    put(buf, "Levels: not measured (Auto setup measures them at a start)");
+    return EYE_Q_NONE;
+  }
+
+  p = put(buf, "Dom ");
+  p = put_volts_sp(p, q->dom_mv);
+  p = put(p, "   Rec ");
+  p = put_volts_sp(p, q->rec_mv);
+  p = put(p, "   swing ");
+  put_volts_sp(p, (q->dom_mv > q->rec_mv) ? q->dom_mv - q->rec_mv : q->rec_mv - q->dom_mv);
+  return EYE_Q_NONE;
+}
+
+int ui_eye_q_range(const eye_quality *q, char *buf)
+{
+  buf[0] = 0;
+
+  if(!(q->valid & EYE_QV_LEVELS))
+    return EYE_Q_NONE;
+
+  switch(q->dom_range)
+  {
+    case EYE_QD_INSIDE: put(buf, "Dominant inside 1.5 .. 3.0 V (label only, not graded)"); return EYE_Q_NONE;
+    case EYE_QD_BELOW:  put(buf, "Dominant below 1.5 V: check the termination (label only)"); return EYE_Q_WARN;
+    case EYE_QD_ABOVE:  put(buf, "Dominant above 3.0 V: check the termination (label only)"); return EYE_Q_WARN;
+    default:            put(buf, "Dominant range 1.5 .. 3.0 V is for the differential probe"); return EYE_Q_NONE;
+  }
+}
+
+int ui_eye_q_count(const eye_quality *q, char *buf)
+{
+  char  *p = put(buf, "Waveforms ");
+  uint32 pm = q->wfm_tested ? (uint32)(((uint64)q->wfm_failed * 1000 + q->wfm_tested / 2) / q->wfm_tested) : 0;
+
+  p = putu(p, q->wfm_tested);
+
+  if(q->wfm_tested < EYE_Q_MIN_WFM)
+  {
+    p = put(p, " of ");
+    p = putu(p, EYE_Q_MIN_WFM);
+    p = put(p, " for a final grade");
+  }
+
+  p = put(p, ", mask failed ");
+  p = putu(p, q->wfm_failed);
+  p = put(p, " (");
+  p = put_fix(p, pm, 10);
+  put(p, "%)");
+  return EYE_Q_NONE;
+}
+
+int ui_eye_q_refl(const eye_refl *r, int k, char *buf)
+{
+  char *p = put(buf, k ? "Dom>Rec  " : "Rec>Dom  ");
+
+  if(!r->ok[k])
+  {
+    if(!r->n[k])
+      put(p, "no isolated edges yet (needs the levels of Auto setup)");
+    else if(r->n[k] < EYE_REFL_MIN_N)
+    {
+      p = put(p, "collecting edges (");
+      p = putu(p, r->n[k]);
+      p = put(p, " of ");
+      p = putu(p, EYE_REFL_MIN_N);
+      put(p, ")");
+    }
+    else
+      put(p, "edge profile not readable");
+
+    return EYE_Q_NONE;
+  }
+
+  if(r->rt_ok[k])
+  {
+    p = put(p, "RT ");
+    p = putu(p, (r->rt_ps[k] + 500) / 1000);
+    p = put(p, " ns (");
+    p = putu(p, (r->rt_ui_pm[k] + 5) / 10);
+    p = put(p, "% UI)  ");
+  }
+  else
+    p = put(p, "RT over the window  ");
+
+  if(r->step[k])
+  {
+    p = put(p, "Step ");
+    p = putu(p, (r->step_pm[k] + 5) / 10);
+    p = put(p, "% for ");
+    p = putu(p, (r->width_ps[k] + 500) / 1000);
+    put(p, " ns");
+    return EYE_Q_WARN;
+  }
+
+  put(p, "Clean");
+  return EYE_Q_GOOD;
+}
+
+int ui_eye_q_refl_note(const eye_refl *r, char *buf)
+{
+  char *p;
+  int   a = r->ok[0] && r->step[0], b = r->ok[1] && r->step[1];
+
+  buf[0] = 0;
+
+  if(!a && !b)
+    return EYE_Q_NONE;
+
+  p = put(buf, "Est. reflection ~");
+
+  if(a)
+    p = put_fix(p, r->dist_dm[0], 10);
+
+  if(a && b)
+    p = put(p, " m / ~");
+
+  if(b)
+    p = put_fix(p, r->dist_dm[1], 10);
+
+  p = put(p, " m (");
+  p = put(p, (a && b) ? "" : a ? "Rec>Dom; " : "Dom>Rec; ");
+  put(p, "5 ns/m round trip), not the bus length");
+  return EYE_Q_NONE;
+}
+
+int ui_eye_q_inside(uint32 x, uint32 y)
+{
+  return (x >= UI_EYE_Q_X) && (x < UI_EYE_Q_X + UI_EYE_Q_W) && (y >= UI_EYE_Q_Y) && (y < UI_EYE_Q_Y + UI_EYE_Q_H);
 }

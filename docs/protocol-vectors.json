@@ -10336,6 +10336,94 @@
    ],
    "device_events": [],
    "source": "host"
+  },
+  {
+   "name": "host_req_eye_get_quality",
+   "description": "1.38 EYE_GET_QUALITY 0x0605: no payload",
+   "hex": "a513010005065700000000000000ffab",
+   "frames": [
+    {
+     "cmd": 1541,
+     "seq": 87,
+     "status": 0,
+     "flags": 0,
+     "len": 0,
+     "payload": ""
+    }
+   ],
+   "device_events": [
+    {
+     "cmd": 1541,
+     "seq": 87,
+     "status": 0,
+     "flags": 0,
+     "len": 0,
+     "payload": "",
+     "event": "frame"
+    }
+   ],
+   "source": "host"
+  },
+  {
+   "name": "host_resp_eye_get_quality",
+   "description": "1.38 EYE_GET_QUALITY answer, 128 bytes (eye_quality_pack): grade 1 GOOD, decider 0 (mask margin), valid 0x1F, margin +35 %, width 857, height 2030 mV / 890, TIE 16400 ps / 131, 292 waveforms, the criteria in force",
+   "hex": "a5130101050657000000800000008eae0100001f00000000010101010000000023005903ee077a0310400000830046052e093c00240100000000000014002003bc02c80000005802f4015e010000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000ce358af5",
+   "frames": [
+    {
+     "cmd": 1541,
+     "seq": 87,
+     "status": 0,
+     "flags": 1,
+     "len": 128,
+     "payload": "0100001f00000000010101010000000023005903ee077a0310400000830046052e093c00240100000000000014002003bc02c80000005802f4015e010000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+    }
+   ],
+   "device_events": [],
+   "source": "host"
+  },
+  {
+   "name": "host_req_eye_set_quality",
+   "description": "1.38 EYE_SET_QUALITY 0x0606, 16 bytes: mask 3 (overlay + criterion), overlay 1, metric 1 (eye width), good 900, warn 700 (per mille of the UI), 8 reserved",
+   "hex": "a51301000606580000001000000055d8030101008403bc02000000000000000096b498a1",
+   "frames": [
+    {
+     "cmd": 1542,
+     "seq": 88,
+     "status": 0,
+     "flags": 0,
+     "len": 16,
+     "payload": "030101008403bc020000000000000000"
+    }
+   ],
+   "device_events": [
+    {
+     "cmd": 1542,
+     "seq": 88,
+     "status": 0,
+     "flags": 0,
+     "len": 16,
+     "payload": "030101008403bc020000000000000000",
+     "event": "frame"
+    }
+   ],
+   "source": "host"
+  },
+  {
+   "name": "host_resp_eye_set_quality_e_bad_arg",
+   "description": "1.38 EYE_SET_QUALITY refused: E_BAD_ARG detail 4, good is not beyond warn (nothing applied)",
+   "hex": "a513010106065900040038000000e3f30400637269746572696f6e3a20676f6f64206265796f6e64207761726e2c20696e7369646520746865206d657472696327732072616e6765e57ddf1b",
+   "frames": [
+    {
+     "cmd": 1542,
+     "seq": 89,
+     "status": 4,
+     "flags": 1,
+     "len": 56,
+     "payload": "0400637269746572696f6e3a20676f6f64206265796f6e64207761726e2c20696e7369646520746865206d657472696327732072616e6765"
+    }
+   ],
+   "device_events": [],
+   "source": "host"
   }
  ]
 }

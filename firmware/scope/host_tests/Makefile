@@ -159,6 +159,11 @@ $(OUT)/test_eye: test_eye.c test_util.h $(SRC)/eye_core.c $(SRC)/eye_core.h | $(
 $(OUT)/eye_cli: eye_cli.c $(SRC)/eye_core.c $(SRC)/eye_core.h | $(OUT)
 	$(CC) $(CFLAGS) -o $@ eye_cli.c $(SRC)/eye_core.c
 
+# fw 0.4.13: the eye screen (eye_view.c + display_lib.c) rendered on the host, for the screenshots of the quality badge and
+# overlay and their pixel check (mcp/tests/test_canfd_eye_shot.py). Not in "all" (display_lib.c is not -Wextra clean)
+$(OUT)/eye_shot: eye_shot.c $(SRC)/eye_view.c $(SRC)/eye_core.c $(SRC)/ui_eye.c $(SRC)/display_lib.c | $(OUT)
+	$(CC) -std=c99 -O2 -g -w -I$(SRC) -I. -o $@ eye_shot.c $(SRC)/display_lib.c $(SRC)/sin_cos_math.c $(SRC)/ui_eye.c $(SRC)/eye_core.c $(SRC)/ui_fmt.c $(SRC)/spec_fmt.c $(SRC)/font_2.c $(SRC)/font_3.c $(SRC)/font_5.c -lm
+
 $(OUT)/test_phosphor: test_phosphor.c test_util.h $(SRC)/phos_map.c $(SRC)/phos_map.h | $(OUT)
 	$(CC) $(CFLAGS) -o $@ test_phosphor.c $(SRC)/phos_map.c
 

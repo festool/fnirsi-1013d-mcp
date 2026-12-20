@@ -676,6 +676,12 @@ void eye_set_cfg(eye_state *s, const eye_cfg *c)
 {
   s->cfg = *c;
 
+  //fw 0.4.13: the bus levels Auto setup measured stay valid for their probe, until Auto setup measures again (a start with it
+  //on: MEASURING without LEVELS) or is off
+  if((c->probe != s->lvl_probe) || (c->flags & EYE_FLAG_AUTO_OFF) ||
+     ((c->auto_status & (EYE_AUTO_MEASURING | EYE_AUTO_LEVELS)) == EYE_AUTO_MEASURING))
+    s->lvl_ok = 0;
+
   if(!(c->auto_status & EYE_AUTO_RATE_FAIL))
     s->rate_why = EYE_RATE_WHY_NONE;
 }
@@ -722,6 +728,13 @@ void eye_clear_counts(eye_state *s)
   s->lvw_n      = 0;
   s->lvw_cool   = 0;
   s->lvw_lo     = s->lvw_hi = 0;
+  s->q_scale_pm = EYE_Q_SCALE_MAX;                //fw 0.4.13: signal quality starts again (criteria, overlay and levels stay)
+  memset(s->q_prev, 0, sizeof(s->q_prev));
+  memset(&s->q, 0, sizeof(s->q));
+  s->q.decider  = 0xFF;
+  s->refl_sw    = 0;
+  s->refl_n[0]  = s->refl_n[1] = 0;
+  memset(s->refl_h, 0, sizeof(s->refl_h));
   s->seq++;
 
   if(s->state == EYE_ST_DONE)
@@ -931,6 +944,24 @@ static int sync_ok(uint8_t sync, uint8_t pol)
   return (sync == EYE_SYNC_BOTH) || ((sync == EYE_SYNC_RISING) && pol) || ((sync == EYE_SYNC_FALLING) && !pol);
 }
 
+//fw 0.4.13: the smallest scale k (permille, ceiling) of the mask about its centre at which a sample is inside it:
+//k = max(|dy| / h, (|dx| h + c |dy|) / (w h)) for the hexagon (c = 0: the rectangle), the shape being convex and eye_mask_inside
+//the test at k = 1. The tracked minimum is the mask margin: only a sample that can lower it pays for the two divisions.
+static void mask_scale_add(eye_state *s, const mask_geo *g, int32_t dx_q16, int32_t dy_mv)
+{
+  int64_t ax = (dx_q16 < 0) ? -(int64_t)dx_q16 : dx_q16, ay = (dy_mv < 0) ? -(int64_t)dy_mv : dy_mv;
+  int64_t h = g->h, w = (g->w < 1) ? 1 : g->w, c = g->c, lim = (int64_t)s->q_scale_pm - 1;
+  int64_t num;
+
+  if((1000 * ay > lim * h) || (1000 * (ax * h + c * ay) > lim * w * h))
+    return;
+
+  num = ax * h + c * ay;
+  lim = (1000 * ay + h - 1) / h;
+  ax  = (1000 * num + w * h - 1) / (w * h);
+  s->q_scale_pm = (uint16_t)((ax > lim) ? ax : lim);
+}
+
 //Fit a constant-frequency clock to the grid edges (use = 1) of i0..i1 and fold every sample between the first and the
 //last edge (also those of skipped glitch edges: the mask test sees them)
 static void run_fold(cap_ctx *x, uint32_t i0, uint32_t i1, uint32_t t)
@@ -1123,6 +1154,8 @@ static void run_fold(cap_ctx *x, uint32_t i0, uint32_t i1, uint32_t t)
           s->mask_hits++;
           hit = 1;
         }
+
+        mask_scale_add(s, &x->g, dx, v - x->g.vc);
       }
 
       if(((lhi != EYE_LIMIT_HI_OFF) && (v > lhi)) || ((llo != EYE_LIMIT_LO_OFF) && (v < llo)))
@@ -1403,7 +1436,7 @@ static void level_hist(const eye_state *s, const uint8_t *tc, uint32_t n, uint16
 static void auto_measure(eye_state *s, const uint8_t *tc, uint32_t n)
 {
   uint16_t hv[EYE_AUTO_BINS], hc[256];
-  int32_t  lo, hi;
+  int32_t  lo = 0, hi = 0, lvl_lo, lvl_hi;
   eye_cfg  nc;
   uint8_t  st;
 
@@ -1414,6 +1447,9 @@ static void auto_measure(eye_state *s, const uint8_t *tc, uint32_t n)
 
   if(eye_two_levels(hv, EYE_AUTO_BINS, (EYE_AUTO_MIN_SEP_MV + 15) / 16, &lo, &hi))
     st = eye_auto_levels(&s->cfg, lo + EYE_AUTO_LO_MV, hi + EYE_AUTO_LO_MV, &nc);
+
+  lvl_lo = lo;                                    //(the trigger code histogram below reuses lo / hi)
+  lvl_hi = hi;
 
   if(st)
   {
@@ -1430,6 +1466,10 @@ static void auto_measure(eye_state *s, const uint8_t *tc, uint32_t n)
     s->cfg = nc;
     eye_clear_map(s);
     eye_clear_counts(s);
+    s->lvl_lo    = (int16_t)(lvl_lo + EYE_AUTO_LO_MV);        //fw 0.4.13: what the signal quality calls Dom / Rec
+    s->lvl_hi    = (int16_t)(lvl_hi + EYE_AUTO_LO_MV);
+    s->lvl_ok    = 1;
+    s->lvl_probe = nc.probe;
     return;
   }
 
@@ -1608,7 +1648,7 @@ static void level_watch(eye_state *s, const uint8_t *tc, uint32_t n)
   const eye_cfg *c = &s->cfg;
   uint8_t  st = c->auto_status;
   uint16_t hv[EYE_AUTO_BINS], hc[256];
-  int32_t  lo, hi, rlo, rhi, a, tol, d;
+  int32_t  lo, hi, rlo, rhi, a, tol, d, lvl_lo = 0, lvl_hi = 0;
   eye_cfg  nc;
   uint8_t  ns;
 
@@ -1650,7 +1690,11 @@ static void level_watch(eye_state *s, const uint8_t *tc, uint32_t n)
 
   if(d <= tol)
   {
-    s->lvw_n = 0;                                 //the bus is where the configuration says
+    s->lvw_n  = 0;                                //the bus is where the configuration says
+    s->lvl_lo = (int16_t)lo;                      //fw 0.4.13: the levels shown follow the latest window that agrees
+    s->lvl_hi = (int16_t)hi;
+    s->lvl_ok = 1;
+    s->lvl_probe = c->probe;
     return;
   }
 
@@ -1677,6 +1721,8 @@ static void level_watch(eye_state *s, const uint8_t *tc, uint32_t n)
   lo = s->lvw_lo / s->lvw_n;
   hi = s->lvw_hi / s->lvw_n;
   s->lvw_n = 0;
+  lvl_lo = lo;
+  lvl_hi = hi;
 
   ns = eye_auto_levels(c, lo, hi, &nc);
 
@@ -1696,6 +1742,10 @@ static void level_watch(eye_state *s, const uint8_t *tc, uint32_t n)
   s->cfg = nc;
   eye_clear_map(s);
   eye_clear_counts(s);
+  s->lvl_lo    = (int16_t)lvl_lo;
+  s->lvl_hi    = (int16_t)lvl_hi;
+  s->lvl_ok    = 1;
+  s->lvl_probe = s->cfg.probe;
   if(!(st & EYE_AUTO_RATE_FAIL))                  //(a failed rate keeps its own words)
     s->rate_why = EYE_RATE_WHY_RELV;
 
@@ -1787,6 +1837,8 @@ static void rate_watch(eye_state *s, uint32_t m, uint32_t sample_ps)
   s->rate_why   = EYE_RATE_WHY_REEST;
   s->watch_cool = EYE_WATCH_COOL;
 }
+
+static void refl_add(eye_state *s, uint32_t m, uint32_t n, uint32_t sample_ps);      //fw 0.4.13 (below, with the quality)
 
 uint32_t eye_add_capture(eye_state *s, const uint8_t *ch1, const uint8_t *ch2, uint32_t n, uint32_t sample_ps,
                          const int16_t *lut1, const int16_t *lut2)
@@ -1923,9 +1975,11 @@ uint32_t eye_add_capture(eye_state *s, const uint8_t *ch1, const uint8_t *ch2, u
   }
 
   s->warn = x.warn;
+  refl_add(s, m, n, sample_ps);
   auto_rate_step(s, m, sample_ps);
   level_watch(s, (c->probe == EYE_PROBE_CH2) ? ch2 : ch1, n);
   rate_watch(s, m, sample_ps);
+  eye_quality_update(s);
   return x.folded;
 }
 
@@ -2081,6 +2135,476 @@ void eye_result_pack(const eye_result *r, uint8_t *p)
   put16(p + 86, r->map_h);
   put32(p + 88, r->map_max);
   put32(p + 92, r->seq);
+}
+
+//----------------------------------------------------------------------------------------------------------------------------------
+// fw 0.4.13: signal quality (eye_core.h EYE_QM_*, docs/plans/canfd-eye-render.md section 18). Display only.
+
+//The criteria, one row per metric: good, warn, good at EYE_Q_RELAX_BPS and above, hysteresis (all in the metric's unit). A
+//value at or beyond `good` is GOOD, at or beyond `warn` WARN, else BAD; TIE is the one where lower is better. These are
+//proposals ("recommended, unverified"): the 8 Mb/s width of 0.75 UI is the owner's, the others are the author's from the real
+//2 / 8 Mb/s captures of the bench (section 18) and no standard's.
+typedef struct
+{
+  int16_t good, warn, good_fast, hyst;
+} qcrit_row;
+
+static const qcrit_row qcrit_table[EYE_QM_N] =
+{
+  {  20,   0,  20,  3 },       //EYE_QM_MARGIN: % of the mask; below 0 there are hits
+  { 800, 600, 750, 20 },       //EYE_QM_WIDTH: per mille of the UI
+  { 700, 500, 700, 30 },       //EYE_QM_HEIGHT: per mille of the swing
+  { 200, 350, 200, 20 },       //EYE_QM_TIE: peak to peak, per mille of the UI (lower is better)
+};
+
+void eye_qcrit_default(uint8_t metric, uint32_t bps, int16_t *good, int16_t *warn)
+{
+  const qcrit_row *r = &qcrit_table[(metric < EYE_QM_N) ? metric : 0];
+
+  *good = (bps >= EYE_Q_RELAX_BPS) ? r->good_fast : r->good;
+  *warn = r->warn;
+}
+
+static uint32_t shown_bps(const eye_cfg *c)
+{
+  return ((c->phase == EYE_PHASE_DATA) && (c->data_bps > c->nominal_bps)) ? c->data_bps : c->nominal_bps;
+}
+
+void eye_qcrit_get(const eye_state *s, uint8_t metric, int16_t *good, int16_t *warn)
+{
+  if(metric >= EYE_QM_N)
+    metric = 0;
+
+  if(s->q_hand & (1u << metric))
+  {
+    *good = s->q_crit[metric][0];
+    *warn = s->q_crit[metric][1];
+  }
+  else
+    eye_qcrit_default(metric, shown_bps(&s->cfg), good, warn);
+}
+
+//-1 valid, else the SET_QUALITY body offset of the first bad field (2 the metric, 4 good, 6 warn)
+int eye_qcrit_check(uint8_t metric, int32_t good, int32_t warn)
+{
+  static const int16_t lo[EYE_QM_N] = { -100, 0, -1000, 0 }, hi[EYE_QM_N] = { 300, 1000, 1000, 2000 };
+
+  if(metric >= EYE_QM_N)
+    return 2;
+  if((good < lo[metric]) || (good > hi[metric]))
+    return 4;
+  if((warn < lo[metric]) || (warn > hi[metric]))
+    return 6;
+  if((metric == EYE_QM_TIE) ? (good >= warn) : (good <= warn))
+    return 4;
+
+  return -1;
+}
+
+void eye_qcrit_set(eye_state *s, uint8_t metric, int16_t good, int16_t warn)
+{
+  if(metric >= EYE_QM_N)
+    return;
+
+  s->q_crit[metric][0] = good;
+  s->q_crit[metric][1] = warn;
+  s->q_hand |= (uint8_t)(1u << metric);
+}
+
+void eye_qcrit_defaults(eye_state *s)
+{
+  s->q_hand = 0;
+  memset(s->q_crit, 0, sizeof(s->q_crit));
+}
+
+//One metric, higher is better (TIE is passed negated): GOOD at or above `good`, WARN at or above `warn`, else BAD. Against the
+//last grade `prev` a better grade needs the value `hyst` beyond the limit it crosses; a worse one is taken at once.
+uint8_t eye_qgrade(int32_t v, int32_t good, int32_t warn, int32_t hyst, uint8_t prev)
+{
+  uint8_t raw = (v >= good) ? EYE_Q_GOOD : (v >= warn) ? EYE_Q_WARN : EYE_Q_BAD, strict, r;
+
+  if((prev == EYE_Q_NONE) || (raw >= prev))
+    return raw;
+
+  strict = (v >= good + hyst) ? EYE_Q_GOOD : (v >= warn + hyst) ? EYE_Q_WARN : EYE_Q_BAD;
+  r      = (strict > raw) ? strict : raw;
+  return (r > prev) ? prev : r;
+}
+
+void eye_quality_update(eye_state *s)
+{
+  const eye_cfg *c = &s->cfg;
+  eye_quality   *q = &s->q;
+  eye_result     r;
+  int32_t        swing = s->lvl_ok && (s->lvl_probe == c->probe) ? (int32_t)s->lvl_hi - s->lvl_lo : 0;
+  uint8_t        m, worst = EYE_Q_NONE;
+  int32_t        val[EYE_QM_N] = { 0, 0, 0, 0 };
+
+  eye_result_get(s, &r);
+  memset(q, 0, sizeof(*q));
+  q->decider    = 0xFF;
+  q->hand       = s->q_hand;
+  q->dom_low    = (c->probe == EYE_PROBE_CH2);
+  q->wfm_tested = s->wfm_tested;
+  q->wfm_failed = s->wfm_failed;
+
+  for(m = 0; m < EYE_QM_N; m++)
+    eye_qcrit_get(s, m, &q->good[m], &q->warn[m]);
+
+  if(swing > 0)
+  {
+    q->valid  |= EYE_QV_LEVELS;
+    q->dom_mv  = q->dom_low ? s->lvl_lo : s->lvl_hi;
+    q->rec_mv  = q->dom_low ? s->lvl_hi : s->lvl_lo;
+
+    if(c->probe == EYE_PROBE_DIFF)
+      q->dom_range = (q->dom_mv < EYE_Q_DOM_LO_MV) ? EYE_QD_BELOW : (q->dom_mv > EYE_Q_DOM_HI_MV) ? EYE_QD_ABOVE : EYE_QD_INSIDE;
+  }
+
+  if(s->wfm_tested)
+  {
+    if(c->mask_shape != EYE_MASK_OFF)
+    {
+      q->valid     |= EYE_QV_MARGIN;
+      q->margin_pct = (int16_t)eye_div_round((int32_t)s->q_scale_pm - 1000, 10);
+      val[EYE_QM_MARGIN] = q->margin_pct;
+    }
+
+    q->valid   |= EYE_QV_WIDTH;
+    q->width_pm = (r.sp_lo_pm != EYE_PM_NONE) ? r.eye_width_pm : 0;
+    val[EYE_QM_WIDTH] = q->width_pm;
+
+    if((r.eye_height_mv != EYE_HEIGHT_NONE) && (swing > 0))
+    {
+      q->valid    |= EYE_QV_HEIGHT;
+      q->height_mv = r.eye_height_mv;
+      q->height_pm = (int16_t)eye_div_round((int64_t)r.eye_height_mv * 1000, swing);
+      val[EYE_QM_HEIGHT] = q->height_pm;
+    }
+    else if(r.eye_height_mv != EYE_HEIGHT_NONE)
+      q->height_mv = r.eye_height_mv;
+
+    if((s->tie_n >= EYE_Q_MIN_TIE_N) && r.ui_ps)
+    {
+      q->valid    |= EYE_QV_TIE;
+      q->tie_pp_ps = r.tie_pp_ps;
+      q->tie_pp_pm = (uint16_t)eye_div_round((int64_t)r.tie_pp_ps * 1000, r.ui_ps);
+      val[EYE_QM_TIE] = q->tie_pp_pm;
+    }
+  }
+
+  for(m = 0; m < EYE_QM_N; m++)
+  {
+    uint8_t g = EYE_Q_NONE;
+    int32_t h = qcrit_table[m].hyst;
+
+    if(q->valid & (1u << m))
+      g = (m == EYE_QM_TIE) ? eye_qgrade(-val[m], -q->good[m], -q->warn[m], h, s->q_prev[m]) :
+                              eye_qgrade(val[m], q->good[m], q->warn[m], h, s->q_prev[m]);
+
+    q->mgrade[m] = g;
+    s->q_prev[m] = g;
+
+    if(g > worst)
+      worst = g;
+  }
+
+  q->grade = worst;
+
+  if(worst != EYE_Q_NONE)
+  {
+    for(m = 0; m < EYE_QM_N; m++)
+      if(q->mgrade[m] == worst)
+      {
+        q->decider = m;
+        break;
+      }
+
+    q->provisional = (s->wfm_tested < EYE_Q_MIN_WFM);
+  }
+}
+
+//The edge histograms: the signal around every isolated edge of a capture (s->work, mV of the probe, the edges in s->edges)
+static void refl_add(eye_state *s, uint32_t m, uint32_t n, uint32_t sample_ps)
+{
+  const eye_edge *e = s->edges;
+  int32_t  sw = (int32_t)s->lvl_hi - s->lvl_lo;
+  uint64_t ahead, behind;
+  uint32_t i;
+
+  if(!s->lvl_ok || (s->lvl_probe != s->cfg.probe) || (sw < EYE_AUTO_MIN_SEP_MV) || !sample_ps)
+    return;
+
+  if(!s->refl_sw)
+  {
+    s->refl_lo = s->lvl_lo;                       //the bins stay where they started until the counters are cleared
+    s->refl_sw = (uint16_t)sw;
+    s->refl_k  = (int32_t)((1000u << 16) / (EYE_REFL_BIN_PM * (uint32_t)sw));
+  }
+
+  ahead  = ((uint64_t)EYE_REFL_AHEAD_PS << 16) / sample_ps;
+  behind = ((uint64_t)EYE_REFL_BEHIND_PS << 16) / sample_ps;
+
+  for(i = 0; i < m; i++)
+  {
+    uint32_t cs = (uint32_t)((e[i].t + 32768) >> 16), j;
+    uint8_t  d  = e[i].pol ? 0 : 1, bi[EYE_REFL_W];
+    int      sat = 0;
+
+    if((cs < EYE_REFL_W / 2) || (cs + EYE_REFL_W / 2 > n))
+      continue;
+    if((i + 1 < m) && ((uint64_t)(e[i + 1].t - e[i].t) < ahead))
+      continue;
+    if(i && ((uint64_t)(e[i].t - e[i - 1].t) < behind))
+      continue;
+
+    for(j = 0; j < EYE_REFL_W; j++)
+    {
+      int32_t b = (((int32_t)s->work[cs - EYE_REFL_W / 2 + j] - s->refl_lo) * s->refl_k >> 16) + EYE_REFL_LO_BINS;
+
+      b = (b < 0) ? 0 : (b > EYE_REFL_BINS - 1) ? EYE_REFL_BINS - 1 : b;
+      bi[j] = (uint8_t)b;
+
+      if(s->refl_h[d][j][b] == 255)
+        sat = 1;
+    }
+
+    if(sat)
+    {
+      uint8_t *h = &s->refl_h[d][0][0];
+
+      for(j = 0; j < EYE_REFL_W * EYE_REFL_BINS; j++)
+        h[j] >>= 1;
+    }
+
+    for(j = 0; j < EYE_REFL_W; j++)
+      s->refl_h[d][j][bi[j]]++;
+
+    s->refl_n[d]++;
+  }
+}
+
+//The median of every column of one histogram, in per mille of the swing (0 = the low level) into p[EYE_REFL_W]; 0 when a column is empty
+static int refl_median(const uint8_t h[EYE_REFL_W][EYE_REFL_BINS], int32_t *p)
+{
+  uint32_t j, b;
+
+  for(j = 0; j < EYE_REFL_W; j++)
+  {
+    uint32_t total = 0, cum = 0;
+
+    for(b = 0; b < EYE_REFL_BINS; b++)
+      total += h[j][b];
+
+    if(!total)
+      return 0;
+
+    for(b = 0; b < EYE_REFL_BINS; b++)
+    {
+      uint32_t cn = h[j][b];
+
+      if(cn && (2 * (cum + cn) >= total))
+      {
+        p[j] = ((int32_t)b - EYE_REFL_LO_BINS) * EYE_REFL_BIN_PM + (int32_t)((EYE_REFL_BIN_PM * (total - 2 * cum)) / (2 * cn));
+        break;
+      }
+
+      cum += cn;
+    }
+  }
+
+  return 1;
+}
+
+//Crossing of `lv` between column j - 1 and j (p[j - 1] < lv <= p[j]), in 1/16 of a sample
+static int32_t refl_cross_q4(const int32_t *p, int32_t j, int32_t lv)
+{
+  int32_t d = p[j] - p[j - 1];
+
+  return 16 * (j - 1) + (2 * 16 * (lv - p[j - 1]) + d) / (2 * d);
+}
+
+//One profile (per mille of the swing, 0 = the level the edge starts from) into slot k of r
+static void refl_analyse(const int32_t *p, uint32_t sample_ps, uint32_t ui_ps, eye_refl *r, uint32_t k)
+{
+  int32_t  j10 = -1, j90 = -1, js = -1, je, fast = 0, lvl, j, nw;
+  int32_t  q[EYE_REFL_W];
+
+  for(j = 1; j < EYE_REFL_W; j++)
+    if((p[j] >= 100) && (p[j - 1] < 100))
+    {
+      j10 = j;
+      break;
+    }
+
+  if(j10 < 0)
+    return;
+
+  r->ok[k] = 1;
+
+  for(j = j10; j < EYE_REFL_W; j++)
+    if(p[j] >= 900)
+    {
+      j90 = j;
+      break;
+    }
+
+  if(j90 >= 0)
+  {
+    int32_t d = refl_cross_q4(p, j90, 900) - refl_cross_q4(p, j10, 100);
+
+    r->rt_ok[k] = 1;
+    r->rt_ps[k] = (uint32_t)(((int64_t)d * sample_ps + 8) / 16);
+
+    if(ui_ps)
+    {
+      r->rt_ui_pm[k] = (uint16_t)eye_div_round((int64_t)r->rt_ps[k] * 1000, ui_ps);
+      r->rt_label[k] = (r->rt_ui_pm[k] < EYE_REFL_RT_GOOD) ? EYE_Q_GOOD : (r->rt_ui_pm[k] <= EYE_REFL_RT_BAD) ? EYE_Q_WARN : EYE_Q_BAD;
+    }
+  }
+
+  //The first step: after the fast rise the profile flattens (less than EYE_REFL_FLAT per mille per sample) and stays within
+  //EYE_REFL_RISE of where it flattened
+  for(j = j10; j < EYE_REFL_W - 1; j++)
+    if(p[j + 1] - p[j] < EYE_REFL_FLAT)
+    {
+      js = j;
+      break;
+    }
+
+  if(js < 0)
+    return;
+
+  for(j = j10 - 1; j < js; j++)
+    if(p[j + 1] - p[j] > fast)
+      fast = p[j + 1] - p[j];
+
+  je = js;
+  while((je + 1 < EYE_REFL_W) && (p[je + 1] <= p[js] + EYE_REFL_RISE))
+    je++;
+
+  nw = je - js + 1;
+
+  //The median of the plateau's columns (insertion sort of at most EYE_REFL_W values)
+  for(j = 0; j < nw; j++)
+  {
+    int32_t v = p[js + j], i = j;
+
+    while((i > 0) && (q[i - 1] > v))
+    {
+      q[i] = q[i - 1];
+      i--;
+    }
+
+    q[i] = v;
+  }
+
+  lvl = q[nw / 2];
+  r->step_pm[k]  = (uint16_t)((lvl < 0) ? 0 : lvl);
+  r->width_ps[k] = (uint32_t)nw * sample_ps;
+  r->step[k]     = (uint8_t)((fast >= EYE_REFL_FAST) && (lvl < EYE_REFL_MAX_STEP) && (r->width_ps[k] >= EYE_REFL_MIN_W_PS));
+  r->dist_dm[k]  = (uint16_t)((r->width_ps[k] + 500) / 1000);
+}
+
+void eye_refl_read(const eye_state *s, eye_refl *r)
+{
+  const eye_cfg *c = &s->cfg;
+  uint32_t       bps = shown_bps(c), ui_ps = bps ? (uint32_t)eye_div_round(1000000000000ll, bps) : 0;
+  uint32_t       k, dir;
+  int32_t        p[EYE_REFL_W];
+
+  memset(r, 0, sizeof(*r));
+
+  if(!s->refl_sw || !s->sample_ps)
+    return;
+
+  for(k = 0; k < 2; k++)
+  {
+    //k 0 = Rec -> Dom: the voltage rises when the dominant level is the higher one (not with CH2, CANL), else it falls
+    dir    = ((k == 0) == (c->probe != EYE_PROBE_CH2)) ? 0 : 1;
+    r->n[k] = s->refl_n[dir];
+
+    if((s->refl_n[dir] < EYE_REFL_MIN_N) || !refl_median(s->refl_h[dir], p))
+      continue;
+
+    if(dir)
+    {
+      uint32_t j;
+
+      for(j = 0; j < EYE_REFL_W; j++)
+        p[j] = 1000 - p[j];                       //a falling edge: progress away from the level it starts at
+    }
+
+    refl_analyse(p, s->sample_ps, ui_ps, r, k);
+  }
+}
+
+void eye_quality_get(const eye_state *s, eye_quality *q, eye_refl *r)
+{
+  uint8_t m;
+
+  *q = s->q;
+  q->hand = s->q_hand;
+
+  for(m = 0; m < EYE_QM_N; m++)                    //the criteria in force, also before the first waveform and after a change
+    eye_qcrit_get(s, m, &q->good[m], &q->warn[m]);
+
+  eye_refl_read(s, r);
+}
+
+void eye_quality_pack(const eye_state *s, uint8_t *p)
+{
+  eye_quality q;
+  eye_refl    r;
+  uint32_t    k, i;
+
+  eye_quality_get(s, &q, &r);
+  memset(p, 0, EYE_QUALITY_LEN);
+  p[0] = q.grade;
+  p[1] = q.provisional;
+  p[2] = q.decider;
+  p[3] = q.valid;
+  p[4] = s->q_overlay;
+  p[5] = q.hand;
+  p[6] = q.dom_range;
+  p[7] = q.dom_low;
+
+  for(i = 0; i < EYE_QM_N; i++)
+    p[8 + i] = q.mgrade[i];
+
+  put16(p + 16, (uint16_t)q.margin_pct);
+  put16(p + 18, q.width_pm);
+  put16(p + 20, (uint16_t)q.height_mv);
+  put16(p + 22, (uint16_t)q.height_pm);
+  put32(p + 24, q.tie_pp_ps);
+  put16(p + 28, q.tie_pp_pm);
+  put16(p + 30, s->q_scale_pm);
+  put16(p + 32, (uint16_t)q.dom_mv);
+  put16(p + 34, (uint16_t)q.rec_mv);
+  put32(p + 36, q.wfm_tested);
+  put32(p + 40, q.wfm_failed);
+
+  for(i = 0; i < EYE_QM_N; i++)
+  {
+    put16(p + 44 + 2 * i, (uint16_t)q.good[i]);
+    put16(p + 52 + 2 * i, (uint16_t)q.warn[i]);
+  }
+
+  for(k = 0; k < 2; k++)
+  {
+    uint8_t *b = p + 60 + 28 * k;
+
+    b[0] = r.ok[k];
+    b[1] = r.rt_ok[k];
+    b[2] = r.step[k];
+    b[3] = r.rt_label[k];
+    put32(b + 4, r.n[k]);
+    put32(b + 8, r.rt_ps[k]);
+    put16(b + 12, r.rt_ui_pm[k]);
+    put16(b + 14, r.step_pm[k]);
+    put32(b + 16, r.width_ps[k]);
+    put16(b + 20, r.dist_dm[k]);
+  }
 }
 
 //----------------------------------------------------------------------------------------------------------------------------------

@@ -368,6 +368,27 @@ for those rates, except values set by hand (different from the preset); the answ
 ([before, after]) and `by_hand`; `restore_preset=[...|'all']` gives items back to the preset; `defaults=true` keeps the
 rates and sets the dependent values to their preset; a start from off begins a new test (map and counters cleared). Since fw 0.4.12 a running eye also re-reads the bus levels every 2nd capture: levels that stay more than 15 % of the swing away from the measured ones (3 windows) are measured again (threshold, band, trigger level, mask and range unless set by hand; map and counters cleared; the note says `re-measured levels`). Since fw 0.4.11 Auto setup keeps a display range you set (`range_mv`; the config shows `range_set_by`) and, when it is Auto's, sets it half a swing (300 mV at least) beyond each measured level; the note ends in `range auto`. Since fw 0.4.9 a running eye re-reads the data rate every 2nd capture: a bus that changes to another standard rate (2 windows in a row) is followed when `data_bps` was not set by hand (preset, phase data, map and counters cleared; the note says `re-estimated data 8M (auto)`), else only `bus rate differs, kept` is shown. Since fw 0.4.8 the core settings (rates, probe, clock, phase, display, Auto off, stop on fail, hand sample points) survive a power cycle (settings record words 204..206); a data rate Auto set is not manual after the boot, one set by `data_bps` stays by hand; levels and the mask are measured again at every start. Auto setup (fw 0.4.7) also centres the mask on the measured threshold (half height 15 % of the swing) and shows the data phase once the data rate is confirmed, unless `mask_centre_mv` / `mask_half_height_mv` or `phase` were set by hand; results and the config answer carry `mask_set_by` and `phase_set_by` ("hand" or "auto setup (or the default)"), with caveats.
 
+**Signal quality of the eye (fw 0.4.13, protocol 1.38).** `canfd_eye_result` / `canfd_eye_control` / `canfd_eye_image` carry a
+`quality` object; `canfd_eye_config` sets the overlay and the criteria. The scope shows the same as a badge at the top right
+(`GOOD - Margin +35%`, `Prov. WARN - Width 0.62 UI`, `Quality --`) and, with the Quality button, a detail overlay.
+`quality.grade` is GOOD / WARN / BAD (the worst of the four metrics, with a hysteresis at each limit; `null` before a waveform
+is tested), `provisional` is true below 100 tested waveforms, `deciding_metric` names the metric that sets the grade and `label`
+is the badge text. `quality.metrics` holds `mask_margin` (% the configured mask can grow before the first hit; negative = hits;
+`shown` is the screen's text, capped at `+100%+`; `mask_scale_at_first_hit`), `eye_width` (UI), `eye_height` (% of the swing, also
+`mv`; needs Auto setup's measured levels) and `tie` (peak to peak % of the UI, also `ns`; lower is better; needs 20 edges), each with
+`value`, `unit`, `grade`, `good` and `warn` (in that unit), `criterion` (`default` or `hand`) and `direction`. `quality.levels`
+(dominant / recessive / swing mV; `dominant_range` against 1.5 .. 3.0 V is a label, not a grade, and unverified),
+`quality.waveforms` (tested, failed, `mask_fail_rate`), `quality.reflection_info` (reference only, never graded: per edge
+direction `rec_to_dom` / `dom_to_rec` the 10-90 % rise time in ns and % of the UI with a label, whether a reflection step was
+found, the first step in % of the swing, its flat width in ns and an estimated reflection distance in m; it assumes about
+5 ns/m round trip and is **not the bus length**), `quality.overlay` (the overlay shows on the scope) and
+`quality.criteria_by_hand`. Caveats repeat that the criteria are recommended starting points, not verified against a standard.
+`canfd_eye_config`: `quality_overlay` (true / false), `quality_criterion` (`mask_margin`, `eye_width`, `eye_height`, `tie`) with
+`quality_good` and `quality_warn` in the metric's unit (%, UI, % of the swing, % of the UI; the good limit must be better than the
+warn limit) and `quality_defaults` (all criteria back to the table; applied first). None of it is saved to the card: after a
+restart the table and a hidden overlay are back. A firmware before 0.4.13 has no `quality` object (a caveat says so) and refuses
+the `quality_*` arguments.
+
 **`acquisition_control`** (tier 1). Low-level control for agents that want to arm, do something else (e.g.
 fire the detector, or let the person cause the event), then wait. From protocol 1.30 the armed single, once done,
 stays readable with `fetch_waveform` until the next `arm`, even if the person presses RUN or STOP meanwhile.

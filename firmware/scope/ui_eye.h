@@ -34,13 +34,14 @@ typedef struct
 uint8 ui_eye_ctrl_plan(uint8 action, uint8 state, int spectrum_on, int bode_on, int roll_on, ui_eye_plan *p);
 
 //----------------------------------------------------------------------------------------------------------------------------------
-//The eye screen's button row: four 84 x 44 buttons at the bottom right of the plot, 6 px apart, ending 4 px left of the
+//The eye screen's button row: five 84 x 44 buttons at the bottom right of the plot, 6 px apart, ending 4 px left of the
 //right bar's edge of the trace area (x 726); the eye's numbers line moves above them (y UI_EYE_BTN_Y - 20)
 #define UI_EYE_B_RUN          0     //"Pause" while running, "Resume" while paused, "Done" (grey, inert) after a test length
 #define UI_EYE_B_RESET        1
-#define UI_EYE_B_SETUP        2
-#define UI_EYE_B_EXIT         3
-#define UI_EYE_BUTTONS        4
+#define UI_EYE_B_QUALITY      2     //fw 0.4.13: the signal quality overlay on / off (no EYE_CTRL action, the view's own state)
+#define UI_EYE_B_SETUP        3
+#define UI_EYE_B_EXIT         4
+#define UI_EYE_BUTTONS        5
 
 #define UI_EYE_BTN_W          84
 #define UI_EYE_BTN_H          44
@@ -192,5 +193,54 @@ int ui_eye_guide(int which, const eye_cfg *c, int32 *v, int32 *v2, char *buf);
 //above the highest when that would reach y_bot (the SP / UI labels' top). Inputs the lines' y; out[3] the mask's.
 #define UI_EYE_LABEL_H        14
 void ui_eye_label_ys(const uint32 line_y[3], int mask, uint32 y_top, uint32 y_bot, uint32 out[4]);
+
+//----------------------------------------------------------------------------------------------------------------------------------
+//fw 0.4.13, signal quality (docs/plans/canfd-eye-render.md section 18): the badge and the detail overlay as data. The texts keep
+//within UI_EYE_Q_MAX characters and the overlay's width in font_2 (checked by host_tests/test_ui.c); eye_view.c only draws them.
+//The badge sits in the top right corner on the third text line (clear of the note, the warning and the legend), right aligned;
+//the overlay is a panel over the plot above the numbers line, clear of the button row. Tones are grades: EYE_Q_GOOD green,
+//EYE_Q_WARN amber, EYE_Q_BAD red, EYE_Q_NONE grey.
+#define UI_EYE_Q_MAX          88
+#define UI_EYE_Q_BADGE_RIGHT  727     //the badge's right edge
+#define UI_EYE_Q_BADGE_Y      83      //its top (the text 2 px lower); 18 px high
+#define UI_EYE_Q_BADGE_H      18
+#define UI_EYE_Q_X            300     //the overlay panel
+#define UI_EYE_Q_Y            104
+#define UI_EYE_Q_W            427
+#define UI_EYE_Q_H            278     //ends at y 381, above the sample point labels (y 390) and the numbers line
+#define UI_EYE_Q_LINE         16
+#define UI_EYE_Q_VAL_X       92       //a metric line: the value starts here (from the panel's left edge), the bar after it, then the grade word
+#define UI_EYE_Q_BAR_X       222
+#define UI_EYE_Q_BAR_W       140
+#define UI_EYE_Q_WORD_X      370
+#define UI_EYE_Q_VAL_W       (UI_EYE_Q_BAR_X - UI_EYE_Q_VAL_X - 6)     //the room for a value
+
+//The badge text into buf (>= 96 bytes): "GOOD - Margin +35%", "Prov. WARN - Width 0.62 UI", "Quality --"; returns the tone (the grade)
+int ui_eye_q_badge(const eye_quality *q, char *buf);
+
+//One metric of the overlay: name, value, the criteria in force, the bar (fill and the two limits as per mille of its length), the
+//tone (the metric's grade), 1 when it decides the grade
+typedef struct
+{
+  char   name[16];
+  char   value[40];
+  char   crit[64];
+  uint8  tone;
+  uint8  deciding;
+  int16  fill_pm, warn_pm, good_pm;      //fill_pm < 0: nothing to show
+} ui_eye_qrow;
+
+void ui_eye_q_row(int metric, const eye_quality *q, ui_eye_qrow *o);
+
+//The overlay's other lines (buf >= 96 bytes), each returns a tone (EYE_Q_* for a grade colour, EYE_Q_NONE for grey)
+int ui_eye_q_title(const eye_quality *q, char *buf);      //"Signal quality" and "provisional: 37 of 100 waveforms"
+int ui_eye_q_levels(const eye_quality *q, char *buf);     //"Levels  Dom 2.37 V  Rec 0.06 V  swing 2.31 V"
+int ui_eye_q_range(const eye_quality *q, char *buf);      //the dominant level against 1.5 .. 3.0 V (a label, never a grade): WARN outside
+int ui_eye_q_count(const eye_quality *q, char *buf);      //"Waveforms 292, mask failed 0 (0.0 %)"
+int ui_eye_q_refl(const eye_refl *r, int k, char *buf);   //k 0 Rec > Dom, 1 Dom > Rec: WARN with a reflection step, GOOD clean, NONE none yet
+int ui_eye_q_refl_note(const eye_refl *r, char *buf);     //"est. reflection distance ~6.0 m (5 ns/m, round trip), not the bus length"; NONE when none
+
+//The overlay panel's rectangle, for the touch (a tap inside it closes it)
+int ui_eye_q_inside(uint32 x, uint32 y);
 
 #endif

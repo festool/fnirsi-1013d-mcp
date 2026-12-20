@@ -444,6 +444,7 @@ void     pc_hal_eye_cfg_set(const eye_cfg *c, uint32_t effects);   //effects EYE
 void     pc_hal_eye_ctrl(uint8_t action);                          //EYE_A_START .. EYE_A_EXIT (status: nothing)
 void     pc_hal_eye_result(eye_result *r);
 const eye_state *pc_hal_eye_state(void);                            //map and column statistics for EYE_READ_MAP
+void     pc_hal_eye_quality_set(uint32_t mask, uint8_t overlay, uint8_t metric, int16_t good, int16_t warn);   //1.38: EYE_QS_* of what to apply
 uint32_t pc_hal_settings_fingerprint(void);      //hash of the capture-relevant UI settings (protocol section 14)
 void     pc_hal_indicator(int state);            //[UI] MCP chip in the top bar: 0 off, 1 on, 2 pulse
 //1.23 (fw 0.2.78): what keeps the UI from yielding to a host request now: 0 nothing (the modal loops leave by their

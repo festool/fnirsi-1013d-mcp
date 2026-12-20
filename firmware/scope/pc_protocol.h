@@ -16,7 +16,7 @@
 #define PC_MAGIC0                 0xA5
 #define PC_MAGIC1                 0x13
 #define PC_PROTO_MAJOR            1
-#define PC_PROTO_MINOR            37   //1.1: GET_STATUS pass times (fw 0.1.1); 1.2: GET_LINK_STATS (fw 0.1.4);
+#define PC_PROTO_MINOR            38   //1.1: GET_STATUS pass times (fw 0.1.1); 1.2: GET_LINK_STATS (fw 0.1.4);
                                         //1.3: shared control, SET_ACQ_STATE, GET_CAPTURE_INFO (fw 0.2.0),
                                         //     SD sector commands (fw 0.2.2); 1.4: EXT trigger (FPGA 0x1533, fw 0.2.9);
                                         //1.5: GET_EVENT_LOG (fw 0.2.12); 1.6: FFT_BENCH (fw 0.2.27);
@@ -88,6 +88,9 @@
                                         //1.37 (canfd-render): SAVE_PICTURE, MENU > Save picture from the host (a
                                         //      BMP of the screen on the card's FAT partition; cap SD_SECTORS, no new
                                         //      cap bit: bits 0-31 are all used)
+                                        //1.38 (canfd-render, fw 0.4.13): EYE_GET_QUALITY 0x0605 / EYE_SET_QUALITY 0x0606 (caps bit 30
+                                        //      CANFD_EYE): the eye's signal quality (grade, metrics, criteria, edge shape)
+                                        //      and the overlay / criteria switches
 
 #define PC_HDR_SIZE               16
 #define PC_CRC_SIZE               4
@@ -141,6 +144,8 @@
 #define PC_CMD_EYE_CTRL           0x0602     //canfd-p4: status / start / pause / reset / exit; answers the result body
 #define PC_CMD_EYE_GET_RESULT     0x0603     //canfd-p4: counters, verdict, eye height / width, TIE, sample-point window
 #define PC_CMD_EYE_READ_MAP       0x0604     //canfd-p4: density map rows (u16) or the column statistics
+#define PC_CMD_EYE_GET_QUALITY    0x0605     //1.38: the signal quality (128 bytes, eye_quality_pack; cap CANFD_EYE)
+#define PC_CMD_EYE_SET_QUALITY    0x0606     //1.38: overlay on / off, one criterion, the criteria back to the table; answers the same body
 #define PC_CMD_ARM                0x0200
 #define PC_CMD_FORCE              0x0201
 #define PC_CMD_STOP               0x0202
