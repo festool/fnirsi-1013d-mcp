@@ -58,7 +58,8 @@ int    ui_fo_row_at(int rtc, uint32 x, uint32 y);    //the row id under a touch,
 #define UI_SET_CLOCK          7
 #define UI_SET_TIME           8
 #define UI_SET_POWERON        9
-#define UI_SET_ROWS           10
+#define UI_SET_UISTYLE        10    //ui-restyle: Stock / Neumorphic (ui_skin_on 0 / 2), runtime, saved in settings word UI_STYLE_WORD
+#define UI_SET_ROWS           11
 
 //Targets that are not rows
 #define UI_SET_BACK           UI_SET_ROWS
@@ -109,7 +110,7 @@ typedef struct
   uint16      y;            //title line top (13 px font)
 } ui_set_group;
 
-#define UI_SET_GROUPS         5
+#define UI_SET_GROUPS         6
 extern const ui_set_row   ui_set_rows[UI_SET_ROWS];
 extern const ui_set_group ui_set_groups[UI_SET_GROUPS];
 
@@ -138,6 +139,7 @@ typedef struct
   uint8 rtc_on;             //onoffRTC
   uint8 hour, minute, day, month, year;   //year 0..99 = 2000..2099
   uint8 boot;               //boot-mode byte
+  uint8 uistyle;            //1 = Neumorphic (ui_skin_on == 2), 0 = Stock
 } ui_set_state;
 
 //State colours: words carry the meaning, the colour the state (docs/ui-guidelines.md section 3)
@@ -148,6 +150,14 @@ typedef struct
 
 //The value text of a row into buf (at least 32 bytes); returns its tone
 int ui_set_value(int row, const ui_set_state *s, char *buf);
+
+//UI style (ui-restyle): the settings record word that keeps the choice. Word 108 is in the OTHER block's spare tail (OTHER_SETTING_OFFSET 80
+//holds 40 words, 28 are used), which no firmware reads or checks: older images ignore it, keep it through their own saves (the work
+//buffer holds the loaded sector) and the checksum stays valid; version and layout are unchanged. 0x5A00 marker (mask 0xFFFE), bit 0 =
+//Neumorphic. A record without the marker (every older one: 0 there) restores the build's default (Stock).
+#define UI_STYLE_WORD         108
+uint16 ui_word_style(int neumorphic);
+int    ui_word_style_restore(uint16 w, int *neumorphic);   //1 when the word is a style word (else *neumorphic untouched)
 
 //Brightness step: 5 per tap, held to 0..100
 uint8 ui_set_step(uint8 v, int up);

@@ -39,6 +39,7 @@
 #include "acq_view.h"
 #include "trig_ui.h"
 #include "disp_rate.h"
+#include "ui_skin.h"
 
 #include <string.h>
 //----------------------------------------------------------------------------------------------------------------------------------
@@ -58,7 +59,7 @@ void scope_setup_main_screen(void)
 //  display_set_screen_buffer(displaybuffer1);
 
   //Setup for clearing top and right menu bars
-  display_set_fg_color(BLACK_COLOR);
+  display_set_fg_color(ui_skin_ground());
 
   //Top bar for the main, channel and trigger menu and information
   display_fill_rect(0, 0, 730, 48);
@@ -66,6 +67,8 @@ void scope_setup_main_screen(void)
 
   //Right bar for control buttons
   display_fill_rect(730, 0, 70, 480);
+  if(ui_skin_on)
+    ui_skin_bars();
 
   //Setup the menu bar on the right side
   scope_setup_right_control_menu();
@@ -332,10 +335,12 @@ void scope_setup_usb_screen(void)
 void scope_setup_right_control_menu(void)
 {
   //Setup for clearing right menu bar
-  display_set_fg_color(BLACK_COLOR);
+  display_set_fg_color(ui_skin_ground());
 
   //Clear the right bar for the control buttons
   display_fill_rect(730, 0, 70, 480);
+  if(ui_skin_on)
+    ui_skin_bars();
 
   //Display the control button
   scope_control_button(0);
@@ -502,8 +507,74 @@ void scope_setup_bottom_file_menu(int mode)
 // Right side bar functions
 //----------------------------------------------------------------------------------------------------------------------------------
 
+#define MIN_(a, b) (((a) < (b)) ? (a) : (b))
+//Skin v2: the right column's keys (pickle's final mock): a raised slate key with a faint group tint, a 16 x 12 functional icon (a bitmap drawn
+//as runs of display_draw_horz_line, event-drawn: the column is outside the 728 x 432 copy rectangle) or an LED dot in its socket at the top,
+//the label under it (16 px, optional 13 px second line). Footprint and hit area are the stock key's: x 739, 51 x 50.
+static const uint16 sk2_ic_ctrl[12] = { 0x0000, 0x1C00, 0x1C00, 0xFFFF, 0x1C00, 0x1C00, 0x0038, 0x0038, 0xFFFF, 0x0038, 0x0038, 0x0000 };
+static const uint16 sk2_ic_wave[12] = { 0xFFFF, 0x8001, 0x8319, 0x84A5, 0x8843, 0x9001, 0xA001, 0x8001, 0x8001, 0x8001, 0xFFFF, 0x0000 };
+static const uint16 sk2_ic_tcur[12] = { 0x0000, 0x1008, 0x1008, 0x1248, 0x1668, 0x17E8, 0x17E8, 0x1668, 0x1248, 0x1008, 0x1008, 0x0000 };
+static const uint16 sk2_ic_vcur[12] = { 0x0000, 0xFFFF, 0x0000, 0x0000, 0x0240, 0x0FE0, 0x0FE0, 0x0240, 0x0000, 0x0000, 0xFFFF, 0x0000 };
+static const uint16 sk2_ic_meas[12] = { 0x0000, 0x0000, 0xFFFF, 0x9249, 0x9249, 0xAAAB, 0x8001, 0x8001, 0x8001, 0xFFFF, 0x0000, 0x0000 };
+static const uint16 sk2_ic_pic[12] = { 0x0000, 0x07C0, 0xFFFF, 0x8001, 0x87E1, 0x8811, 0x8811, 0x8811, 0x87E1, 0x8001, 0xFFFF, 0x0000 };
+
+static void sk2_icon(uint32 x, uint32 y, const uint16 *rows, uint32 colour)
+{
+  uint32 r, c, c0;
+
+  display_set_fg_color(colour);
+
+  for(r = 0; r < 12; r++)
+  {
+    for(c = 0; c < 16; c++)
+    {
+      if(!(rows[r] & (0x8000 >> c)))
+        continue;
+
+      for(c0 = c; (c < 16) && (rows[r] & (0x8000 >> c)); c++);
+
+      display_draw_horz_line(y + r, x + c0, x + c - 1);
+    }
+  }
+}
+
+#define SK2_TONE_CTRL   0x008FB8F0
+#define SK2_TONE_MEAS   0x007FD4E6
+#define SK2_TONE_SAVE   0x00E6C27A
+
+//ky: the key's top; icon (or 0) in `icol`, an LED dot of colour `led` (or 0) instead; l1 / l2 the label lines (l2 may be 0)
+static void sk2_right_key(uint32 ky, int mode, const uint16 *icon, uint32 icol, uint32 tint, uint32 led, const char *l1, const char *l2)
+{
+  uint32 tc = ui_skin_key(739, ky, 51, 50, 9, 3, mode, tint);
+  uint32 w1, w2;
+
+  if(icon)
+    sk2_icon(755, ky + (l2 ? 6 : 8), icon, mode ? BLACK_COLOR : icol);
+  else if(led)
+    ui_skin_dot(764, ky + (l2 ? 12 : 14), led);
+
+  display_set_font(&font_3);
+  display_set_fg_color(tc);
+  w1 = ui_text_width(&font_3, l1);
+  display_text(739 + (48 - MIN_(w1, 48)) / 2, ky + (l2 ? 19 : 25), (int8 *)l1);
+
+  if(l2)
+  {
+    display_set_font(&font_2);
+    display_set_fg_color(mode ? BLACK_COLOR : SK_LABEL);
+    w2 = ui_text_width(&font_2, l2);
+    display_text(739 + (48 - MIN_(w2, 48)) / 2, ky + 31, (int8 *)l2);
+  }
+}
+
 void scope_control_button(int mode)
 {
+  if(ui_skin_on == 2)
+  {
+    sk2_right_key(5, mode, sk2_ic_ctrl, SK2_TONE_CTRL, SK2_TONE_CTRL, 0, "CTRL", 0);
+    return;
+  }
+
   //Check if inactive or active mode
   if(mode == 0)
   {
@@ -517,10 +588,13 @@ void scope_control_button(int mode)
   }
 
   //Draw the body of the button
+  uint32 sk_tc = SK_TXT;
+  if(ui_skin_on) sk_tc = ui_skin_btn(739, 5, 51, 50, 9, 3, mode, 0, 0); else
   display_fill_rounded_rect(739, 5, 51, 50, 2);
 
   //Draw the edge
   display_set_fg_color(LIGHTGREY1_COLOR);
+  if(!ui_skin_on)
   display_draw_rounded_rect(739, 5, 51, 50, 2);
 
   //Check if inactive or active mode
@@ -536,6 +610,7 @@ void scope_control_button(int mode)
   }
 
   //Display the text
+  if(ui_skin_on) display_set_fg_color(sk_tc);
   display_set_font(&font_3);
   display_text(748, 22, "CTRL");
 }
@@ -563,18 +638,29 @@ void scope_run_stop_button(int mode)
   int         act = (view != UI_RUN_STOP) ? 1 : 0;
   const char *s = ui_run_action[act];
 
+  if(ui_skin_on == 2)
+  {
+    sk2_right_key(65, mode, 0, 0, act ? 0x00FF6060 : 0x0050E090, act ? RED_COLOR : GREEN_COLOR, s, 0);
+    scope_run_button_shown = (uint8)view;
+    return;
+  }
+
   display_set_fg_color(mode ? ITEM_ACTIVE_COLOR : act ? RED_COLOR : GREEN_COLOR);
 
   //Draw the body of the button
+  uint32 sk_tc = SK_TXT;
+  if(ui_skin_on) { uint32 c0 = act ? RED_COLOR : GREEN_COLOR; ui_skin_btn(739, 65, 51, 50, 9, 3, mode, ui_skin_gloss_top(c0), ui_skin_gloss_bot(c0)); sk_tc = mode ? ITEM_ACTIVE_COLOR : act ? WHITE_COLOR : BLACK_COLOR; if(ui_skin_on == 2) { ui_skin_led(739 + 14, 65 + 29, 21, c0); sk_tc = mode ? ITEM_ACTIVE_COLOR : ui_skin_state_text(c0); } } else
   display_fill_rounded_rect(739, 65, 51, 50, 2);
 
   //Draw the edge
   display_set_fg_color(0x00505050);
+  if(!ui_skin_on)
   display_draw_rounded_rect(739, 65, 51, 50, 2);
 
   display_set_fg_color((act && !mode) ? WHITE_COLOR : BLACK_COLOR);
+  if(ui_skin_on) display_set_fg_color(sk_tc);
   display_set_font(&font_3);
-  display_text(765 - ui_text_width(&font_3, s) / 2, 65 + (50 - font_3.height) / 2, (int8 *)s);
+  display_text(765 - ui_text_width(&font_3, s) / 2, 65 + ((ui_skin_on == 2) ? 9 : (50 - font_3.height) / 2), (int8 *)s);
   scope_run_button_shown = (uint8)view;
 }
 
@@ -582,6 +668,15 @@ void scope_run_stop_button(int mode)
 
 void scope_auto_set_button(int mode)
 {
+  if(ui_skin_on == 2)
+  {
+    if(PC_AUTOSET_RUNNING())
+      sk2_right_key(425, mode, 0, 0, SK2_TONE_CTRL, 0x0045A0FF, "Auto...", 0);
+    else
+      sk2_right_key(425, mode, 0, 0, SK2_TONE_CTRL, 0x0045A0FF, "AUTO", "SET");
+    return;
+  }
+
   //Check if inactive or active mode
   if(mode == 0)
   {
@@ -595,10 +690,13 @@ void scope_auto_set_button(int mode)
   }
 
   //Draw the body of the button
+  uint32 sk_tc = SK_TXT;
+  if(ui_skin_on) sk_tc = ui_skin_btn(739, 425, 51, 50, 9, 3, mode, 0, 0); else
   display_fill_rounded_rect(739, 425, 51, 50, 2);
 
   //Draw the edge
   display_set_fg_color(0x00505050);
+  if(!ui_skin_on)
   display_draw_rounded_rect(739, 425, 51, 50, 2);
 
   //Check if inactive or active mode
@@ -616,11 +714,13 @@ void scope_auto_set_button(int mode)
   //Display the text; fw 0.2.51: "Auto..." while the spectrum view's Auto runs (a tap cancels it)
   if(PC_AUTOSET_RUNNING())
   {
+    if(ui_skin_on) display_set_fg_color(sk_tc);
     display_set_font(&font_2);
     display_text(739 + (51 - ui_text_width(&font_2, "Auto...")) / 2, 443, "Auto...");
     return;
   }
 
+  if(ui_skin_on) display_set_fg_color(sk_tc);
   display_set_font(&font_3);
   display_text(746, 435, "AUTO");
   display_text(753, 450, "SET");
@@ -643,10 +743,13 @@ void scope_next_wave_button(int mode)
   }
 
   //Draw the body of the button
+  uint32 sk_tc = SK_TXT;
+  if(ui_skin_on) sk_tc = ui_skin_btn(739, 65, 51, 50, 9, 3, mode, 0, 0); else
   display_fill_rounded_rect(739, 65, 51, 50, 2);
 
   //Draw the edge
   display_set_fg_color(0x00505050);
+  if(!ui_skin_on)
   display_draw_rounded_rect(739, 65, 51, 50, 2);
 
   //Check if inactive or active mode
@@ -662,6 +765,7 @@ void scope_next_wave_button(int mode)
   }
 
   //Display the text
+  if(ui_skin_on) display_set_fg_color(sk_tc);
   display_set_font(&font_3);
   display_text(749, 75, "Next");
   display_text(748, 90, "wave");
@@ -684,10 +788,13 @@ void scope_previous_wave_button(int mode)
   }
 
   //Draw the body of the button
+  uint32 sk_tc = SK_TXT;
+  if(ui_skin_on) sk_tc = ui_skin_btn(739, 125, 51, 50, 9, 3, mode, 0, 0); else
   display_fill_rounded_rect(739, 125, 51, 50, 2);
   
   //Draw the edge
   display_set_fg_color(0x00505050);
+  if(!ui_skin_on)
   display_draw_rounded_rect(739, 125, 51, 50, 2);
 
   //Check if inactive or active mode
@@ -703,6 +810,7 @@ void scope_previous_wave_button(int mode)
   }
 
   //Display the text
+  if(ui_skin_on) display_set_fg_color(sk_tc);
   display_set_font(&font_3);
   display_text(749, 135, "Prev");
   display_text(748, 150, "wave");
@@ -712,6 +820,12 @@ void scope_previous_wave_button(int mode)
 
 void scope_t_cursor_button(int mode)
 {
+  if(ui_skin_on == 2)
+  {
+    sk2_right_key(185, mode, sk2_ic_tcur, SK2_TONE_MEAS, SK2_TONE_MEAS, 0, "T CUR", 0);
+    return;
+  }
+
   //Check if inactive or active mode
   if(mode == 0)
   {
@@ -725,10 +839,13 @@ void scope_t_cursor_button(int mode)
   }
 
   //Draw the body of the button
+  uint32 sk_tc = SK_TXT;
+  if(ui_skin_on) sk_tc = ui_skin_btn(739, 185, 51, 50, 9, 3, mode, 0, 0); else
   display_fill_rounded_rect(739, 185, 51, 50, 2);
 
   //Draw the edge
   display_set_fg_color(0x00505050);
+  if(!ui_skin_on)
   display_draw_rounded_rect(739, 185, 51, 50, 2);
 
   //Check if inactive or active mode
@@ -744,6 +861,7 @@ void scope_t_cursor_button(int mode)
   }
 
   //Display the text
+  if(ui_skin_on) display_set_fg_color(sk_tc);
   display_set_font(&font_3);
   display_text(746, 195, "T");
   display_text(765, 195, "CU");
@@ -755,6 +873,12 @@ void scope_t_cursor_button(int mode)
 
 void scope_v_cursor_button(int mode)
 {
+  if(ui_skin_on == 2)
+  {
+    sk2_right_key(245, mode, sk2_ic_vcur, SK2_TONE_MEAS, SK2_TONE_MEAS, 0, "V CUR", 0);
+    return;
+  }
+
   //Check if inactive or active mode
   if(mode == 0)
   {
@@ -768,10 +892,13 @@ void scope_v_cursor_button(int mode)
   }
 
   //Draw the body of the button
+  uint32 sk_tc = SK_TXT;
+  if(ui_skin_on) sk_tc = ui_skin_btn(739, 245, 51, 50, 9, 3, mode, 0, 0); else
   display_fill_rounded_rect(739, 245, 51, 50, 2);
 
   //Draw the edge
   display_set_fg_color(0x00505050);
+  if(!ui_skin_on)
   display_draw_rounded_rect(739, 245, 51, 50, 2);
 
   //Check if inactive or active mode
@@ -787,6 +914,7 @@ void scope_v_cursor_button(int mode)
   }
 
   //Display the text
+  if(ui_skin_on) display_set_fg_color(sk_tc);
   display_set_font(&font_3);
   display_text(746, 255, "V");
   display_text(765, 255, "CU");
@@ -798,6 +926,12 @@ void scope_v_cursor_button(int mode)
 
 void scope_measures_button(int mode)
 {
+  if(ui_skin_on == 2)
+  {
+    sk2_right_key(305, mode, sk2_ic_meas, SK2_TONE_MEAS, SK2_TONE_MEAS, 0, "MEAS", 0);
+    return;
+  }
+
   //Check if inactive or active mode
   if(mode == 0)
   {
@@ -811,10 +945,13 @@ void scope_measures_button(int mode)
   }
 
   //Draw the body of the button
+  uint32 sk_tc = SK_TXT;
+  if(ui_skin_on) sk_tc = ui_skin_btn(739, 305, 51, 50, 9, 3, mode, 0, 0); else
   display_fill_rounded_rect(739, 305, 51, 50, 2);
 
   //Draw the edge
   display_set_fg_color(0x00505050);
+  if(!ui_skin_on)
   display_draw_rounded_rect(739, 305, 51, 50, 2);
 
   //Check if inactive or active mode
@@ -830,6 +967,7 @@ void scope_measures_button(int mode)
   }
 
   //Display the text
+  if(ui_skin_on) display_set_fg_color(sk_tc);
   display_set_font(&font_3);
   display_text(746, 315, "MEAS");
   display_text(746, 330, "URES");
@@ -839,6 +977,12 @@ void scope_measures_button(int mode)
 
 void scope_save_picture_button(int mode)
 {
+  if(ui_skin_on == 2)
+  {
+    sk2_right_key(365, mode, sk2_ic_pic, SK2_TONE_SAVE, SK2_TONE_SAVE, 0, "SAVE", "PIC");
+    return;
+  }
+
   //Check if inactive or active mode
   if(mode == 0)
   {
@@ -852,10 +996,13 @@ void scope_save_picture_button(int mode)
   }
 
   //Draw the body of the button
+  uint32 sk_tc = SK_TXT;
+  if(ui_skin_on) sk_tc = ui_skin_btn(739, 365, 51, 50, 9, 3, mode, 0, 0); else
   display_fill_rounded_rect(739, 365, 51, 50, 2);
 
   //Draw the edge
   display_set_fg_color(0x00505050);
+  if(!ui_skin_on)
   display_draw_rounded_rect(739, 365, 51, 50, 2);
 
   //Check if inactive or active mode
@@ -871,6 +1018,7 @@ void scope_save_picture_button(int mode)
   }
 
   //Display the text
+  if(ui_skin_on) display_set_fg_color(sk_tc);
   display_set_font(&font_3);
   display_text(746, 375, "SAVE");
   display_text(753, 390, "PIC");
@@ -880,6 +1028,12 @@ void scope_save_picture_button(int mode)
 
 void scope_save_wave_button(int mode)
 {
+  if(ui_skin_on == 2)
+  {
+    sk2_right_key(125, mode, sk2_ic_wave, SK2_TONE_SAVE, SK2_TONE_SAVE, 0, "SAVE", "WAVE");
+    return;
+  }
+
   //Check if inactive or active mode
   if(mode == 0)
   {
@@ -893,10 +1047,13 @@ void scope_save_wave_button(int mode)
   }
 
   //Draw the body of the button
+  uint32 sk_tc = SK_TXT;
+  if(ui_skin_on) sk_tc = ui_skin_btn(739, 125, 51, 50, 9, 3, mode, 0, 0); else
   display_fill_rounded_rect(739, 125, 51, 50, 2);
 
   //Draw the edge
   display_set_fg_color(0x00505050);
+  if(!ui_skin_on)
   display_draw_rounded_rect(739, 125, 51, 50, 2);
 
   //Check if inactive or active mode
@@ -912,6 +1069,7 @@ void scope_save_wave_button(int mode)
   }
 
   //Display the text
+  if(ui_skin_on) display_set_fg_color(sk_tc);
   display_set_font(&font_3);
   display_text(746, 135, "SAVE");
   display_text(746, 150, "WAVE");
@@ -934,10 +1092,13 @@ void scope_delete_wave_button(int mode)
   }
 
   //Draw the body of the button
+  uint32 sk_tc = SK_TXT;
+  if(ui_skin_on) sk_tc = ui_skin_btn(739, 425, 51, 50, 9, 3, mode, 0, 0); else
   display_fill_rounded_rect(739, 425, 51, 50, 2);
 
   //Draw the edge
   display_set_fg_color(0x00505050);
+  if(!ui_skin_on)
   display_draw_rounded_rect(739, 425, 51, 50, 2);
 
   //Check if inactive or active mode
@@ -953,6 +1114,7 @@ void scope_delete_wave_button(int mode)
   }
 
   //Display the text
+  if(ui_skin_on) display_set_fg_color(sk_tc);
   display_set_font(&font_3);
   display_text(745, 436, "Delete");
   display_text(748, 449, "wave");
@@ -975,10 +1137,13 @@ void scope_50_percent_trigger_button(int mode)
   }
 
   //Draw the body of the button
+  uint32 sk_tc = SK_TXT;
+  if(ui_skin_on) sk_tc = ui_skin_btn(739, 425, 51, 50, 9, 3, mode, 0, 0); else
   display_fill_rounded_rect(739, 425, 51, 50, 2);
 
   //Draw the edge
   display_set_fg_color(0x00505050);
+  if(!ui_skin_on)
   display_draw_rounded_rect(739, 425, 51, 50, 2);
 
   //Check if inactive or active mode
@@ -994,6 +1159,7 @@ void scope_50_percent_trigger_button(int mode)
   }
 
   //Display the text
+  if(ui_skin_on) display_set_fg_color(sk_tc);
   display_set_font(&font_3);
   display_text(753, 435, "50%");//752 436
   display_text(749, 450, "TRIG");//449
@@ -1016,10 +1182,13 @@ void scope_show_grid_button(int mode)
   }
 
   //Draw the body of the button
+  uint32 sk_tc = SK_TXT;
+  if(ui_skin_on) sk_tc = ui_skin_btn(739, 425, 51, 50, 9, 3, mode, 0, 0); else
   display_fill_rounded_rect(739, 425, 51, 50, 2);
 
   //Draw the edge
   display_set_fg_color(0x00505050);
+  if(!ui_skin_on)
   display_draw_rounded_rect(739, 425, 51, 50, 2);
 
   //Check if inactive or active mode
@@ -1035,6 +1204,7 @@ void scope_show_grid_button(int mode)
   }
 
   //Display the text
+  if(ui_skin_on) display_set_fg_color(sk_tc);
   display_set_font(&font_3);
   display_text(746, 436, "Show");
   display_text(752, 449, "grid");
@@ -1056,10 +1226,13 @@ void scope_next_cal_button(int mode)
   }
 
   //Draw the body of the button
+  uint32 sk_tc = SK_TXT;
+  if(ui_skin_on) sk_tc = ui_skin_btn(739, 425, 51, 50, 9, 3, mode, 0, 0); else
   display_fill_rounded_rect(739, 425, 51, 50, 2);
 
   //Draw the edge
   display_set_fg_color(0x00505050);
+  if(!ui_skin_on)
   display_draw_rounded_rect(739, 425, 51, 50, 2);
 
   //Check if inactive or active mode
@@ -1075,6 +1248,7 @@ void scope_next_cal_button(int mode)
   }
 
   //Display the text
+  if(ui_skin_on) display_set_fg_color(sk_tc);
   display_set_font(&font_3);
   display_text(748, 436, "Next");
   display_text(752, 449, "page");
@@ -1096,10 +1270,13 @@ void scope_end_cal_button(int mode)
   }
 
   //Draw the body of the button
+  uint32 sk_tc = SK_TXT;
+  if(ui_skin_on) sk_tc = ui_skin_btn(739, 425, 51, 50, 9, 3, mode, 0, 0); else
   display_fill_rounded_rect(739, 425, 51, 50, 2);
 
   //Draw the edge
   display_set_fg_color(0x00505050);
+  if(!ui_skin_on)
   display_draw_rounded_rect(739, 425, 51, 50, 2);
 
   //Check if inactive or active mode
@@ -1115,6 +1292,7 @@ void scope_end_cal_button(int mode)
   }
 
   //Display the text
+  if(ui_skin_on) display_set_fg_color(sk_tc);
   display_set_font(&font_3);
   display_text(751, 436, "END");    //748
   display_text(752, 449, "cal.");
@@ -1138,10 +1316,13 @@ void scope_channel_sensitivity_control(PCHANNELSETTINGS settings, int type, int 
   }
 
   //Top button
+  uint32 sk_tc = SK_TXT;
+  if(ui_skin_on) sk_tc = ui_skin_btn(739, settings->voltdivypos, 51, 50, 9, 3, mode, 0, 0); else
   display_fill_rounded_rect(739, settings->voltdivypos, 51, 50, 2);
   
   //Draw the edge
   display_set_fg_color(0x00505050);
+  if(!ui_skin_on)
   display_draw_rounded_rect(739, settings->voltdivypos, 51, 50, 2);
 
   //Check if V- is active or inactive
@@ -1160,13 +1341,17 @@ void scope_channel_sensitivity_control(PCHANNELSETTINGS settings, int type, int 
   y = settings->voltdivypos + 86;
   
   //Bottom button
+  sk_tc = SK_TXT;
+  if(ui_skin_on) sk_tc = ui_skin_btn(739, y, 51, 50, 9, 3, mode, 0, 0); else
   display_fill_rounded_rect(739, y, 51, 50, 2);
 
   //Draw the edge
   display_set_fg_color(0x00505050);
+  if(!ui_skin_on)
   display_draw_rounded_rect(739, y, 51, 50, 2);
   
   //Display V+ and V- the text in larger font
+  if(ui_skin_on) display_set_fg_color(sk_tc);
   display_set_font(&font_0);
   
   //Check if V+ is active or inactive
@@ -1205,6 +1390,7 @@ void scope_channel_sensitivity_control(PCHANNELSETTINGS settings, int type, int 
 
   //Display the channel identifier in black
   display_set_fg_color(BLACK_COLOR);
+  if(ui_skin_on) display_set_fg_color(sk_tc);
   display_set_font(&font_2);
   display_text(754, settings->voltdivypos + 61, settings->buttontext);
 }
@@ -1680,6 +1866,28 @@ void scope_bmp_next_button(int mode)
 
 void scope_menu_button(int mode)
 {
+  if(ui_skin_on)
+  {
+    uint32 tc, yo = (ui_skin_on == 2) ? 1 : 0;
+
+    if(ui_skin_on == 2)
+    {
+      display_set_fg_color(SK2_GROUND);
+      display_fill_rect(MENU_BUTTON_XPOS, 1, MENU_BUTTON_WIDTH + 3, 43);
+      tc = ui_skin_btn(MENU_BUTTON_XPOS, SK2_TOP_Y, MENU_BUTTON_WIDTH, SK2_TOP_H, 8, 3, mode, SK_NAVY_T, SK_NAVY_B);
+    }
+    else
+      tc = ui_skin_btn(MENU_BUTTON_XPOS, MENU_BUTTON_YPOS, MENU_BUTTON_WIDTH, MENU_BUTTON_HEIGHT, 8, 3, mode, SK_NAVY_T, SK_NAVY_B);
+
+    display_set_fg_color(tc);
+    display_fill_rect(MENU_BUTTON_XPOS+8,  MENU_BUTTON_YPOS+11+yo, 15, 3);
+    display_fill_rect(MENU_BUTTON_XPOS+8,  MENU_BUTTON_YPOS+16+yo, 15, 3);
+    display_fill_rect(MENU_BUTTON_XPOS+8,  MENU_BUTTON_YPOS+21+yo, 15, 3);
+    display_set_font(&font_3);
+    display_text(MENU_BUTTON_XPOS+29, MENU_BUTTON_YPOS+9+yo, "MENU");
+    return;
+  }
+
   //Check if inactive or active
   if(mode == 0)
   {
@@ -1766,6 +1974,25 @@ void scope_main_return_button(int mode)
 //touched (mode 2). 1.00o5 drew it from its max-light flag (mode 0 / 1).
 void scope_maxlight_item(int mode)
 {
+   if(ui_skin_on)
+   {
+     uint32 yo = (ui_skin_on == 2) ? 1 : 0;
+
+     if(ui_skin_on == 2)
+     {
+       display_set_fg_color(SK2_GROUND);
+       display_fill_rect(MAXLIGHT_BUTTON_XPOS - 1, 1, MAXLIGHT_BUTTON_WIDTH + 4, 43);
+       ui_skin_btn(MAXLIGHT_BUTTON_XPOS, SK2_TOP_Y, MAXLIGHT_BUTTON_WIDTH, SK2_TOP_H, 8, 3, mode == 2, 0, 0);
+     }
+     else
+     ui_skin_btn(MAXLIGHT_BUTTON_XPOS, MAXLIGHT_BUTTON_YPOS, MAXLIGHT_BUTTON_WIDTH, MAXLIGHT_BUTTON_HEIGHT, 8, 3, mode == 2, 0x00394553, 0x00394553);
+     display_set_fg_color((mode == 2) ? MAGENTA_COLOR : (scopesettings.screenbrightness >= UI_BRIGHT_MAX) ? YELLOW_COLOR : WHITE_COLOR);
+     display_set_bg_color((ui_skin_on == 2) ? (mode == 2 ? 0x00B4BDC8 : 0x0039424D) : 0x00394553);
+     display_copy_icon_use_colors(light_icon, MAXLIGHT_BUTTON_XPOS+8, MAXLIGHT_BUTTON_YPOS+6+yo, 24, 24);
+     display_set_bg_color(BLACK_COLOR);
+     return;
+   }
+
    //Draw the black background
    display_set_fg_color(BLACK_COLOR);
    display_fill_rounded_rect(MAXLIGHT_BUTTON_XPOS, MAXLIGHT_BUTTON_YPOS, MAXLIGHT_BUTTON_WIDTH, MAXLIGHT_BUTTON_HEIGHT, 2); 
@@ -1822,6 +2049,29 @@ void scope_run_stop_text(void)
   display_set_fg_color((view == UI_RUN_STOP) ? RED_COLOR : (view == UI_RUN_WAIT) ? ORANGE_COLOR : GREEN_COLOR);
 
   //Fill the box
+  if(ui_skin_on)
+  {
+    uint32 c0 = (view == UI_RUN_STOP) ? RED_COLOR : (view == UI_RUN_WAIT) ? ORANGE_COLOR : GREEN_COLOR;
+
+    display_set_fg_color(ui_skin_ground());
+    display_fill_rect(RUN_STOP_TEXT_XPOS - 1, RUN_STOP_TEXT_YPOS - 1, RUN_STOP_TEXT_WIDTH + 2, RUN_STOP_TEXT_HEIGHT + 2);
+    if(ui_skin_on == 2)
+    {
+      //A taller key (y 9..34, centred in the bar): the state word over a socketed LED, the pair centred in the key
+      display_set_fg_color(SK2_GROUND);
+      display_fill_rect(RUN_STOP_TEXT_XPOS - 3, 1, RUN_STOP_TEXT_WIDTH + 6, 43);
+      ui_skin_btn(RUN_STOP_TEXT_XPOS, 9, RUN_STOP_TEXT_WIDTH, 26, 7, 2, 0, 0, 0);
+      ui_skin_led(RUN_STOP_TEXT_XPOS + 8, 9 + 17, RUN_STOP_TEXT_WIDTH - 18, c0);
+      display_set_font(&font_3);
+      display_set_fg_color(ui_skin_state_text(c0));
+      display_text(RUN_STOP_TEXT_XPOS + (RUN_STOP_TEXT_WIDTH - ui_text_width(&font_3, ui_run_chip[view])) / 2, 9 + 2, (int8 *)ui_run_chip[view]);
+      scope_run_chip_shown = (uint8)view;
+      PC_TOPBAR_DRAWN();
+      return;
+    }
+    ui_skin_btn(RUN_STOP_TEXT_XPOS, RUN_STOP_TEXT_YPOS, RUN_STOP_TEXT_WIDTH, RUN_STOP_TEXT_HEIGHT, 6, 1, 0, ui_skin_gloss_top(c0), ui_skin_gloss_bot(c0));
+  }
+  else
   display_fill_rounded_rect(RUN_STOP_TEXT_XPOS, RUN_STOP_TEXT_YPOS, RUN_STOP_TEXT_WIDTH, RUN_STOP_TEXT_HEIGHT, 2);
 
   //Select the font for the text
@@ -1842,6 +2092,12 @@ void scope_run_stop_text(void)
 //chip is touched (1.00o5's active look), grey otherwise.
 static void scope_chip(uint32 x, uint32 block_w, uint32 w, uint32 block, int active)
 {
+  if(ui_skin_on)
+  {
+    ui_skin_chip(x, CH_BUTTON_YPOS, w, CH_BUTTON_HEIGHT, block_w, block, active);
+    return;
+  }
+
   display_set_fg_color(active ? WHITE_COLOR : LIGHTGREY_COLOR);
   display_fill_rounded_rect(x, CH_BUTTON_YPOS, w, CH_BUTTON_HEIGHT, 2);
 
@@ -1856,7 +2112,7 @@ void scope_channel_settings(PCHANNELSETTINGS settings, int mode)
   uint32 block;
 
   //Clear the area first
-  display_set_fg_color(BLACK_COLOR);
+  display_set_fg_color(ui_skin_ground());
   display_fill_rounded_rect(settings->buttonxpos, CH_BUTTON_YPOS, CH_BUTTON_BG_WIDTH, CH_BUTTON_BG_HEIGHT, 2);
 
   //Block colour: grey while the channel is off (light grey touched), the channel colour while on (black when inverted),
@@ -1887,8 +2143,10 @@ void scope_channel_settings(PCHANNELSETTINGS settings, int mode)
     display_set_fg_color(WHITE_COLOR);
   }
 
-  //Display the channel identifier text
-  display_text(settings->buttonxpos + 5, CH_BUTTON_YPOS + 11, settings->buttontext);
+  //Display the channel identifier text (skin v2: the name sits on the dark pad in the channel's LED colour)
+  if(ui_skin_on == 2)
+    display_set_fg_color(mode ? BLACK_COLOR : ui_skin_led_text(block));
+  display_text(settings->buttonxpos + 5, CH_BUTTON_YPOS + ((ui_skin_on == 2) ? 4 : 11), settings->buttontext);
 
   //Check if inactive or active
   if(mode == 0)
@@ -2022,23 +2280,27 @@ void scope_acqusition_settings(int mode)
   acq_chip_drawn = scope_acq_chip_key();
 
   //Clear the area first
-  display_set_fg_color(BLACK_COLOR);
+  display_set_fg_color(ui_skin_ground());
   display_fill_rounded_rect(ACQ_BUTTON_XPOS, ACQ_BUTTON_YPOS, ACQ_BUTTON_BG_WIDTH, ACQ_BUTTON_BG_HEIGHT, 2);
 
   //fw 0.2.56: the chip construction. Block: green for the short time bases, orange in roll mode, magenta while touched
+  ui_skin_chip_noled = !bode_view_active() && (ui_acq_chip_line2(scopesettings.long_mode, scopesettings.average_mode) != 0);
   scope_chip(ACQ_BUTTON_XPOS, ACQ_BUTTON_WIDTH, ACQ_BUTTON_BG_WIDTH,
              mode ? MAGENTA_COLOR : scopesettings.long_mode ? ORANGE_COLOR : GREEN_COLOR, mode != 0);
+  ui_skin_chip_noled = 0;
 
   //Select the font for the text
   display_set_font(&font_2);
 
-  //Black text in the block, white while touched
+  //Black text in the block, white while touched (skin v2: the mode's LED colour on the dark pad)
   display_set_fg_color(mode ? WHITE_COLOR : BLACK_COLOR);
+  if(ui_skin_on == 2)
+    display_set_fg_color(mode ? BLACK_COLOR : ui_skin_led_text(scopesettings.long_mode ? ORANGE_COLOR : GREEN_COLOR));
 
   //fw 0.2.71 (bode-ui.md 7): in Frequency response the sweep sets the rate for each point: "ACQ" and "Set by / the sweep"
   if(bode_view_active())
   {
-    display_text(ACQ_BUTTON_XPOS + 4, ACQ_BUTTON_YPOS + 11, "ACQ");
+    display_text(ACQ_BUTTON_XPOS + 4, ACQ_BUTTON_YPOS + ((ui_skin_on == 2) ? 4 : 11), "ACQ");
     display_set_fg_color(mode ? BLACK_COLOR : WHITE_COLOR);
     display_text(ACQ_BUTTON_XPOS + BU_ACQ_CHIP_TEXT_X, ACQ_BUTTON_YPOS + 3, (int8 *)bu_acq_chip[0]);
     display_text(ACQ_BUTTON_XPOS + BU_ACQ_CHIP_TEXT_X, ACQ_BUTTON_YPOS + 19, (int8 *)bu_acq_chip[1]);
@@ -2047,7 +2309,7 @@ void scope_acqusition_settings(int mode)
 
   //The chip's words (ui_acq_chip_line2): "ACQ" alone, or over the mode's second line centred in the block
   line2 = ui_acq_chip_line2(scopesettings.long_mode, scopesettings.average_mode);
-  display_text(ACQ_BUTTON_XPOS + 4, ACQ_BUTTON_YPOS + (line2 ? 3 : 11), "ACQ");
+  display_text(ACQ_BUTTON_XPOS + 4, ACQ_BUTTON_YPOS + (line2 ? 3 : (ui_skin_on == 2) ? 4 : 11), "ACQ");
 
   if(line2)
     display_text(ACQ_BUTTON_XPOS + (ACQ_BUTTON_WIDTH - ui_text_width(&font_2, line2)) / 2, ACQ_BUTTON_YPOS + 17, (int8 *)line2);
@@ -2214,6 +2476,33 @@ void system_reset(void)
 
 void scope_move_speed(int mode)
 {
+  if(ui_skin_on)
+  {
+    uint32 tc, yo = 0;
+
+    if(ui_skin_on == 2)
+    {
+      //Tall key like the chips; the speed is a value: it sits in a recessed well carved into the key, the label stays on the face
+      yo = 1;
+      display_set_fg_color(SK2_GROUND);
+      display_fill_rect(MOVE_FAST_BUTTON_XPOS - 1, 1, MOVE_FAST_BUTTON_WIDTH + 4, 43);
+      tc = ui_skin_btn(MOVE_FAST_BUTTON_XPOS, SK2_TOP_Y, MOVE_FAST_BUTTON_WIDTH, SK2_TOP_H, 8, 2, mode, 0, 0);
+      ui_skin_value_well(MOVE_FAST_BUTTON_XPOS + 4, MOVE_FAST_BUTTON_YPOS + 17, MOVE_FAST_BUTTON_WIDTH - 10, 16, mode);
+      if(mode) tc = BLACK_COLOR;
+    }
+    else
+      tc = ui_skin_btn(MOVE_FAST_BUTTON_XPOS, MOVE_FAST_BUTTON_YPOS, MOVE_FAST_BUTTON_WIDTH, MOVE_FAST_BUTTON_HEIGHT, 8, 2, mode, SK_NAVY_T, SK_NAVY_B);
+
+    display_set_fg_color(tc);
+    display_set_font(&font_3);
+    display_text(MOVE_FAST_BUTTON_XPOS+6, MOVE_FAST_BUTTON_YPOS+1+yo, "Move");
+    if(scopesettings.movespeed == 0)
+      display_text(MOVE_FAST_BUTTON_XPOS+12, MOVE_FAST_BUTTON_YPOS+16+(yo ? 1 : 0), "fast");
+    else
+      display_text(MOVE_FAST_BUTTON_XPOS+9, MOVE_FAST_BUTTON_YPOS+16+(yo ? 1 : 0), "slow");
+    return;
+  }
+
   //Check if inactive or active
   if(mode == 0)
   {
@@ -2274,7 +2563,7 @@ void scope_trigger_settings(int mode)
   int8 *modetext = 0;
 
   //Clear the area first light gray
-  display_set_fg_color(BLACK_COLOR); //LIGHTGREY_COLOR       
+  display_set_fg_color(ui_skin_ground()); //LIGHTGREY_COLOR       
   display_fill_rounded_rect(TRIGGER_BUTTON_XPOS, TRIGGER_BUTTON_YPOS, TRIGGER_BUTTON_BG_WIDTH, TRIGGER_BUTTON_BG_HEIGHT, 2);
 
   //fw 0.2.56: the chip construction (one grey box behind the green block, no notch; it had its own rounded box before).
@@ -2286,9 +2575,11 @@ void scope_trigger_settings(int mode)
 
   //"T" and the edge symbol in the box colour: dark grey on the block, white while touched
   display_set_fg_color(mode ? WHITE_COLOR : LIGHTGREY_COLOR);
+  if(ui_skin_on == 2)
+    display_set_fg_color(mode ? BLACK_COLOR : ui_skin_led_text(TRIGGER_COLOR));
 
   //Display the channel identifier text
-  display_text(TRIGGER_BUTTON_XPOS+12, TRIGGER_BUTTON_YPOS+10, "T");
+  display_text(TRIGGER_BUTTON_XPOS+12, TRIGGER_BUTTON_YPOS+((ui_skin_on == 2) ? 3 : 10), "T");
 
   //Check if inactive or active
   if(mode == 0)
@@ -2352,7 +2643,7 @@ void scope_trigger_settings(int mode)
       }
 
       //Fill the channel background
-      display_fill_rounded_rect(TRIGGER_BUTTON_XPOS+35, TRIGGER_BUTTON_YPOS+19, 28, 14, 2);
+      if(ui_skin_on != 2) display_fill_rounded_rect(TRIGGER_BUTTON_XPOS+35, TRIGGER_BUTTON_YPOS+19, 28, 14, 2);
 
       //Check if inactive or active
       if(mode == 0)
@@ -2367,6 +2658,7 @@ void scope_trigger_settings(int mode)
       }
 
       //Display the text
+      if(ui_skin_on == 2) display_set_fg_color(mode ? BLACK_COLOR : CHANNEL1_COLOR);
       display_text(TRIGGER_BUTTON_XPOS+39, TRIGGER_BUTTON_YPOS+19, "CH1");//598
       break;
   //****************************************************************************
@@ -2385,7 +2677,7 @@ void scope_trigger_settings(int mode)
       }
 
       //Fill the channel background
-      display_fill_rounded_rect(TRIGGER_BUTTON_XPOS+35, TRIGGER_BUTTON_YPOS+19, 28, 14, 2);
+      if(ui_skin_on != 2) display_fill_rounded_rect(TRIGGER_BUTTON_XPOS+35, TRIGGER_BUTTON_YPOS+19, 28, 14, 2);
 
       //Check if inactive or active
       if(mode == 0)
@@ -2400,6 +2692,7 @@ void scope_trigger_settings(int mode)
       }
 
       //Display the text
+      if(ui_skin_on == 2) display_set_fg_color(mode ? BLACK_COLOR : CHANNEL2_COLOR);
       display_text(TRIGGER_BUTTON_XPOS+39, TRIGGER_BUTTON_YPOS+19, "CH2");
       break;
   //****************************************************************************    
@@ -2418,7 +2711,7 @@ void scope_trigger_settings(int mode)
       }
 
       //Fill the channel background
-      display_fill_rounded_rect(TRIGGER_BUTTON_XPOS+35, TRIGGER_BUTTON_YPOS+19, 28, 14, 2);
+      if(ui_skin_on != 2) display_fill_rounded_rect(TRIGGER_BUTTON_XPOS+35, TRIGGER_BUTTON_YPOS+19, 28, 14, 2);
 
       //Check if inactive or active
       if(mode == 0)
@@ -2433,6 +2726,7 @@ void scope_trigger_settings(int mode)
       }
 
       //Display the text
+      if(ui_skin_on == 2) display_set_fg_color(mode ? BLACK_COLOR : ORANGE_COLOR);
       display_text(TRIGGER_BUTTON_XPOS+40, TRIGGER_BUTTON_YPOS+19, "EXT");
       break;
   }
@@ -2449,7 +2743,7 @@ void scope_generator_settings(int mode)
   int tone;
 
   //Clear the area first light gray
-  display_set_fg_color(BLACK_COLOR); //LIGHTGREY_COLOR  
+  display_set_fg_color(ui_skin_ground()); //LIGHTGREY_COLOR  
  //display_set_fg_color(LIGHTGREY_COLOR); //LIGHTGREY_COLOR    
   display_fill_rounded_rect(GEN_BUTTON_XPOS, GEN_BUTTON_YPOS, GEN_BUTTON_BG_WIDTH, GEN_BUTTON_BG_HEIGHT, 2); //BGW 62
 
@@ -2499,6 +2793,22 @@ void scope_generator_settings(int mode)
   }
     
   //Fill the settings background
+  if(ui_skin_on)
+  {
+    if(ui_skin_on == 2)   //tall key like the chips; both lines are values: one recessed well in the key
+    {
+      display_set_fg_color(SK2_GROUND);
+      display_fill_rect(GEN_BUTTON_XPOS - 1, 1, GEN_BUTTON_BG_WIDTH + 3, 43);
+      if(mode)
+        ui_skin_inset(GEN_BUTTON_XPOS, SK2_TOP_Y, GEN_BUTTON_BG_WIDTH - 2, SK2_TOP_H - 2, 5, 0x00D6DCE3, 0x00B4BDC8);
+      else
+        ui_skin_raised(GEN_BUTTON_XPOS, SK2_TOP_Y, GEN_BUTTON_BG_WIDTH, SK2_TOP_H, 5, 2, SK2_FACE_T, SK2_FACE_B, SK2_GROUND);
+      ui_skin_value_well(GEN_BUTTON_XPOS + 3, SK2_TOP_Y + 1, GEN_BUTTON_BG_WIDTH - 9, SK2_TOP_H - 6, mode);
+    }
+    else
+    ui_skin_raised(GEN_BUTTON_XPOS, GEN_BUTTON_YPOS, GEN_BUTTON_BG_WIDTH, 35, 4, 2, mode ? 0x00D6DCE3 : SK_FACE_T, mode ? 0x00B4BDC8 : SK_FACE_B, SK_BG);
+  }
+  else
   display_fill_rounded_rect(GEN_BUTTON_XPOS, GEN_BUTTON_YPOS, GEN_BUTTON_BG_WIDTH, 35, 2);//28+33=61/
   //display_fill_rounded_rect(GEN_BUTTON_XPOS+GEN_BUTTON_WIDTH, GEN_BUTTON_YPOS, 33, 35, 2);//28+33=61
   
@@ -2554,11 +2864,17 @@ void scope_generator_settings(int mode)
   if((tone || fpgasettings.gen_enable)&&(!mode))
   {
     display_set_fg_color(GREEN_COLOR);
+    if(ui_skin_on)
+      ui_skin_outline(GEN_BUTTON_XPOS, (ui_skin_on == 2) ? SK2_TOP_Y : GEN_BUTTON_YPOS, GEN_BUTTON_BG_WIDTH - 2, (ui_skin_on == 2) ? SK2_TOP_H - 2 : GEN_BUTTON_BG_HEIGHT - 2, (ui_skin_on == 2) ? 5 : 4, GREEN_COLOR, GREEN_COLOR);
+    else
     display_draw_rounded_rect(GEN_BUTTON_XPOS, GEN_BUTTON_YPOS, GEN_BUTTON_BG_WIDTH, GEN_BUTTON_BG_HEIGHT, 2);
   }
   else if((!fpgasettings.gen_enable)&&(!mode))
   {
     display_set_fg_color(RED_COLOR);
+    if(ui_skin_on)
+      ui_skin_outline(GEN_BUTTON_XPOS, (ui_skin_on == 2) ? SK2_TOP_Y : GEN_BUTTON_YPOS, GEN_BUTTON_BG_WIDTH - 2, (ui_skin_on == 2) ? SK2_TOP_H - 2 : GEN_BUTTON_BG_HEIGHT - 2, (ui_skin_on == 2) ? 5 : 4, RED_COLOR, RED_COLOR);
+    else
     display_draw_rounded_rect(GEN_BUTTON_XPOS, GEN_BUTTON_YPOS, GEN_BUTTON_BG_WIDTH, GEN_BUTTON_BG_HEIGHT, 2);
   }
   
@@ -2628,7 +2944,7 @@ void scope_battery_status(void)
   display_set_screen_buffer(displaybuffertmp);//1
 
   //Clear the background
-  display_set_fg_color(BLACK_COLOR);
+  display_set_fg_color(ui_skin_ground());
   display_fill_rect(701, 5, 25, 13);//700 5 26 13
 
   //Draw an empty battery symbol in white
@@ -7380,6 +7696,10 @@ static void scope_slider_envelope(PCHANNELSETTINGS s, uint32 full, uint32 dim, i
 void scope_draw_slider_row(void)
 {
   int32 sx, sw;
+
+  //Skin v2: the track a deep slate well, the window box a light slate line
+  sov_track_color = (ui_skin_on == 2) ? SK2_RIM_DK : BLACK_COLOR;
+  sov_window_color = (ui_skin_on == 2) ? 0x008A98AB : WHITE_COLOR;
 
   sov_draw_row();
 

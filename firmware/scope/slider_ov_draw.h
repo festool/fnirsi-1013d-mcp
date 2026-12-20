@@ -9,6 +9,8 @@
 #include "types.h"
 #include "slider_ov.h"
 
+extern uint32 sov_track_color, sov_window_color;
+
 //The row black (y 452..471 over x 2..727)
 void sov_draw_row(void);
 

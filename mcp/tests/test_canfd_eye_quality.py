@@ -44,7 +44,7 @@ def eye_cli(tmp_path_factory) -> Path:
 @pytest.fixture(scope="module")
 def eye_shot(tmp_path_factory) -> Path:
     out = tmp_path_factory.mktemp("eyeshot") / "eye_shot"
-    srcs = ["display_lib.c", "sin_cos_math.c", "ui_eye.c", "eye_core.c", "ui_fmt.c", "spec_fmt.c", "font_2.c",
+    srcs = ["display_lib.c", "ui_skin.c", "sin_cos_math.c", "ui_eye.c", "eye_core.c", "ui_fmt.c", "spec_fmt.c", "font_2.c",
             "font_3.c", "font_5.c"]
     r = subprocess.run([_cc(), "-std=c99", "-O2", "-w", f"-I{SCOPE}", f"-I{SCOPE / 'host_tests'}", "-o", str(out),
                         str(SCOPE / "host_tests" / "eye_shot.c"), *[str(SCOPE / s) for s in srcs], "-lm"],

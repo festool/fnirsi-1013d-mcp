@@ -1462,6 +1462,27 @@ static void test_settings_values(void)
   s.autoset_new = 1;
   T_STR(val(UI_SET_AUTOSET, &s, UI_SET_T_ON), "improved");
 
+  //UI style row (prototype): Stock / Neumorphic, and the word 108 codec (marker 0x5A00 + bit 0; anything else is not a style word)
+  T_STR(val(UI_SET_UISTYLE, &s, UI_SET_T_ON), "Stock");
+  s.uistyle = 1;
+  T_STR(val(UI_SET_UISTYLE, &s, UI_SET_T_ON), "Neumorphic");
+  {
+    int n = 7;
+
+    T_EQ(ui_word_style(0), 0x5A00);
+    T_EQ(ui_word_style(1), 0x5A01);
+    T_EQ(ui_word_style_restore(0x5A01, &n), 1);
+    T_EQ(n, 1);
+    T_EQ(ui_word_style_restore(0x5A00, &n), 1);
+    T_EQ(n, 0);
+    n = 7;
+    T_EQ(ui_word_style_restore(0x0000, &n), 0);      //an image that never wrote the word (the zero it saved)
+    T_EQ(ui_word_style_restore(0xFFFF, &n), 0);
+    T_EQ(ui_word_style_restore(0x5A02, &n), 0);
+    T_EQ(ui_word_style_restore(0x5B01, &n), 0);
+    T_EQ(n, 7);
+  }
+
   T_STR(val(UI_SET_STAMP, &s, UI_SET_T_OFF), "nothing");
   s.stamp = 1;
   T_STR(val(UI_SET_STAMP, &s, UI_SET_T_ON), "time");

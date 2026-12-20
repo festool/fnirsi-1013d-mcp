@@ -15,7 +15,7 @@ PROTO_SRCS := $(SRC)/pc_protocol.c
 CMDS_SRCS  := $(SRC)/pc_cmds.c $(SRC)/gen_pat.c $(SRC)/enc_heal.c $(SRC)/cap_stage.c $(SRC)/pc_decim.c $(SRC)/pc_seq.c $(SRC)/adc_cal.c $(SRC)/acal_track.c $(SRC)/pc_ident.c $(SRC)/pc_report.c $(SRC)/pc_life.c $(SRC)/pc_logring.c $(SRC)/disp_rate.c $(SRC)/ui_fmt.c $(SRC)/eye_core.c $(SRC)/ui_eye.c mock_hal.c
 CMDS_DEPS  := $(CMDS_SRCS) $(PROTO_SRCS) $(SRC)/disp_rate.h $(SRC)/enc_heal.h $(SRC)/pc_cmds.h $(SRC)/pc_hal.h $(SRC)/pc_decim.h $(SRC)/pc_seq.h $(SRC)/adc_cal.h $(SRC)/acal_track.h $(SRC)/pc_protocol.h $(SRC)/pc_ident.h $(SRC)/pc_report.h $(SRC)/pc_life.h $(SRC)/gen_pat.h $(SRC)/eye_core.h $(SRC)/ui_eye.h mock_hal.h test_util.h
 
-.PHONY: all test test-arm vectors clean
+.PHONY: all test test-arm vectors clean skin-shots
 all: $(OUT)/test_protocol $(OUT)/test_rx_ring $(OUT)/vector_check $(OUT)/decim_check $(OUT)/test_session $(OUT)/test_session_debug $(OUT)/fft_cli $(OUT)/test_spec_fmt $(OUT)/test_adc_cal $(OUT)/test_phosphor $(OUT)/test_mmu $(OUT)/test_usbw $(OUT)/test_acal_track $(OUT)/test_cal_wizard $(OUT)/test_enc_heal $(OUT)/test_cap_stage $(OUT)/test_cap_hw $(OUT)/test_diag $(OUT)/test_ui $(OUT)/test_touch_pick $(OUT)/test_tb_view $(OUT)/test_seq $(OUT)/seq_check $(OUT)/test_ui_diag $(OUT)/bode_cli $(OUT)/test_bode_sweep $(OUT)/test_fpga_bus $(OUT)/test_slider_ov $(OUT)/test_acq_view $(OUT)/test_sinc_view $(OUT)/test_spec_zoom $(OUT)/test_trig_ui $(OUT)/test_peak_bars $(OUT)/test_log $(OUT)/test_roll $(OUT)/test_settings $(OUT)/test_eye $(OUT)/eye_cli $(OUT)/test_study
 
 $(OUT):
@@ -165,14 +165,29 @@ $(OUT)/eye_cli: eye_cli.c $(SRC)/eye_core.c $(SRC)/eye_core.h | $(OUT)
 
 # fw 0.4.13: the eye screen (eye_view.c + display_lib.c) rendered on the host, for the screenshots of the quality badge and
 # overlay and their pixel check (mcp/tests/test_canfd_eye_shot.py). Not in "all" (display_lib.c is not -Wextra clean)
-$(OUT)/eye_shot: eye_shot.c $(SRC)/eye_view.c $(SRC)/eye_core.c $(SRC)/ui_eye.c $(SRC)/display_lib.c | $(OUT)
-	$(CC) -std=c99 -O2 -g -w -I$(SRC) -I. -o $@ eye_shot.c $(SRC)/display_lib.c $(SRC)/sin_cos_math.c $(SRC)/ui_eye.c $(SRC)/eye_core.c $(SRC)/ui_fmt.c $(SRC)/spec_fmt.c $(SRC)/font_2.c $(SRC)/font_3.c $(SRC)/font_5.c -lm
+$(OUT)/eye_shot: eye_shot.c $(SRC)/eye_view.c $(SRC)/ui_skin.c $(SRC)/eye_core.c $(SRC)/ui_eye.c $(SRC)/display_lib.c | $(OUT)
+	$(CC) -std=c99 -O2 -g -w -I$(SRC) -I. -o $@ eye_shot.c $(SRC)/display_lib.c $(SRC)/ui_skin.c $(SRC)/sin_cos_math.c $(SRC)/ui_eye.c $(SRC)/eye_core.c $(SRC)/ui_fmt.c $(SRC)/spec_fmt.c $(SRC)/font_2.c $(SRC)/font_3.c $(SRC)/font_5.c -lm
 
 # fw 0.4.18: a Study page of the eye rendered on the host by the panel's own code (eye_study_ui.c, the Settings screen's page helpers,
 # display_lib.c), for the pictures in docs/plans/quality-shots. Not in "all". The Settings screen's other pages reach the clock module and
 # the FPGA setters; the render never calls them, so the link ignores those symbols
-$(OUT)/study_shot: study_shot.c $(SRC)/eye_study_ui.c $(SRC)/eye_study.c $(SRC)/ui_settings_ui.c $(SRC)/ui_settings.c $(SRC)/display_lib.c | $(OUT)
-	$(CC) -std=c99 -O2 -g -w -I$(SRC) -I. -Wl,--unresolved-symbols=ignore-all -o $@ study_shot.c $(SRC)/eye_study_ui.c $(SRC)/eye_study.c $(SRC)/ui_settings_ui.c $(SRC)/ui_settings.c $(SRC)/display_lib.c $(SRC)/sin_cos_math.c $(SRC)/ui_fmt.c $(SRC)/font_2.c $(SRC)/font_3.c $(SRC)/font_5.c -lm
+$(OUT)/study_shot: study_shot.c $(SRC)/ui_skin.c $(SRC)/eye_study_ui.c $(SRC)/eye_study.c $(SRC)/ui_settings_ui.c $(SRC)/ui_settings.c $(SRC)/display_lib.c | $(OUT)
+	$(CC) -std=c99 -O2 -g -w -I$(SRC) -I. -Wl,--unresolved-symbols=ignore-all -o $@ study_shot.c $(SRC)/eye_study_ui.c $(SRC)/eye_study.c $(SRC)/ui_settings_ui.c $(SRC)/ui_settings.c $(SRC)/display_lib.c $(SRC)/ui_skin.c $(SRC)/sin_cos_math.c $(SRC)/ui_fmt.c $(SRC)/font_2.c $(SRC)/font_3.c $(SRC)/font_5.c -lm
+
+# UI restyle PROTOTYPE (docs/plans/ui-restyle-prototype.md): the Scope screen / eye screen, the pages, and the component catalogue +
+# dashboard mock, drawn by the firmware's own code with the skin on or off. Host renders only; not in "all" or "test". The link ignores
+# unresolved symbols (the screens' hardware calls, which a render never makes) and takes no-op stand-ins from skin_stubs.c
+SK_CC = $(CC) -std=gnu99 -O1 -g -w -I$(SRC) -I. -I$(OUT) -DPC_HOST_TEST -Wl,--unresolved-symbols=ignore-all -Wl,--allow-multiple-definition
+SK_COMMON = $(SRC)/variables.c $(SRC)/icons.c $(SRC)/display_lib.c $(SRC)/ui_skin.c $(SRC)/sin_cos_math.c $(SRC)/ui_fmt.c $(SRC)/spec_fmt.c $(SRC)/font_0.c $(SRC)/font_2.c $(SRC)/font_3.c $(SRC)/font_4.c $(SRC)/font_5.c skin_stubs.c
+SK_SCREENS = $(SRC)/menu.c $(SRC)/scope_functions.c $(SRC)/eye_view.c $(SRC)/eye_core.c $(SRC)/ui_eye.c $(SRC)/ui_meas.c $(SRC)/ui_menu.c $(SRC)/ui_ctrl.c $(SRC)/ui_settings.c $(SRC)/ui_settings_ui.c $(SRC)/ctrl_page.c $(SRC)/bode_ui.c $(SRC)/bode_dsp.c $(SRC)/fx_fft.c $(SRC)/fx_fft_tables.c $(SRC)/disp_rate.c $(SRC)/trig_ui.c $(SRC)/tb_view.c $(SRC)/slider_ov_draw.c $(SRC)/slider_ov.c $(SRC)/acq_view.c $(SRC)/eye_study.c $(SRC)/eye_study_ui.c
+$(OUT)/build_time.h: | $(OUT)
+	printf '#define COMPILE_YEAR 26\n#define COMPILE_MONTH 12\n#define COMPILE_DAY 20\n#define COMPILE_HOUR 0\n#define COMPILE_MIN 0\n#define COMPILE_SEC 0\n#define PC_FW_BUILD 0x1u\n' > $@
+$(OUT)/scope_shot: scope_shot.c skin_stubs.c $(OUT)/build_time.h $(SK_SCREENS) $(SK_COMMON)
+	$(SK_CC) -o $@ scope_shot.c $(SK_SCREENS) $(SK_COMMON) -lm
+$(OUT)/page_shot: page_shot.c skin_stubs.c $(OUT)/build_time.h $(SK_SCREENS) $(SK_COMMON)
+	$(SK_CC) -o $@ page_shot.c $(SK_SCREENS) $(SK_COMMON) $(SRC)/ctrl_page.c -lm
+$(OUT)/dash_shot: dash_shot.c skin_stubs.c $(OUT)/build_time.h $(SK_COMMON)
+	$(SK_CC) -o $@ dash_shot.c $(SK_COMMON) -lm
 
 $(OUT)/test_phosphor: test_phosphor.c test_util.h $(SRC)/phos_map.c $(SRC)/phos_map.h | $(OUT)
 	$(CC) $(CFLAGS) -o $@ test_phosphor.c $(SRC)/phos_map.c
@@ -253,6 +268,8 @@ test: all
 
 vectors:
 	$(PYTHON) -I gen_vectors.py -o $(VECTORS)
+
+skin-shots: $(OUT)/scope_shot $(OUT)/page_shot $(OUT)/dash_shot
 
 clean:
 	rm -rf $(OUT)

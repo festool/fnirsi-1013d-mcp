@@ -21,12 +21,20 @@
 #include "variables.h"
 #include "ui_fmt.h"
 #include "ui_settings.h"
+#include "ui_skin.h"
 
 extern DISPLAYDATA displaydata;          //display_lib.c: current buffers, colours, font
 
 //The boot-mode byte: byte 31 of sector 710, which the bootloader leaves at DRAM 0x81BFFC00 (firmware/README.md section 3)
+#ifdef PC_HOST_TEST
+//Host render tools (host_tests/scope_shot.c) drive this screen: the bootloader's DRAM sector is an array there
+static uint8 ui_host_boot_sector[512];
+#define UI_BOOT_BYTE           (&ui_host_boot_sector[31])
+#define UI_BOOT_SECTOR_RAM     (ui_host_boot_sector)
+#else
 #define UI_BOOT_BYTE           ((volatile uint8 *)0x81BFFC1F)
 #define UI_BOOT_SECTOR_RAM     ((uint8 *)0x81BFFC00)
+#endif
 
 //The full-screen pages' look (plan section 6c): black ground, outlined boxes, the state word in colour
 #define C_ROW_FILL             0x000D0D0D
@@ -43,6 +51,20 @@ extern DISPLAYDATA displaydata;          //display_lib.c: current buffers, colou
 #define C_BOX_EDGE             0x00606060
 
 static ui_set_state st;
+
+//Every pixel of an 800 x 480 buffer to the current style's ground, the last row and column too (display_fill_rect stops at 799 x 479, so the
+//stock screens never write them: a style change must not leave the other style's pixels there)
+static void clear_all(uint16 *buf)
+{
+  uint32 i;
+  uint16 c;
+
+  display_set_fg_color(ui_skin_ground());
+  c = displaydata.fg_color;
+
+  for(i = 0; i < 800 * 480; i++)
+    buf[i] = c;
+}
 
 //----------------------------------------------------------------------------------------------------------------------------------
 //Drawing helpers
@@ -72,6 +94,16 @@ static void button(uint32 x, uint32 y, uint32 w, uint32 h, const char *label, ui
 {
   PFONTDATA font = label[1] ? &font_3 : &font_5;
 
+  if(ui_skin_on)
+  {
+    //Raised pill, pushed in (inset, orange label) while pressed; the stock fills pick the face: navy, the red one for a destructive button
+    uint32 big = (h >= 40), ft = (fill == C_RED_FILL) ? 0x00803838 : SK_NAVY_T, fb = (fill == C_RED_FILL) ? 0x00482222 : SK_NAVY_B;
+    uint32 tc = ui_skin_btn(x, y, w, h, big ? 10 : 6, big ? 3 : 2, pressed, ft, fb);
+
+    text_centred(x, w - (big ? 3 : 2), y + (h - (label[1] ? 16 : 24)) / 2 - 1, tc, font, label);
+    return;
+  }
+
   box(x, y, w, h, pressed ? C_PRESSED : fill, pressed ? C_PRESSED : edge);
   text_centred(x, w, y + (h - (label[1] ? 16 : 24)) / 2, pressed ? BLACK_COLOR : WHITE_COLOR, font, label);
 }
@@ -100,6 +132,7 @@ static void gather(void)
   st.refs           = scopesettings.ref_on_startup;
   st.rtc_present    = pc_glue_ui_has(PC_FEAT_RTC) ? 1 : 0;
   st.rtc_on         = onoffRTC;
+  st.uistyle        = (ui_skin_on == 2) ? 1 : 0;
 
   //get_fattime reads the module into hour .. year while the clock is on
   if(st.rtc_present && st.rtc_on)
@@ -122,7 +155,7 @@ void ui_page_back(int pressed)
 
 void ui_page_header(const char *title, const char *subtitle)
 {
-  display_set_fg_color(BLACK_COLOR);
+  display_set_fg_color(ui_skin_ground());
   display_fill_rect(0, 0, 800, 480);
 
   text_at(12, 14, WHITE_COLOR, &font_5, title);
@@ -131,6 +164,16 @@ void ui_page_header(const char *title, const char *subtitle)
     text_at(130, 20, C_TEXT_DIM, &font_2, subtitle);
 
   ui_page_back(0);
+
+  if(ui_skin_on)
+  {
+    //The header band's lower edge: a dark groove with a lit lip under it
+    display_set_fg_color(0x00080A0D);
+    display_draw_horz_line(UI_SET_HDR_H - 2, 0, 799);
+    display_set_fg_color(0x00363F4B);
+    display_draw_horz_line(UI_SET_HDR_H - 1, 0, 799);
+    return;
+  }
 
   display_set_fg_color(C_ROW_EDGE);
   display_draw_horz_line(UI_SET_HDR_H - 1, 0, 799);
@@ -142,6 +185,41 @@ void ui_page_row(uint32 x, uint32 y, const char *label, const char *value, int t
 {
   uint32 right = x + UI_SET_ROW_W - 12;
   uint32 mx;
+
+  if(ui_skin_on)
+  {
+    //A raised card; the steppers stand beside it as their own raised pills, the value sits in a recessed well. Same footprint,
+    //same text positions, same hit areas as the stock row
+    uint32 vw = ui_text_width(&font_3, value), cw = UI_SET_ROW_W;
+    int    inrow = pressed && (part == UI_SET_P_ROW);
+
+    if(step)
+    {
+      mx    = x + UI_SET_ROW_W - 2 * UI_SET_STEP_W - UI_SET_STEP_GAP - 2;
+      right = mx - 10;
+      cw    = mx - x + 2;
+    }
+
+    if(inrow)
+      ui_skin_inset(x, y, cw - 3, UI_SET_ROW_H - 3, 9, 0x0014181E, 0x00232A33);
+    else
+      ui_skin_raised(x, y, cw, UI_SET_ROW_H, 9, 3, 0x00353E4A, 0x0029303A, SK_BG);
+
+    text_at(x + 12, y + 16, (tone == UI_SET_T_NA) ? C_TEXT_DIM : WHITE_COLOR, &font_3, label);
+
+    if(vw)
+      ui_skin_inset(right - vw - 8, y + 8, vw + 14, 28, 7, SK_WELL_T, SK_WELL_B);
+
+    if(step)
+    {
+      button(mx, y + 2, UI_SET_STEP_W, UI_SET_STEP_H, "-", C_BTN_FILL, C_BTN_EDGE, pressed && (part == UI_SET_P_MINUS));
+      button(mx + UI_SET_STEP_W + UI_SET_STEP_GAP, y + 2, UI_SET_STEP_W, UI_SET_STEP_H, "+", C_BTN_FILL, C_BTN_EDGE,
+             pressed && (part == UI_SET_P_PLUS));
+    }
+
+    text_at(right - vw, y + 16, tone_colour(tone), &font_3, value);
+    return;
+  }
 
   box(x, y, UI_SET_ROW_W, UI_SET_ROW_H, (pressed && (part == UI_SET_P_ROW)) ? C_BTN_EDGE : C_ROW_FILL, C_ROW_EDGE);
   text_at(x + 12, y + 16, (tone == UI_SET_T_NA) ? C_TEXT_DIM : WHITE_COLOR, &font_3, label);
@@ -409,7 +487,7 @@ int ui_confirm(const ui_dlg_text *t, int restore)
 void ui_settings_run(void)
 {
   DISPLAYDATA save = displaydata;
-  uint8       boot_open, rtc_open = onoffRTC, sun_open = scopesettings.screenbrightness, restored = 0;
+  uint8       boot_open, rtc_open = onoffRTC, sun_open = scopesettings.screenbrightness, restored = 0, skin_open = ui_skin_on;
   int         t, part;
   char        v[32];
 
@@ -487,6 +565,16 @@ void ui_settings_run(void)
       case UI_SET_CLOCK:    onoffRTC ^= 1;                       break;
       case UI_SET_POWERON:  st.boot = ui_boot_next(st.boot);     break;
 
+      case UI_SET_UISTYLE:
+        //Stock <-> Neumorphic, at once: every frame cached under the other style is rebuilt on its next use (ui_skin_epoch) and this page
+        //is drawn again in the new style; the screen behind is rebuilt when the page is left (below)
+        ui_skin_set(!st.uistyle);
+        tp_i2c_wait_for_touch_release();
+        gather();
+        clear_all((uint16 *)maindisplaybuffer);
+        draw_page();
+        continue;
+
       case UI_SET_TIME:
         tp_i2c_wait_for_touch_release();
         run_time_page();
@@ -514,7 +602,20 @@ void ui_settings_run(void)
     sd_card_write(DISPLAY_CONFIG_SECTOR, 1, UI_BOOT_SECTOR_RAM);
   }
 
-  if(restored)
+  if(ui_skin_on != skin_open)
+  {
+    //The style changed (here, or by Restore default settings) under the saved picture, which is in the old one: the scope screen's chrome
+    //again and the trace area of the view that was on (scope, X-Y, spectrum, eye, Bode: scope_display_trace_data draws whichever shows)
+    //The plot's staging buffer too (the stock pass never writes the last row or the strips beside its copy rectangle)
+    clear_all(displaybuffertmp);
+
+    //Nothing of the other style may stay: the margins the stock screen never draws (the left strip, the last row and column, the gaps
+    //beside the keys) are cleared to the new style's ground first
+    clear_all((uint16 *)maindisplaybuffer);
+    scope_setup_main_screen();
+    scope_display_trace_data();
+  }
+  else if(restored)
   {
     //The settings changed under the saved picture: build the scope screen again
     display_set_screen_buffer((uint16 *)maindisplaybuffer);
@@ -528,7 +629,7 @@ void ui_settings_run(void)
     //The top bar's clock: cleared when it was switched off here (as the RTC menu does), the main loop draws it while on
     if(rtc_open && !onoffRTC)
     {
-      display_set_fg_color(BLACK_COLOR);
+      display_set_fg_color(ui_skin_ground());
       display_fill_rect(TIME_TEXT_XPOS, TIME_TEXT_YPOS, TIME_TEXT_WIDTH, TIME_TEXT_HEIGHT);
     }
 

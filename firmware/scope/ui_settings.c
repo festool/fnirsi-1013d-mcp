@@ -61,6 +61,7 @@ int ui_fo_row_at(int rtc, uint32 x, uint32 y)
 #define G_FILES       2
 #define G_CLOCK       3
 #define G_STARTUP     4
+#define G_INTERFACE   5
 
 #define C0            UI_SET_COL0_X
 #define C1            UI_SET_COL1_X
@@ -74,6 +75,7 @@ const ui_set_group ui_set_groups[UI_SET_GROUPS] =
   { "Files",                               C1,  56 },
   { "Clock",                               C1, 180 },
   { "Start-up",                            C1, 358 },
+  { "Interface",                           C0, 358 },
 };
 
 const ui_set_row ui_set_rows[UI_SET_ROWS] =
@@ -88,6 +90,7 @@ const ui_set_row ui_set_rows[UI_SET_ROWS] =
   { "Clock",                        G_CLOCK,    UI_SET_K_TAP,  C1, 198 },
   { "Time and date",                G_CLOCK,    UI_SET_K_OPEN, C1, 252 },
   { "At power-on",                  G_STARTUP,  UI_SET_K_TAP,  C1, 376 },
+  { "UI style",                     G_INTERFACE, UI_SET_K_TAP, C0, 376 },
 };
 
 static int inside(uint32 x, uint32 y, uint32 x0, uint32 y0, uint32 w, uint32 h)
@@ -252,6 +255,9 @@ int ui_set_value(int row, const ui_set_state *s, char *buf)
       put(buf, ui_boot_text(s->boot, &tone));
       return tone;
 
+    case UI_SET_UISTYLE:
+      return text(buf, s->uistyle ? "Neumorphic" : "Stock", UI_SET_T_ON);
+
     default:
       return UI_SET_T_NA;
   }
@@ -398,4 +404,21 @@ int ui_dlg_hit(const ui_dlg *d, uint32 x, uint32 y)
     return UI_DLG_ACTION;
 
   return UI_DLG_NONE;
+}
+
+//----------------------------------------------------------------------------------------------------------------------------------
+//UI style word
+
+uint16 ui_word_style(int neumorphic)
+{
+  return (uint16)(0x5A00 | (neumorphic ? 1 : 0));
+}
+
+int ui_word_style_restore(uint16 w, int *neumorphic)
+{
+  if((w & 0xFFFE) != 0x5A00)
+    return 0;
+
+  *neumorphic = w & 1;
+  return 1;
 }

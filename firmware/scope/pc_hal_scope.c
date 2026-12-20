@@ -54,6 +54,8 @@
 #include "ui_meas.h"
 #include "roll.h"           //fw-roll
 #include "ref_and_math.h"   //1.34: REF copy (SET_DISPLAY)
+#include "ui_skin.h"
+#include "ui_settings.h"
 #include "disp_rate.h"      //fw-hostdt
 
 //----------------------------------------------------------------------------------------------------------------------------------
@@ -1650,13 +1652,13 @@ static void pc_draw_chip_into(int state)
   if(state == 0)
   {
     //Clear the slot; the RTC clock (when enabled) redraws its time there within 0.5 s
-    display_set_fg_color(BLACK_COLOR);
+    display_set_fg_color(ui_skin_ground());
     display_fill_rect(TIME_TEXT_XPOS, TIME_TEXT_YPOS, TIME_TEXT_WIDTH, PC_CHIP_H);
   }
   else
   {
     //Steady green chip, same width as the RUN/STOP chip under it
-    display_set_fg_color(BLACK_COLOR);
+    display_set_fg_color(ui_skin_ground());
     display_fill_rect(TIME_TEXT_XPOS, TIME_TEXT_YPOS, TIME_TEXT_WIDTH, PC_CHIP_H);
     display_set_fg_color(GREEN_COLOR);
     display_fill_rounded_rect(PC_CHIP_X, PC_CHIP_Y, PC_CHIP_W, PC_CHIP_H, 2);
@@ -3157,6 +3159,15 @@ static void pc_ui_fix_settings(void)
 
   //fw 0.2.56: Grid and the spectrum's Display variant (word 211)
   pc_ui_setting_restore(settingsworkbuffer[PC_SETTING_WORD_UI]);
+
+  //ui-restyle: the UI style (word UI_STYLE_WORD = 108, marker 0x5A00): Stock unless the record says Neumorphic; a record without the marker
+  //(every older one) keeps the build's default
+  {
+    int neumorphic;
+
+    if(ui_word_style_restore(settingsworkbuffer[UI_STYLE_WORD], &neumorphic))
+      ui_skin_set(neumorphic);
+  }
 
   //fw 0.4.8: the CAN FD eye's core settings (words 204..206): per word marker, per field range; what is wrong defaults
   eye_view_settings_restore(&settingsworkbuffer[PC_SETTING_WORD_EYE]);

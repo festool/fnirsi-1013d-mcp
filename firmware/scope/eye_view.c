@@ -31,6 +31,7 @@
 #include "spec_fmt.h"
 #include "ui_fmt.h"
 #include "ui_eye.h"
+#include "ui_skin.h"
 #include "touchpanel.h"
 
 pc_session *pc_glue_session(void);       //pc_hal_scope.c
@@ -642,6 +643,18 @@ static void ev_draw_q_badge(const eye_quality *q)
   int      tone = ui_eye_q_badge(q, t);
   uint32_t w = ui_text_width(&font_2, t) + 14, x = UI_EYE_Q_BADGE_RIGHT - w, y = UI_EYE_Q_BADGE_Y;
 
+  if(ui_skin_on)
+  {
+    //A glowing pill: the grade's colour as a thin lit rim (a quarter of it for the outer glow), a dark glossy face; two fills
+    uint32_t c = ev_q_color((uint8_t)tone);
+
+    ui_skin_rrect(x - 1, y - 1, w + 2, UI_EYE_Q_BADGE_H + 2, 9, ui_skin_mix(0x00101214, c, 70), ui_skin_mix(0x00101214, c, 40));
+    ui_skin_rrect(x, y, w, UI_EYE_Q_BADGE_H, 9, c, ui_skin_mix(c, 0x00101214, 150));
+    ui_skin_rrect(x + 1, y + 1, w - 2, UI_EYE_Q_BADGE_H - 2, 8, 0x00252C35, 0x0013171C);
+    ev_text(x + 7, y + 2, c, t);
+    return;
+  }
+
   display_set_fg_color(0x00101010);
   display_fill_rounded_rect(x, y, w, UI_EYE_Q_BADGE_H, 4);
   display_set_fg_color(ev_q_color((uint8_t)tone));
@@ -655,14 +668,25 @@ static void ev_q_bar(uint32_t x, uint32_t y, const ui_eye_qrow *r)
   #define EV_QB_W UI_EYE_Q_BAR_W
   #define EV_QB_H 8
 
+  if(ui_skin_on)
+  {
+    //A recessed track and a glossy fill, rounded ends
+    ui_skin_rrect(x, y, EV_QB_W, EV_QB_H + 1, 4, 0x0004060A, 0x00343E4A);
+    ui_skin_rrect(x + 1, y + 1, EV_QB_W - 2, EV_QB_H - 1, 3, 0x000A0D11, 0x00161B21);
+  }
+  else
+  {
   display_set_fg_color(0x00303030);
   display_fill_rect(x, y, EV_QB_W, EV_QB_H);
+  }
 
   if(r->fill_pm >= 0)
   {
     uint32_t f = ((uint32_t)r->fill_pm * EV_QB_W) / 1000;
 
-    if(f)
+    if(f && ui_skin_on)
+      ui_skin_rrect(x + 1, y + 1, (f > 4) ? f - 2 : 3, EV_QB_H - 1, 3, ui_skin_gloss_top(ev_q_color(r->tone)), ui_skin_gloss_bot(ev_q_color(r->tone)));
+    else if(f)
     {
       display_set_fg_color(ev_q_color(r->tone));
       display_fill_rect(x, y, f, EV_QB_H);
@@ -693,6 +717,37 @@ static void ev_draw_q_panel(void)
   //Dim what is behind (fw 0.4.15: every colour channel to a sixteenth, so the map, mask and guide text behind it no longer show
   //through the panel's text; 0.4.13 / 0.4.14: a quarter, 0x39E7), then the panel's frame. RGB565: R bit 15 -> 11, G bits 10..9 -> 6..5,
   //B bit 4 -> 0 (EV_Q_DIM_MASK; canfd_eye.q_overlay_dim565 is the same rule)
+  if(ui_skin_on)
+  {
+    //The same dim, with the corners left out (radius 8: a row's first pixel inside the circle), then a bezel: a drop shadow
+    //on the plot below and right of the panel (3 px strips, the margin the copy rectangle leaves), a lit outline top-left, a
+    //dark one bottom-right, and a second, softer outline one pixel in. Perimeter work only
+    static const uint8 ins8[8] = { 5, 3, 2, 1, 1, 0, 0, 0 };
+
+    display_set_fg_color(0x00020304);                                         //the drop shadow: a strip right of and one below the panel
+    display_fill_rect(x + UI_EYE_Q_W, y + 6, 3, UI_EYE_Q_H - 4);
+    display_fill_rect(x + 6, y + UI_EYE_Q_H, UI_EYE_Q_W - 4, 3);
+    for(py = y; py < y + UI_EYE_Q_H; py++)
+    {
+      uint32 i = (py - y < 8) ? ins8[py - y] : (py - y >= UI_EYE_Q_H - 8) ? ins8[UI_EYE_Q_H - 1 - (py - y)] : 0;
+      uint32 tc = ui_skin_mix(0x001E242B, 0x0014181D, ((py - y) * 256) / UI_EYE_Q_H);       //the face: a slate that darkens downwards, one lerp per row
+      uint16 tint = (uint16)(((tc >> 19) << 11) | (((tc >> 10) & 63) << 5) | ((tc >> 3) & 31));
+#ifdef SK_OVERLAY_NOLIFT                                                                      //iteration 2 of the panel (docs/plans/ui-restyle-prototype.md section 9)
+      tint = 0;
+#endif
+
+      for(px = x + i; px < x + UI_EYE_Q_W - i; px++)
+      {
+        uint16 *c = &displaybuffertmp[py * 800 + px];
+
+        *c = (uint16)(((*c >> 4) & EV_Q_DIM_MASK) + tint);                                //dimmed to a sixteenth, then lifted onto the face (no overflow: the dimmed channels are at most 1 / 3 / 1)
+      }
+    }
+    ui_skin_outline(x, y, UI_EYE_Q_W, UI_EYE_Q_H, 8, 0x007F8DA0, 0x00060809);
+    ui_skin_outline(x + 1, y + 1, UI_EYE_Q_W - 2, UI_EYE_Q_H - 2, 7, 0x00323C48, 0x001B222A);
+  }
+  else
+  {
   for(py = y; py < y + UI_EYE_Q_H; py++)
     for(px = x; px < x + UI_EYE_Q_W; px++)
     {
@@ -703,6 +758,7 @@ static void ev_draw_q_panel(void)
 
   display_set_fg_color(EV_Q_PANEL_EDGE);
   display_draw_rect(x, y, UI_EYE_Q_W, UI_EYE_Q_H);
+  }
 }
 
 //fw 0.4.19: page 2, "Install check": the line levels, the common mode, the recessive bit width's detail, the event log's summary and the hints
@@ -799,7 +855,7 @@ static void ev_draw_q_overlay(const eye_quality *q, const eye_refl *rf)
     if(r.tone != EYE_Q_NONE)
       ev_text(x + UI_EYE_Q_WORD_X, ly, ev_q_color(r.tone), gw[r.tone & 3]);
 
-    ev_text(tx + 6, ly + UI_EYE_Q_LINE - 2, 0x00909090, r.crit);
+    ev_text(tx + 6, ly + UI_EYE_Q_LINE - 2, ui_skin_on ? SK_LABEL : 0x00909090, r.crit);
     ly += UI_EYE_Q_ROW_H;                         //fw 0.4.17: 30 px a metric (was 32) so the recessive bit width line fits the panel
   }
 
@@ -856,6 +912,8 @@ static void ev_draw_q_overlay(const eye_quality *q, const eye_refl *rf)
 #define EV_BTN_PRESSED  0x00CCCCCC
 #define EV_BTN_ON       0x00205A3A      //fw 0.4.13: the Quality button while the overlay shows
 
+#define EV_TRAY_FACE 0x00262D36      //the button tray's face, under the buttons' shadow
+
 static void ev_button(int b, int pressed)
 {
   const char *label = ui_eye_btn_label(b, ev.state);
@@ -863,11 +921,27 @@ static void ev_button(int b, int pressed)
   int         inert = (b != UI_EYE_B_SETUP) && (b != UI_EYE_B_QUALITY) && (ui_eye_btn_action(b, ev.state) == EYE_A_STATUS);
   int         on = (b == UI_EYE_B_QUALITY) && ev.q_overlay;
 
+  if(ui_skin_on)
+  {
+    //Redrawn every pass inside the copy rectangle: three cached frames (raised, on, pressed = inset), copied, then the label
+    static uint16        st[3][UI_EYE_BTN_W * UI_EYE_BTN_H];
+    static ui_skin_cache ca[3];
+    int                  k = pressed ? 2 : on ? 1 : 0;
+
+    ui_skin_cache_raised(&ca[0], st[0], UI_EYE_BTN_W, UI_EYE_BTN_H, 9, 3, SK_NAVY_T, SK_NAVY_B, EV_TRAY_FACE, 0, 1);
+    ui_skin_cache_raised(&ca[1], st[1], UI_EYE_BTN_W, UI_EYE_BTN_H, 9, 3, 0x00349C62, 0x00175A38, EV_TRAY_FACE, 0, 1);
+    ui_skin_cache_raised(&ca[2], st[2], UI_EYE_BTN_W, UI_EYE_BTN_H, 9, 3, 0x0014181E, 0x00232A33, EV_TRAY_FACE, 1, 1);
+    ui_skin_blit(&ca[k], x, y);
+    display_set_fg_color(pressed ? ITEM_ACTIVE_COLOR : inert ? 0x00909090 : WHITE_COLOR);
+  }
+  else
+  {
   display_set_fg_color(pressed ? EV_BTN_PRESSED : on ? EV_BTN_ON : EV_BTN_FILL);
   display_fill_rounded_rect(x, y, UI_EYE_BTN_W, UI_EYE_BTN_H, 4);
   display_set_fg_color(pressed ? EV_BTN_PRESSED : on ? EV_Q_GOOD : EV_BTN_EDGE);
   display_draw_rounded_rect(x, y, UI_EYE_BTN_W, UI_EYE_BTN_H, 4);
   display_set_fg_color(pressed ? BLACK_COLOR : inert ? 0x00909090 : WHITE_COLOR);
+  }
   display_set_font(&font_3);
   display_text(x + (UI_EYE_BTN_W - ui_text_width(&font_3, label)) / 2, y + (UI_EYE_BTN_H - 16) / 2, (int8 *)label);
 }
@@ -875,6 +949,13 @@ static void ev_button(int b, int pressed)
 static void ev_draw_buttons(void)
 {
   int b;
+
+  //Skin: the tray the five buttons stand on (two fills, 458 x 52: about 24k pixels twice; the shadow strip falls off the screen)
+  if(ui_skin_on)
+  {
+    ui_skin_rrect(UI_EYE_BTN_X(0) - 8, UI_EYE_BTN_Y - 5, 8 + UI_EYE_BUTTONS * UI_EYE_BTN_W + (UI_EYE_BUTTONS - 1) * UI_EYE_BTN_GAP + 6, 60, 10, SK_HI, SK_HI);
+    ui_skin_rrect(UI_EYE_BTN_X(0) - 7, UI_EYE_BTN_Y - 4, 6 + UI_EYE_BUTTONS * UI_EYE_BTN_W + (UI_EYE_BUTTONS - 1) * UI_EYE_BTN_GAP + 6, 60, 10, 0x00313A45, EV_TRAY_FACE);
+  }
 
   for(b = 0; b < UI_EYE_BUTTONS; b++)
     ev_button(b, 0);
