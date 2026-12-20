@@ -118,6 +118,13 @@ share one version from the first tag on. A release tag `vX.Y.Z` requires both to
   -5 %) and -5 % in width (was -10 %), the rail stripes stay hidden, edges are crisper (sigma H 0.50 against 0.71); cost
   +2 shift-add ops and a select per cell. Display only: map, counters, verdict, Dots, Lines and Classic unchanged. Host
   tests (C = Python pixel for pixel, independent reference sum); not benched.
+- CAN FD eye display range (branch canfd-render, fw 0.4.11, bench: RPi with one termination off, dominant 2.97 V against the
+  default range -1000 .. 3000 mV; no protocol change): Auto setup sets the range from the measured levels, half a swing beyond
+  each (it already did; now at least 300 mV), and keeps a range set by hand: CFG flags bit 4 (read only, `range_set_by` in the
+  MCP config) is set by a RANGE request that moves the range off the probe's defaults and cleared by the defaults. Threshold,
+  band and mask do not depend on the range. The note adds `range auto` when the line has room (the trigger text makes way).
+  Tests: buses of 2.3 / 2.97 / 4.0 V in the simulator, C = Python. Host tests only; not benched.
+- Firmware version 0.4.11 (`PC_FW_VERSION`; proto stays 1.37).
 - Firmware version 0.4.10 (`PC_FW_VERSION`; proto stays 1.37; the string is NUL-padded text in a 16-byte field, no numeric encoding).
 - Firmware version 0.4.9 (`PC_FW_VERSION`; proto stays 1.37).
 - Firmware version 0.4.8 (`PC_FW_VERSION`; proto stays 1.37).

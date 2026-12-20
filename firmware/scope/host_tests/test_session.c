@@ -6350,7 +6350,7 @@ static void test_eye_auto_preset(void)
   r = req(PC_CMD_EYE_SET_CFG, b, EYE_CFG_LEN);
   T_EQ(r.h.status, 0); T_EQ(pc_get_u32(r.p + 4), 0); T_EQ(r.p[53], EYE_FLAG_AUTO_OFF);
   T_EQ(r.p[63], EYE_AUTO_PRESET | EYE_AUTO_MEASURING);                //a request's byte 63 is ignored
-  b[53] = 0x10;                                                       //bits 2 and 3 are read only (fw 0.4.7); 4..7 are refused
+  b[53] = 0x20;                                                       //bits 2, 3 and 4 are read only (fw 0.4.7, 0.4.11); 5..7 are refused
   r = req(PC_CMD_EYE_SET_CFG, b, EYE_CFG_LEN);
   T_EQ(r.h.status, PC_E_BAD_ARG); T_EQ(pc_get_u16(r.p), 53);
   mock.ui_run = 0;

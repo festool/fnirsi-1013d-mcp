@@ -203,7 +203,7 @@ channel's codes. `eye_two_levels`: window sums over 5 bins, the larger peak, the
 distance^2 at least 300 mV (19 bins; trigger: 8 codes) away, holding >= 1/32 of the samples, with a valley (the lowest
 window between them at most half the second); each level = the centroid of the 9 bins around its peak. Recessive /
 dominant then give (`eye_auto_levels`): threshold midway (50 % of the swing), hysteresis 10 % of the swing (20 .. 2000
-mV), band = threshold +- 10 %, range half a swing beyond each level rounded out to 100 mV; the trigger level midway
+mV), band = threshold +- 10 %, range half a swing (fw 0.4.11: at least 300 mV) beyond each level rounded out to 100 mV, unless it was set by hand (section 16); the trigger level midway
 between the trigger channel's two codes (`eye_view` writes it after the fold, `PC_TRG_LEVEL`). The capture that finds
 the levels clears the map and the counters and is folded with them. The mask is kept (a user keep-out region): MASK_WARN
 when it, with its margin, comes within 10 % of the swing of either level. No two levels: NO_SIGNAL after 8 captures,
@@ -492,3 +492,52 @@ every cell of a 300-sample map with clusters, lone 1 and lone 10 cases), `test_c
 
 **To check on the panel**: an 8 Mb/s eye after a few hundred captures: rails continuous, no stripes, the opening at least as
 wide as before; the first captures (sparse map) readable.
+
+## 16. The display range follows the levels; a range by hand is kept (fw 0.4.11; not benched)
+
+**Bench observation** (RPi 2 Mb/s, one termination off): the dominant differential level rose to 2.97 V (CH1 2.81 -> 4.31 V,
+CH2 2.68 -> 1.28 V; 2.3 V with both ends terminated), against the default range -1000 .. 3000 mV: the dominant rail touched
+the top edge, under the note and the statistics line.
+
+**What the firmware already did, and what changed**: since fw 0.4.5 `eye_auto_levels` sets the display range from the
+measured levels (half a swing beyond each level, rounded out to 100 mV) in the same step as the threshold, band and mask.
+For these levels (0.13 / 2.97 V) that is -1300 .. 4400 mV: the dominant rail lies at a quarter of the picture height from the
+top, not at the edge (test `test_auto_range_follows_the_dominant_rail`, buses of 2.3 / 2.97 / 4.0 V in the simulator, and
+`test_auto_setup_matches_c` for the same on the C engine). A picture with the rail at the edge therefore means the levels were
+not measured in that run (auto status without LEVELS: Auto setup off, "no signal", measuring cancelled), or the range was
+written from outside after them; check `auto_status` and `range_set_by` before assuming the rule failed. What was missing and
+is added here:
+
+1. **A range by hand is kept** (it was always overwritten before). CFG flags bit 4 (`EYE_FLAG_RANGE_HAND` 0x10, read only like
+   bits 2 and 3, `range_set_by` in the MCP config): a RANGE request that moves the range away from the probe's defaults sets
+   it; the same values again keep it; values equal to the defaults (the setup page's probe step carries them) or DEFAULTS
+   clear it. With it set, Auto setup still measures the levels and sets threshold, hysteresis, band, mask and trigger, and
+   leaves v_min / v_max alone. Not saved with the settings (the range never was); a boot starts with Auto's range. A firmware
+   before 0.4.11 refuses a request with bit 4 under PERSIST / CRITERION (detail 53, as for any unknown flag), but the
+   mcp never sends the read-only bits.
+2. **Minimum margin 300 mV**: half a swing (`a / 2`) or 300 mV, the larger, beyond each level (a 200 mV swing gave a 100 mV
+   margin before). Overshoot and ringing of 30 % of the swing stay inside at every swing of 600 mV and more. A 15..20 % margin
+   was considered and not taken: half a swing is larger, and the eye still fills half of the picture height.
+3. **The note** says `range auto` when the range is Auto's (`..., mask auto, range auto`). The line has room for 88 characters
+   and was already 86 with trigger, data, phase and mask text: the trigger text (`, trigger set`) makes way, never the
+   other way round, and `range auto` is left out when even that does not fit (rate failure lines, a re-estimate with the
+   mask warning). A range by hand is not named.
+
+**Interactions**: the range does not enter the threshold, hysteresis, band or mask (they are functions of the two levels
+alone; test: the same levels with a range by hand give the same threshold, band and mask). The range changes only in the
+capture that finds the levels, which clears the map and the counters anyway; the rate watch (section 14) copies the
+configuration and keeps the range. Setting the range by hand while measuring still ends the measuring (CANCELLED), as before
+(section 10); set it before the start and it stays.
+
+**Not done**: no extent from the measured extremes (a single overshoot beyond half a swing is cut: the range is a function of
+the two levels, as the threshold is). ADC clipping at the scope's vertical range is not corrected (a rail beyond the range
+reads low and the range follows the clipped level): the V/div is the user's.
+
+Tests: `test_eye.c` `test_auto_setup` (2.3 / 2.97 / 4.0 V and the 200 mV swing, a range by hand kept, the same threshold and
+mask), `test_auto_hand_marks` (the merge rule, the engine keeps a range by hand), `test_ui.c` (the note, 88 characters in all
+combinations), `test_canfd_eye.py` (`test_auto_setup_matches_c` with the new buses, `test_range_hand_mark_merges_like_c`),
+`test_canfd_eye_sim.py` (the buses on the simulator, a range by hand through a start).
+
+**To check on the panel**: the RPi with one termination off: after the start the note ends in `range auto`, the dominant rail
+is well inside the picture and the eye passes; set a range by hand (MCP `range_mv`), exit and start again: the range stays and
+the threshold still follows the bus.

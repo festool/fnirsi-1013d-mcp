@@ -179,7 +179,7 @@ def test_config_wire_and_check():
         assert d.check() is None and d.band_lo_mv < d.threshold_mv < d.band_hi_mv
     bad = {"nominal_bps": (5000, 8), "data_bps": (400_000, 12), "probe": (3, 17), "sync_edge": (3, 19),
            "band_hi_mv": (500, 26), "v_max_mv": (-900, 30), "sp_data_pm": (990, 34), "mask_corner_pm": (151, 40),
-           "mask_margin_pct": (101, 46), "criterion": (2, 52), "flags": (0x10, 53), "sp_tol_ppm": (50001, 60)}
+           "mask_margin_pct": (101, 46), "criterion": (2, 52), "flags": (0x20, 53), "sp_tol_ppm": (50001, 60)}
     for f, (v, off) in bad.items():
         assert dataclasses.replace(c, **{f: v}).check() == off, f
     assert dataclasses.replace(c, sp_nominal_pm=900).check() == 38
@@ -511,6 +511,13 @@ AUTO_CASES = {
     "diff_weak_bus_wrong_thr": ({"dominant_v": 1.0, "noise_mv": 6}, {"threshold_mv": 1200, "band_lo_mv": 1100,
                                                                     "band_hi_mv": 1300}, E.PROBE_DIFF, 20000, 3),
     "diff_ringing": ({"ring_amp": 0.3, "noise_mv": 15}, {"phase": 1}, E.PROBE_DIFF, 5000, 2),
+    # fw 0.4.11: dominant rails of the bench (2.3 V both ends terminated, 2.97 V one termination off, 4.0 V): the range follows
+    "diff_dom_2v3": ({"dominant_v": 2.3, "ring_amp": 0.1, "noise_mv": 12}, {}, E.PROBE_DIFF, 20000, 3),
+    "diff_dom_3v0_one_term": ({"dominant_v": 2.97, "recessive_v": 0.13, "ring_amp": 0.1, "noise_mv": 12}, {}, E.PROBE_DIFF,
+                              20000, 3),
+    "diff_dom_4v0": ({"dominant_v": 4.0, "common_mode_v": 2.0, "ring_amp": 0.2, "noise_mv": 12}, {}, E.PROBE_DIFF, 20000, 3),
+    "diff_range_by_hand": ({"dominant_v": 2.97, "recessive_v": 0.13, "ring_amp": 0.1, "noise_mv": 12},
+                           {"flags": E.FLAG_RANGE_HAND, "v_min_mv": -500, "v_max_mv": 3200}, E.PROBE_DIFF, 20000, 3),
     "ch1_canh": ({"noise_mv": 10}, {}, E.PROBE_CH1, 20000, 2),
     "ch2_canl": ({"noise_mv": 10}, {}, E.PROBE_CH2, 20000, 2),
 }
@@ -541,8 +548,20 @@ def test_auto_setup_matches_c(eye_cli, name):
     sig = E.CanFdSignal.from_dict(sd)
     if probe == E.PROBE_DIFF:
         # the threshold near the middle of recessive and dominant (the front end and noise move the peaks a little)
-        assert abs(eng.cfg.threshold_mv - 500 * (sig.dominant_v + sig.recessive_v)) < 80, eng.cfg.threshold_mv
+        # (the high rails of the bench cases sit near the front end's range: the measured level is a little low)
+        tol = 130 if name in ("diff_dom_3v0_one_term", "diff_dom_4v0", "diff_range_by_hand") else 80
+        assert abs(eng.cfg.threshold_mv - 500 * (sig.dominant_v + sig.recessive_v)) < tol, eng.cfg.threshold_mv
         assert abs(eng.cfg.hysteresis_mv - 100 * (sig.dominant_v - sig.recessive_v)) < 25
+    if probe == E.PROBE_DIFF and name.startswith("diff_dom") or name == "diff_range_by_hand":
+        hi, lo = int(sig.dominant_v * 1000), int(sig.recessive_v * 1000)
+        if name == "diff_range_by_hand":
+            assert (eng.cfg.v_min_mv, eng.cfg.v_max_mv) == (-500, 3200) and eng.cfg.flags & E.FLAG_RANGE_HAND
+        else:
+            # the dominant rail has room above it (half a swing, 300 mV at least), the range does not move the threshold or mask
+            room = max(0.35 * (hi - lo), 300)   # (half a swing of the measured levels; a rail near the ADC's range reads a little low)
+            assert eng.cfg.v_max_mv >= hi + room and eng.cfg.v_min_mv <= lo - room
+            assert not eng.cfg.flags & E.FLAG_RANGE_HAND
+        assert abs(eng.cfg.mask_vc_mv - eng.cfg.threshold_mv) <= 1
     if name == "diff_weak_bus_wrong_thr":
         # without it the threshold above the dominant level finds no edges: nothing folds
         off = run_py(dataclasses.replace(cfg, auto_status=0), caps, ps, l1, l2).result()
@@ -602,6 +621,42 @@ def test_two_levels_and_auto_levels():
     st, n = E.auto_levels(c, 37, 1290)
     assert (n.threshold_mv, n.hysteresis_mv, n.v_min_mv, n.v_max_mv) == (664, 125, -600, 2000)
     assert E.auto_levels(c, 0, 100)[1].hysteresis_mv == 20
+    # fw 0.4.11: range half a swing (300 mV at least) beyond each level; kept when set by hand; no part in threshold / mask
+    for lo, hi, want in ((0, 2300, (-1200, 3500)), (130, 2970, (-1300, 4400)), (0, 4000, (-2000, 6000)), (0, 200, (-300, 500)),
+                         (2810, 4310, (2000, 5100))):
+        st, n = E.auto_levels(c, lo, hi)
+        assert st & E.AUTO_LEVELS and (n.v_min_mv, n.v_max_mv) == want, (lo, hi)
+    c.flags |= E.FLAG_RANGE_HAND
+    c.v_min_mv, c.v_max_mv = -500, 3000
+    st2, n2 = E.auto_levels(c, 130, 2970)
+    c.flags &= ~E.FLAG_RANGE_HAND
+    c.v_min_mv, c.v_max_mv = -1000, 3000
+    st1, n1 = E.auto_levels(c, 130, 2970)
+    assert st1 == st2 and (n2.v_min_mv, n2.v_max_mv) == (-500, 3000)
+    assert dataclasses.replace(n2, v_min_mv=0, v_max_mv=0, flags=0) == dataclasses.replace(n1, v_min_mv=0, v_max_mv=0, flags=0)
+
+
+def test_range_hand_mark_merges_like_c():
+    """fw 0.4.11: a range moved off the probe's defaults is by hand (Auto setup keeps it); the same values keep the mark, the
+    defaults (also the setup page's probe step) and DEFAULTS give it back to Auto setup."""
+    cur = E.EyeConfig.defaults()
+    req = dataclasses.replace(cur, v_min_mv=-1300, v_max_mv=4400, mask=E.M_RANGE)
+    n, _, _ = E.merge_cfg(cur, req)
+    assert n.flags & E.FLAG_RANGE_HAND
+    cur = n
+    n, _, _ = E.merge_cfg(cur, dataclasses.replace(cur, mask=E.M_RANGE))
+    assert n.flags & E.FLAG_RANGE_HAND
+    n, _, _ = E.merge_cfg(cur, dataclasses.replace(E.EyeConfig.defaults(), mask=E.M_RANGE))
+    assert not n.flags & E.FLAG_RANGE_HAND
+    n, _, _ = E.merge_cfg(cur, dataclasses.replace(cur, mask=E.M_SAMPLE_POINT, sp_data_pm=700))
+    assert n.flags & E.FLAG_RANGE_HAND
+    n, _, _ = E.merge_cfg(cur, dataclasses.replace(cur, mask=E.M_DEFAULTS))
+    assert n.flags == 0
+    c = E.EyeConfig.defaults()
+    c.v_min_mv, c.v_max_mv = -1300, 4400
+    ch1 = E.EyeConfig.defaults(E.PROBE_CH1)
+    n, _, _ = E.merge_cfg(c, dataclasses.replace(ch1, mask=E.M_PROBE | E.M_LEVELS | E.M_RANGE | E.M_MASK))
+    assert not n.flags & E.FLAG_RANGE_HAND
 
 
 def test_auto_setup_cfg_merge_and_wire():
@@ -623,15 +678,15 @@ def test_auto_setup_cfg_merge_and_wire():
     assert n.flags == E.FLAG_STOP_ON_FAIL | E.FLAG_AUTO_OFF and eff == 0
     n, _, _ = E.merge_cfg(cur, dataclasses.replace(req, mask=E.M_CRITERION, flags=E.FLAG_AUTO_OFF))
     assert n.flags == 0
-    assert E.merge_cfg(cur, dataclasses.replace(req, mask=E.M_PERSIST, flags=0x10)) == (None, 0, 53)
-    assert E.merge_cfg(cur, dataclasses.replace(req, mask=E.M_MASK, flags=0x10))[2] is None
+    assert E.merge_cfg(cur, dataclasses.replace(req, mask=E.M_PERSIST, flags=0x20)) == (None, 0, 53)
+    assert E.merge_cfg(cur, dataclasses.replace(req, mask=E.M_MASK, flags=0x20))[2] is None
     c = E.EyeConfig.defaults()
     c.flags, c.auto_status = E.FLAG_AUTO_OFF, E.AUTO_PRESET | E.AUTO_LEVELS
     b = c.pack()
     assert b[53] == 2 and b[63] == 5 and E.EyeConfig.unpack(b) == c
     d = c.describe()
     assert d["auto_setup"] == "off" and d["auto_status"]["bits"] == ["preset", "levels"]
-    c.flags = 0x10
+    c.flags = 0x20
     assert c.check() == 53
 
 
@@ -912,7 +967,7 @@ def test_hand_marks_merge_like_c():
     both = dataclasses.replace(cur, flags=E.FLAG_MASK_HAND | E.FLAG_PHASE_HAND)
     n, _, _ = E.merge_cfg(both, dataclasses.replace(both, mask=E.M_DEFAULTS))
     assert n.flags == 0
-    assert both.check() is None and dataclasses.replace(cur, flags=0x10).check() == 53
+    assert both.check() is None and dataclasses.replace(cur, flags=0x20).check() == 53
 
 
 def test_auto_phase_and_mask_match_c(eye_cli):

@@ -732,7 +732,8 @@ def _eye_fw_marks(s: Scope) -> bool:
 def _eye_marks(cfg: Any) -> dict[str, Any]:
     """Who set the mask centre / half height and the phase: Auto setup may set them unless they were set by hand."""
     return {"mask_set_by": "hand" if cfg.flags & EYE.FLAG_MASK_HAND else "auto setup (or the default)",
-            "phase_set_by": "hand" if cfg.flags & EYE.FLAG_PHASE_HAND else "auto setup (or the default)"}
+            "phase_set_by": "hand" if cfg.flags & EYE.FLAG_PHASE_HAND else "auto setup (or the default)",
+            "range_set_by": "hand" if cfg.flags & EYE.FLAG_RANGE_HAND else "auto setup (or the default)"}
 
 
 def _eye_result_dict(r: Any, cfg: Any, rate: bool = True, marks: bool = False) -> dict[str, Any]:
@@ -765,6 +766,10 @@ def _eye_result_dict(r: Any, cfg: Any, rate: bool = True, marks: bool = False) -
             caveats.append(f"auto setup centred the keep-out mask on the measured threshold ({cfg.mask_vc_mv} mV, half "
                            f"height {cfg.mask_hh_mv} mV = 15 % of the swing); set mask_centre_mv / mask_half_height_mv "
                            "to keep your own (then Auto setup only checks it)")
+        if st & EYE.AUTO_LEVELS and not cfg.flags & EYE.FLAG_RANGE_HAND:
+            caveats.append(f"auto setup set the display range from the measured levels ({cfg.v_min_mv} .. {cfg.v_max_mv} "
+                           "mV: half a swing, 300 mV at least, beyond each level); range_mv keeps your own (then Auto "
+                           "setup leaves it)")
         if st & EYE.AUTO_LEVELS and cfg.phase == EYE.PHASE_DATA and not cfg.flags & EYE.FLAG_PHASE_HAND:
             caveats.append("auto setup shows the data phase (the bus has data-phase traffic at the confirmed data rate); "
                            "scope_canfd_eye_config(phase='nominal') keeps the arbitration phase instead")
@@ -3690,7 +3695,7 @@ def build_server(cfg: ServerConfig | None = None) -> tuple[FastMCP, Session]:
         band_mv: Annotated[list[int] | None, Field(
             description="[low, high] indeterminate band, mV: samples inside count against the sample-point "
                         "window", min_length=2, max_length=2)] = None,
-        range_mv: Annotated[list[int] | None, Field(description="[min, max] vertical range of the map, mV",
+        range_mv: Annotated[list[int] | None, Field(description="[min, max] vertical range of the map, mV (Auto setup sets it from the measured levels; one you set stays)",
                                                     min_length=2, max_length=2)] = None,
         sample_point_pct: Annotated[float | None, Field(
             description="sample point of the phase chosen (or of `phase` given), % of the bit, 10 .. 95", ge=10,

@@ -65,7 +65,10 @@ FLAG_AUTO_OFF = 0x02
 #: setup keeps the mask), bit 3 = phase chosen by hand (Auto setup keeps it). 0 = Auto setup may set them
 FLAG_MASK_HAND = 0x04
 FLAG_PHASE_HAND = 0x08
-FLAGS_ALL = FLAG_STOP_ON_FAIL | FLAG_AUTO_OFF | FLAG_MASK_HAND | FLAG_PHASE_HAND
+#: fw 0.4.11, read only: bit 4 = the display range was set by hand (moved away from the probe's defaults); Auto setup keeps it
+FLAG_RANGE_HAND = 0x10
+FLAGS_ALL = FLAG_STOP_ON_FAIL | FLAG_AUTO_OFF | FLAG_MASK_HAND | FLAG_PHASE_HAND | FLAG_RANGE_HAND
+AUTO_RANGE_MIN_MARGIN_MV = 300   # fw 0.4.11: Auto setup's display range keeps at least this far from either level
 AUTO_MASK_HH_PCT = 15    # Auto setup's mask half height, % of the measured swing
 #: CFG byte 63 (was reserved 0): the auto setup's status, read only (EYE_AUTO_*)
 AUTO_PRESET, AUTO_MEASURING, AUTO_LEVELS, AUTO_NO_SIGNAL = 0x01, 0x02, 0x04, 0x08
@@ -533,6 +536,12 @@ def merge_cfg(cur: EyeConfig, req: EyeConfig) -> tuple[EyeConfig | None, int, in
                     n.flags &= ~FLAG_MASK_HAND
                 else:
                     n.flags |= FLAG_MASK_HAND
+            if bit == M_RANGE and (req.v_min_mv != n.v_min_mv or req.v_max_mv != n.v_max_mv):
+                d = EyeConfig.defaults(n.probe)   # fw 0.4.11: as the mask: off the probe's defaults = by hand, back = Auto's
+                if req.v_min_mv == d.v_min_mv and req.v_max_mv == d.v_max_mv:
+                    n.flags &= ~FLAG_RANGE_HAND
+                else:
+                    n.flags |= FLAG_RANGE_HAND
             if bit == M_RATES:
                 # canfd-render P3: a data rate that differs from the one in force is set by hand (Auto setup then only
                 # checks it); the same value sent again (a nominal-rate change carries both) is not
@@ -603,18 +612,20 @@ def two_levels(h, nb: int, min_sep: int) -> tuple[int, int] | None:
 def auto_levels(cur: EyeConfig, lo_mv: int, hi_mv: int) -> tuple[int, EyeConfig | None]:
     """eye_auto_levels: (status bits AUTO_LEVELS | maybe AUTO_MASK_WARN, the configuration) or (0, None). Threshold
     midway, hysteresis and the band's half width a tenth of the swing (hysteresis 20 .. 2000 mV), range half a swing
-    beyond each level in 100 mV steps; the mask is kept (MASK_WARN when it, with its margin, comes within a tenth of
+    (at least 300 mV) beyond each level in 100 mV steps unless FLAG_RANGE_HAND; the mask is kept (MASK_WARN when it, with its margin, comes within a tenth of
     the swing of either level)."""
     a = hi_mv - lo_mv
     d = div_round(a, 10)
     thr = div_round(lo_mv + hi_mv, 2)
-    vmin = floor_div(lo_mv - floor_div(a, 2), 100) * 100
-    vmax = -floor_div(-(hi_mv + floor_div(a + 1, 2)), 100) * 100
     if a <= 0 or not -32768 <= thr <= 32767:
         return 0, None
+    # fw 0.4.11: half a swing beyond each level, at least AUTO_RANGE_MIN_MARGIN_MV, unless the range was set by hand
+    vmin = floor_div(lo_mv - max(floor_div(a, 2), AUTO_RANGE_MIN_MARGIN_MV), 100) * 100
+    vmax = -floor_div(-(hi_mv + max(floor_div(a + 1, 2), AUTO_RANGE_MIN_MARGIN_MV)), 100) * 100
     n = dataclasses.replace(cur, threshold_mv=thr, hysteresis_mv=min(max(d, 20), 2000),
-                            band_lo_mv=max(thr - d, -32768), band_hi_mv=min(thr + d, 32767),
-                            v_min_mv=max(vmin, -32700), v_max_mv=min(vmax, 32700))
+                            band_lo_mv=max(thr - d, -32768), band_hi_mv=min(thr + d, 32767))
+    if not cur.flags & FLAG_RANGE_HAND:
+        n.v_min_mv, n.v_max_mv = max(vmin, -32700), min(vmax, 32700)
     if not cur.flags & FLAG_MASK_HAND:
         # fw 0.4.7: a mask nobody set by hand follows the levels: centred on the threshold, half height 15 % of the swing
         n.mask_vc_mv = thr

@@ -69,7 +69,12 @@
 //the swing, the phase to data once the data rate is confirmed on the bus. The defaults clear both.
 #define EYE_FLAG_MASK_HAND  0x04
 #define EYE_FLAG_PHASE_HAND 0x08
-#define EYE_FLAGS_ALL      (EYE_FLAG_STOP_ON_FAIL | EYE_FLAG_AUTO_OFF | EYE_FLAG_MASK_HAND | EYE_FLAG_PHASE_HAND)
+//fw 0.4.11, read only like bits 2 and 3: bit 4 = the display range (v_min / v_max) was set by hand (a RANGE request that moved
+//it away from the probe's defaults; Auto setup then keeps it). 0 = Auto setup sets the range from the measured levels: half
+//a swing, at least EYE_AUTO_RANGE_MIN_MARGIN_MV, beyond each level, in 100 mV steps. The defaults clear it; it is not saved.
+#define EYE_FLAG_RANGE_HAND 0x10
+#define EYE_FLAGS_ALL      (EYE_FLAG_STOP_ON_FAIL | EYE_FLAG_AUTO_OFF | EYE_FLAG_MASK_HAND | EYE_FLAG_PHASE_HAND | EYE_FLAG_RANGE_HAND)
+#define EYE_AUTO_RANGE_MIN_MARGIN_MV 300  //fw 0.4.11: Auto setup's display range keeps at least this far from either level
 #define EYE_AUTO_MASK_HH_PCT 15       //Auto setup's mask half height, % of the measured swing (the default 300 mV on a 2 V swing)
 //CFG byte 63 (was reserved 0): the auto setup's status, read only (a request's byte 63 is ignored). The start writes
 //PRESET | MEASURING (auto setup on) or 0 (off); the engine measures the bus levels on the captures that follow.
@@ -427,7 +432,7 @@ int      eye_mask_inside(int32_t dx_q16, int32_t dy_mv, int32_t w_q16, int32_t c
 //peak in Q4 bins (bin i's centre = 16 i + 8). Returns 1 with lo < hi, 0 when the histogram has no such two levels.
 int      eye_two_levels(const uint16_t *h, uint32_t nb, uint32_t min_sep, int32_t *lo_q4, int32_t *hi_q4);
 //The configuration the measured levels give (mV): threshold midway, hysteresis and the band's half width a tenth of
-//the swing (hysteresis 20 .. 2000), range half a swing beyond each level in 100 mV steps; the mask is not changed,
+//the swing (hysteresis 20 .. 2000), range half a swing (at least EYE_AUTO_RANGE_MIN_MARGIN_MV) beyond each level in 100 mV steps unless EYE_FLAG_RANGE_HAND; the mask is not changed,
 //EYE_AUTO_MASK_WARN when it (half height with its margin) comes within a tenth of the swing of either level.
 //Returns the status bits (EYE_AUTO_LEVELS | maybe MASK_WARN), 0 when the result would not pass eye_cfg_check.
 uint8_t  eye_auto_levels(const eye_cfg *cur, int32_t lo_mv, int32_t hi_mv, eye_cfg *out);

@@ -324,6 +324,43 @@ def test_auto_setup_preset_and_levels(sim, scope):
     assert scope.get_trigger(cached=False).total_samples == 8000 and scope.eye_get_cfg().auto_status == 0
 
 
+@pytest.mark.parametrize("dom,rec,ring", [(2.3, 0.0, 0.1), (2.97, 0.13, 0.3), (4.0, 0.0, 0.3)])
+def test_auto_range_follows_the_dominant_rail(scope_of, dom, rec, ring):
+    """fw 0.4.11, bench (RPi, one termination off: dominant 2.97 V differential): the display range, not only the threshold,
+    comes from the measured levels, so the dominant rail does not sit at the top edge under the note and the statistics. Buses of
+    2.3 / 2.97 / 4.0 V: half a swing (300 mV at least) beyond each level, the threshold and mask on the middle, PASS."""
+    srv, scope = scope_of(eye_signal={"dominant_v": dom, "recessive_v": rec, "ring_amp": ring, "noise_mv": 12})
+    c = start_and_poll(scope, range_index=1)
+    assert c.auto_status & E.AUTO_LEVELS and not c.flags & E.FLAG_RANGE_HAND
+    hi, lo = int(dom * 1000), int(rec * 1000)
+    room = max(0.45 * (hi - lo), 300)
+    assert c.v_max_mv >= hi + room and c.v_min_mv <= lo - room, (c.v_min_mv, c.v_max_mv)
+    assert abs(c.threshold_mv - (hi + lo) / 2) < 0.12 * (hi - lo) and c.mask_vc_mv == c.threshold_mv
+    # the rail is well inside the picture: not in the top 15 % of the map
+    assert (c.v_max_mv - hi) / (c.v_max_mv - c.v_min_mv) > 0.15
+    for _ in range(6):
+        r = scope.eye_result()
+    assert r.wfm_tested > 0 and r.verdict == E.V_PASS
+
+
+def test_auto_range_set_by_hand_is_kept(scope_of):
+    """A range set by hand (MCP range_mv / the host) stays through the next Auto start; levels and mask are still measured;
+    the defaults give it back."""
+    srv, scope = scope_of(eye_signal={"dominant_v": 2.97, "recessive_v": 0.13, "noise_mv": 12})
+    c = scope.eye_get_cfg()
+    scope.eye_set_cfg(dataclasses.replace(c, mask=E.M_RANGE, v_min_mv=-500, v_max_mv=3300))
+    assert scope.eye_get_cfg().flags & E.FLAG_RANGE_HAND
+    c = start_and_poll(scope, range_index=1)
+    assert c.auto_status & E.AUTO_LEVELS and (c.v_min_mv, c.v_max_mv) == (-500, 3300) and c.flags & E.FLAG_RANGE_HAND
+    assert abs(c.threshold_mv - 1550) < 150
+    scope.eye_ctrl(E.A_EXIT)
+    c = scope.eye_get_cfg()
+    scope.eye_set_cfg(dataclasses.replace(c, mask=E.M_DEFAULTS))
+    assert not scope.eye_get_cfg().flags & E.FLAG_RANGE_HAND
+    c = start_and_poll(scope, range_index=1)
+    assert c.auto_status & E.AUTO_LEVELS and c.v_max_mv >= 4300
+
+
 def test_auto_setup_cancel_by_hand(sim, scope):
     """Levels set by hand while measuring end it (CANCELLED); the status is never taken from a request."""
     sim.device.eye_set_signal(dominant_v=2.0)
@@ -336,7 +373,7 @@ def test_auto_setup_cancel_by_hand(sim, scope):
                                                 band_lo_mv=600, band_hi_mv=1000))
     assert out.auto_status == E.AUTO_PRESET | E.AUTO_CANCELLED and out.threshold_mv == 800
     with pytest.raises(DeviceError) as e:
-        scope.eye_set_cfg(dataclasses.replace(c, mask=E.M_PERSIST, flags=0x10))
+        scope.eye_set_cfg(dataclasses.replace(c, mask=E.M_PERSIST, flags=0x20))
     assert (e.value.status, e.value.detail) == (P.Status.E_BAD_ARG, 53)
 
 
@@ -392,10 +429,10 @@ def scope_of(sim_factory):
 LV = E.AUTO_PRESET | E.AUTO_LEVELS | E.AUTO_TRIGGER
 
 
-def start_and_poll(scope: Scope, polls: int = 12) -> E.EyeConfig:
+def start_and_poll(scope: Scope, polls: int = 12, range_index: int = 2) -> E.EyeConfig:
     """Channels on, auto setup on (the default), start from off, then a few polls (each folds two captures)."""
     for ch in (0, 1):
-        scope.set_channel(ch, range_index=2, enable=True)
+        scope.set_channel(ch, range_index=range_index, enable=True)
     scope.eye_ctrl(E.A_START)
     for _ in range(polls):
         scope.eye_result()

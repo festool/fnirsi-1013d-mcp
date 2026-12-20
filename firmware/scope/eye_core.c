@@ -406,6 +406,17 @@ int eye_cfg_merge(const eye_cfg *cur, uint32_t mask, uint32_t req_effects, const
   }
   if(mask & EYE_M_RANGE)
   {
+    //fw 0.4.11: a range moved away from the probe's defaults is set by hand (Auto setup keeps it); back at the defaults hands
+    //it to Auto setup again; an unchanged value leaves the mark as it is
+    if((req->v_min_mv != n.v_min_mv) || (req->v_max_mv != n.v_max_mv))
+    {
+      eye_cfg d;
+
+      eye_cfg_defaults(&d, n.probe);
+      n.flags = (uint8_t)((req->v_min_mv == d.v_min_mv) && (req->v_max_mv == d.v_max_mv) ?
+                          (n.flags & ~EYE_FLAG_RANGE_HAND) : (n.flags | EYE_FLAG_RANGE_HAND));
+    }
+
     n.v_min_mv = req->v_min_mv;
     n.v_max_mv = req->v_max_mv;
   }
@@ -1309,19 +1320,35 @@ uint8_t eye_auto_levels(const eye_cfg *cur, int32_t lo_mv, int32_t hi_mv, eye_cf
 {
   eye_cfg n = *cur;
   int32_t a = hi_mv - lo_mv, d = (int32_t)eye_div_round(a, 10), thr = (int32_t)eye_div_round(lo_mv + hi_mv, 2);
-  int32_t vmin = (int32_t)eye_floor_div(lo_mv - eye_floor_div(a, 2), 100) * 100;
-  int32_t vmax = -(int32_t)eye_floor_div(-(hi_mv + eye_floor_div(a + 1, 2)), 100) * 100;
+  //fw 0.4.11: half a swing beyond each level, at least EYE_AUTO_RANGE_MIN_MARGIN_MV (the dominant rail never sits at the
+  //top edge under the note and the statistics; room for overshoot and ringing)
+  int32_t mlo  = (int32_t)eye_floor_div(a, 2), mhi = (int32_t)eye_floor_div(a + 1, 2);
+  int32_t vmin, vmax;
   uint8_t st = EYE_AUTO_LEVELS;
 
   if((a <= 0) || (thr < -32768) || (thr > 32767))
     return 0;
 
+  if(mlo < EYE_AUTO_RANGE_MIN_MARGIN_MV)
+    mlo = EYE_AUTO_RANGE_MIN_MARGIN_MV;
+  if(mhi < EYE_AUTO_RANGE_MIN_MARGIN_MV)
+    mhi = EYE_AUTO_RANGE_MIN_MARGIN_MV;
+
+  vmin = (int32_t)eye_floor_div(lo_mv - mlo, 100) * 100;
+  vmax = -(int32_t)eye_floor_div(-(hi_mv + mhi), 100) * 100;
+
   n.threshold_mv  = (int16_t)thr;
   n.hysteresis_mv = (uint16_t)((d < 20) ? 20 : (d > 2000) ? 2000 : d);
   n.band_lo_mv    = (int16_t)((thr - d < -32768) ? -32768 : thr - d);
   n.band_hi_mv    = (int16_t)((thr + d > 32767) ? 32767 : thr + d);
-  n.v_min_mv      = (int16_t)((vmin < -32700) ? -32700 : vmin);
-  n.v_max_mv      = (int16_t)((vmax > 32700) ? 32700 : vmax);
+
+  //The display range follows the levels unless it was set by hand (fw 0.4.11); it has no part in the threshold, the band or
+  //the mask above, which come from the levels alone
+  if(!(cur->flags & EYE_FLAG_RANGE_HAND))
+  {
+    n.v_min_mv = (int16_t)((vmin < -32700) ? -32700 : vmin);
+    n.v_max_mv = (int16_t)((vmax > 32700) ? 32700 : vmax);
+  }
 
   //fw 0.4.7: a mask nobody set by hand follows the levels: centred on the threshold, half height 15 % of the swing (the
   //default 700 mV / 300 mV sat on a bus whose middle rail was near 0.8 V and every bit hit it)

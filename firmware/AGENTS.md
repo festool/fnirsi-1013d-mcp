@@ -8241,3 +8241,13 @@ table and limits: `docs/plans/canfd-eye-render.md` section 14. The Glow kernel A
 bit-exact mirror; `test_render_modes_match_c`). Replaces [1 2 1] x [1 2 1] / 16 rounded up. Display only: map, counters, verdict,
 Dots, Lines, Classic (golden hash) unchanged. Reasons, numbers: `docs/plans/glow-ab/`, `docs/plans/canfd-eye-render.md`
 section 15. Not benched.
+
+## 117. CAN FD eye: the display range by Auto setup, `EYE_FLAG_RANGE_HAND` (branch canfd-render, fw 0.4.11, protocol 1.37 unchanged)
+
+`eye_auto_levels` sets v_min / v_max half a swing (at least `EYE_AUTO_RANGE_MIN_MARGIN_MV` 300) beyond each level in 100 mV steps,
+unless `EYE_FLAG_RANGE_HAND` (CFG flags bit 4, read only; set by a RANGE request off the probe's defaults in `eye_cfg_merge`,
+cleared by the defaults or by values equal to them; `EYE_FLAGS_ALL` includes it, so only bits 5..7 are refused with detail 53;
+not saved). Threshold, band, mask do not depend on the range. `ui_eye_auto_text` appends `, range auto` when the line (88)
+has room and `drop_trigger` takes `, trigger set` out first when that makes it fit; a range by hand is not named. The
+Python mirror: `auto_levels`, `merge_cfg`, `FLAG_RANGE_HAND`; MCP config `range_set_by` and a caveat. Reasons and limits:
+`docs/plans/canfd-eye-render.md` section 16. Not benched.

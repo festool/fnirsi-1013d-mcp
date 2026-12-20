@@ -630,6 +630,25 @@ static char *put_volts_sp(char *p, int32 mv)
   return put(p, " V");
 }
 
+//Takes ", trigger set" out of the line (p = its end, trig_at = where it would start); returns the new end
+static char *drop_trigger(char *buf, char *trig_at, char *p)
+{
+  static const char t[] = ", trigger set";
+  uint32 i;
+
+  (void)buf;
+
+  for(i = 0; i < sizeof(t) - 1; i++)
+    if(trig_at[i] != t[i])
+      return p;
+
+  for(i = 0; trig_at[sizeof(t) - 1 + i]; i++)
+    trig_at[i] = trig_at[sizeof(t) - 1 + i];
+
+  trig_at[i] = 0;
+  return trig_at + i;
+}
+
 int ui_eye_auto_text(const eye_cfg *c, uint8 why, char *buf)
 {
   uint8 st = c->auto_status;
@@ -689,13 +708,18 @@ int ui_eye_auto_text(const eye_cfg *c, uint8 why, char *buf)
       p = put(p, "; mask does not fit");
 
     //Too long for the line: the trigger text goes (it is the one the levels line can do without)
-    if(((p - buf) > UI_EYE_AT_MAX) && !(st & EYE_AUTO_RATE_FAIL) && (st & EYE_AUTO_TRIGGER))
-    {
-      char tmp[96];
-      char *trig = trig_at;
+    if(((p - buf) > UI_EYE_AT_MAX) && !(st & EYE_AUTO_RATE_FAIL))
+      p = drop_trigger(buf, trig_at, p);
 
-      put(tmp, trig + 13);
-      put(trig, tmp);
+    //fw 0.4.11: the display range Auto setup set from the levels; said when the line has room (it may take the trigger text's
+    //place, never the other way round, and never goes over the 88 characters)
+    if(!(c->flags & EYE_FLAG_RANGE_HAND))
+    {
+      if(((p - buf) + 12 > UI_EYE_AT_MAX) && !(st & EYE_AUTO_RATE_FAIL))
+        p = drop_trigger(buf, trig_at, p);
+
+      if((p - buf) + 12 <= UI_EYE_AT_MAX)
+        p = put(p, ", range auto");
     }
 
     return (st & (EYE_AUTO_MASK_WARN | EYE_AUTO_RATE_FAIL)) ? UI_EYE_AT_WARN : UI_EYE_AT_INFO;
