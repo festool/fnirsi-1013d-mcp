@@ -2,7 +2,7 @@
 // check of the badge and overlay pixels (mcp/tests/test_canfd_eye_shot.py). Not part of "all".
 //
 // stdin:  the eye_cli input ("EYE1", n, sample_ps, captures, CFG, lut1, lut2, then ch1 / ch2 codes per capture)
-// args:   "overlay" opens the quality overlay; "classic" is not needed (the CFG's display byte decides)
+// args:   "overlay" opens the quality overlay (page 1), "overlay2" its page 2 "Install check" (fw 0.4.19; the capture i is given eye_state.now_ms = 1000 + 50 i); "classic" is not needed (the CFG's display byte decides)
 // stdout: the 800 x 480 RGB565 screen (little-endian u16), row-major
 //
 // eye_view.c is included (not linked) to reach its static engine; everything else it calls from the firmware is stubbed.
@@ -55,6 +55,8 @@ int main(int argc, char **argv)
   for(i = 1; i < (uint32_t)argc; i++)
     if(!strcmp(argv[i], "overlay"))
       overlay = 1;
+    else if(!strcmp(argv[i], "overlay2"))
+      overlay = 2;
 
   if((fread(hdr, 1, 16, stdin) != 16) || memcmp(hdr, "EYE1", 4) || (fread(cfgb, 1, sizeof(cfgb), stdin) != sizeof(cfgb)) ||
      (fread(lb, 1, sizeof(lb), stdin) != sizeof(lb)))
@@ -81,6 +83,7 @@ int main(int argc, char **argv)
   {
     if((fread(ch1, 1, n, stdin) != n) || (fread(ch2, 1, n, stdin) != n))
       return 2;
+    e->now_ms = 1000 + 50 * i;
     eye_add_capture(e, ch1, ch2, n, ps, lut1, lut2);
   }
 

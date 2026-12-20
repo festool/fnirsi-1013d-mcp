@@ -208,6 +208,7 @@ static void ev_fold(void)
 
   pc_channel_eye_lut(0, ev_lut[0]);
   pc_channel_eye_lut(1, ev_lut[1]);
+  ev.now_ms = timer0ticks;                         //fw 0.4.19: the event log's clock (1 ms tick)
   eye_add_capture(&ev, scopesettings.channel1.tracebuffer, scopesettings.channel2.tracebuffer, n, ev_sample_ps(),
                   ev_lut[0], ev_lut[1]);
 
@@ -673,14 +674,21 @@ static void ev_q_bar(uint32_t x, uint32_t y, const ui_eye_qrow *r)
   }
 }
 
+//fw 0.4.19: the page number "1/2" / "2/2" at the right end of the panel's title line (UI_EYE_Q_TAG_W is kept free there)
+static void ev_draw_q_tag(int page)
+{
+  char t[8];
+
+  ui_eye_q_page_tag(page, t);
+  ev_text(UI_EYE_Q_X + UI_EYE_Q_W - 8 - ui_text_width(&font_2, t), UI_EYE_Q_Y + 6, 0x00909090, t);
+}
+
 #define EV_Q_DIM_MASK   0x0861                  //fw 0.4.15: the channel bits a shift right by 4 leaves in RGB565 (R 0x0800, G 0x0060, B 0x0001)
 
-static void ev_draw_q_overlay(const eye_quality *q, const eye_refl *rf)
+//The dimmed panel and its frame (the page's background)
+static void ev_draw_q_panel(void)
 {
-  static const char *const gw[4] = { "", "GOOD", "WARN", "BAD" };
-  char     t[96];
-  uint32_t x = UI_EYE_Q_X, y = UI_EYE_Q_Y, px, py, tx = x + 10, ly;
-  int      m, k;
+  uint32_t x = UI_EYE_Q_X, y = UI_EYE_Q_Y, px, py;
 
   //Dim what is behind (fw 0.4.15: every colour channel to a sixteenth, so the map, mask and guide text behind it no longer show
   //through the panel's text; 0.4.13 / 0.4.14: a quarter, 0x39E7), then the panel's frame. RGB565: R bit 15 -> 11, G bits 10..9 -> 6..5,
@@ -695,9 +703,84 @@ static void ev_draw_q_overlay(const eye_quality *q, const eye_refl *rf)
 
   display_set_fg_color(EV_Q_PANEL_EDGE);
   display_draw_rect(x, y, UI_EYE_Q_W, UI_EYE_Q_H);
+}
+
+//fw 0.4.19: page 2, "Install check": the line levels, the common mode, the recessive bit width's detail, the event log's summary and the hints
+//with their source tags; information only, grey text, amber for what is outside a range or logged
+static void ev_draw_q_overlay2(const eye_quality *q, const eye_refl *rf)
+{
+  char     t[96], mk[16], hl[EYE_HINT_MAX][96];
+  uint32_t x = UI_EYE_Q_X, y = UI_EYE_Q_Y, tx = x + 10, ly;
+  int      k, n;
+
+  ev_draw_q_panel();
+  ly = y + 6;
+  ui_eye_q2_title(q, t);
+  ev_text(tx, ly, WHITE_COLOR, t);
+  ev_draw_q_tag(2);
+  ly += UI_EYE_Q_TITLE_H;
+
+  for(k = 1; k >= 0; k--)
+  {
+    int tone = ui_eye_q2_line(q, k, t, mk);
+
+    ev_text(tx, ly, 0x00C0C0C0, t);
+
+    if(mk[0])
+      ev_text(tx + ui_text_width(&font_2, t), ly, ev_q_color((uint8_t)((tone == EYE_Q_WARN) ? EYE_Q_WARN : EYE_Q_GOOD)), mk);
+
+    ly += UI_EYE_Q_LINE;
+  }
+
+  ui_eye_q2_cm(q, t);
+  ev_text(tx, ly, 0x00C0C0C0, t);
+  ly += UI_EYE_Q_LINE;
+
+  ui_eye_q2_iso(t);
+  ev_text(tx, ly, EV_Q_NONE, t);
+  ly += UI_EYE_Q_LINE;
+
+  ui_eye_q2_accuracy(t);
+  ev_text(tx, ly, EV_Q_NONE, t);
+  ly += UI_EYE_Q_LINE + 2;
+
+  k = ui_eye_q2_recw(q, t);
+  ev_text(tx, ly, (k == EYE_Q_WARN) ? EV_Q_WARN : 0x00C0C0C0, t);
+  ly += UI_EYE_Q_LINE;
+
+  k = ui_eye_q2_events(q, 0, t);
+  ev_text(tx, ly, (k == EYE_Q_WARN) ? EV_Q_WARN : 0x00C0C0C0, t);
+  ly += UI_EYE_Q_LINE;
+
+  ui_eye_q2_events(q, 1, t);
+  if(t[0])
+    ev_text(tx, ly, EV_Q_NONE, t);
+  ly += UI_EYE_Q_LINE + 2;
+
+  ui_eye_q2_hint_head(q, t);
+  ev_text(tx, ly, WHITE_COLOR, t);
+  ly += UI_EYE_Q_LINE;
+
+  n = ui_eye_q2_hints(q, rf, hl);
+  for(k = 0; k < n; k++)
+  {
+    ev_text(tx + 6, ly, EV_Q_WARN, hl[k]);
+    ly += UI_EYE_Q_LINE;
+  }
+}
+
+static void ev_draw_q_overlay(const eye_quality *q, const eye_refl *rf)
+{
+  static const char *const gw[4] = { "", "GOOD", "WARN", "BAD" };
+  char     t[96];
+  uint32_t x = UI_EYE_Q_X, y = UI_EYE_Q_Y, tx = x + 10, ly;
+  int      m, k;
+
+  ev_draw_q_panel();
 
   ly = y + 6;
   ev_text(tx, ly, ev_q_color((uint8_t)ui_eye_q_title(q, t)), t);
+  ev_draw_q_tag(1);                                //fw 0.4.19: the page number in the header
   ly += UI_EYE_Q_TITLE_H;
 
   for(m = 0; m < EYE_QM_N; m++)
@@ -863,7 +946,9 @@ int eye_view_display(void)
 
     eye_quality_get(&ev, &q, &rf);
     ev_draw_q_badge(&q);
-    if(ev.q_overlay)
+    if(ev.q_overlay == 2)
+      ev_draw_q_overlay2(&q, &rf);               //fw 0.4.19: page 2
+    else if(ev.q_overlay)
       ev_draw_q_overlay(&q, &rf);
   }
 
@@ -927,7 +1012,7 @@ int eye_view_touch(void)
   if(b == UI_EYE_B_SETUP)
     eye_setup_run();
   else if(b == UI_EYE_B_QUALITY)
-    ev.q_overlay ^= 1;                     //fw 0.4.13: the view's own state, not saved
+    ev.q_overlay = (uint8_t)((ev.q_overlay + 1) % 3);   //fw 0.4.13: the view's own state, not saved; fw 0.4.19: off -> page 1 -> page 2 -> off
   else
     pc_eye_ctrl(pc_glue_session(), a);     //canfd-render: a start goes through the auto setup
 

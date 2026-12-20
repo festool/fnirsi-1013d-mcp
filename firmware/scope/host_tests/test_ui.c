@@ -3378,6 +3378,168 @@ static void eye_fit_row(int row, const eye_cfg *c)
   T_TRUE(r->x + 12 + ui_text_width(&font_3, r->label) + 8 + ui_text_width(&font_3, v) <= right);
 }
 
+//fw 0.4.19: overlay page 2 "Install check" and the no-signal badge (information only; plan section 24)
+static void test_eye_quality_page2(void)
+{
+  eye_quality q;
+  eye_refl    r;
+  char        t[96], mk[16], hl[EYE_HINT_MAX][96];
+  uint32      g, k, n, wmax = UI_EYE_Q_W - 20;
+
+  //The page tag: "1/2" / "2/2", out of range pages clamp; it fits the room reserved for it
+  ui_eye_q_page_tag(1, t); T_STR(t, "1/2");
+  ui_eye_q_page_tag(2, t); T_STR(t, "2/2");
+  ui_eye_q_page_tag(0, t); T_STR(t, "1/2");
+  ui_eye_q_page_tag(7, t); T_STR(t, "2/2");
+  T_TRUE(ui_text_width(&font_2, "2/2") <= UI_EYE_Q_TAG_W - 8);
+
+  //No signal: N/A, the neutral tone, never a grade word
+  q = q_make(EYE_Q_NONE, 0, 0xFF);
+  q.gate = EYE_QG_NOSIG;
+  T_EQ(ui_eye_q_badge(&q, t), EYE_Q_NONE);
+  T_STR(t, "N/A - no signal");
+  q.grade = EYE_Q_BAD;                                       //even with a stale grade in the struct the gate decides
+  T_EQ(ui_eye_q_badge(&q, t), EYE_Q_NONE);
+  T_STR(t, "N/A - no signal");
+  T_EQ(ui_eye_q_title(&q, t), EYE_Q_NONE);
+  T_TRUE(strstr(t, "no signal") != 0);
+  T_TRUE(strstr(t, "BAD") == 0);
+
+  //Page 1's title line keeps UI_EYE_Q_TAG_W free for the tag at its right end, for every gate, grade and flag (title at x + 10, tag right aligned at W - 8)
+  for(g = 0; g < EYE_QG_N; g++)
+    for(k = 0; k < 8; k++)
+    {
+      q = q_make((uint8)(k & 3), (uint8)(k >> 2 & 1), (uint8)((k & 1) ? EYE_QM_TIE : 0xFF));
+      q.gate = (uint8)g;
+      q.ref  = (uint8)(k == 5);
+      ui_eye_q_title(&q, t);
+      T_TRUE(strlen(t) <= UI_EYE_Q_MAX);
+      T_TRUE(10 + ui_text_width(&font_2, t) + UI_EYE_Q_TAG_W <= UI_EYE_Q_W - 8);
+    }
+  ui_eye_q2_title(&q, t);
+  T_TRUE(10 + ui_text_width(&font_2, t) + UI_EYE_Q_TAG_W <= UI_EYE_Q_W - 8);
+
+  //The lines of a healthy bus (the 152 cm bench values): Dom H 3.96 / L 1.61 V, Rec 2.78 / 2.70 V
+  memset(&q, 0, sizeof(q));
+  memset(&r, 0, sizeof(r));
+  q.gate = EYE_QG_OK; q.ln_state = EYE_LN_ST_OK; q.ln_valid = EYE_LN_V_REC | EYE_LN_V_DOM;
+  q.ln_n[0] = q.ln_n[1] = 40000;
+  {
+    static const int16_t dom[15] = { 3962, 3880, 4040, 3910, 4020, 1612, 1540, 1700, 1560, 1670, 2787, 2740, 2830, 2740, 2830 };
+    static const int16_t rec[15] = { 2781, 2740, 2830, 2760, 2810, 2703, 2660, 2750, 2680, 2730, 2742, 2700, 2790, 2700, 2790 };
+
+    memcpy(q.ln[EYE_LN_DOM], dom, sizeof(dom));
+    memcpy(q.ln[EYE_LN_REC], rec, sizeof(rec));
+  }
+  T_EQ(ui_eye_q2_line(&q, 1, t, mk), EYE_Q_NONE);
+  T_STR(t, "Dom  H 3.962 V (3.91-4.02)  L 1.612 V (1.56-1.67)  "); T_STR(mk, "in range");
+  T_EQ(ui_eye_q2_line(&q, 0, t, mk), EYE_Q_NONE);
+  T_STR(t, "Rec  H 2.781 V (2.76-2.81)  L 2.703 V (2.68-2.73)  "); T_STR(mk, "in range");
+  T_EQ(ui_eye_q2_cm(&q, t), EYE_Q_NONE);
+  T_STR(t, "Common mode  Dom 2.787 V  Rec 2.742 V  spread 90 / 90 mV");
+  q.ln_out = EYE_LN_OUT_H_DOM;
+  T_EQ(ui_eye_q2_line(&q, 1, t, mk), EYE_Q_WARN); T_STR(mk, "OUT H");
+  q.ln_out = EYE_LN_OUT_L_DOM | EYE_LN_OUT_H_DOM;
+  ui_eye_q2_line(&q, 1, t, mk); T_STR(mk, "OUT H+L");
+  q.ln_out = EYE_LN_OUT_L_REC;
+  T_EQ(ui_eye_q2_line(&q, 1, t, mk), EYE_Q_NONE); T_STR(mk, "in range");   //the recessive line's flag is not the dominant line's
+  T_EQ(ui_eye_q2_line(&q, 0, t, mk), EYE_Q_WARN); T_STR(mk, "OUT L");
+  q.ln_out = 0;
+
+  //Collecting, one state not yet valid, and single-ended
+  q.ln_valid = EYE_LN_V_REC; q.ln_n[EYE_LN_DOM] = 100;
+  T_EQ(ui_eye_q2_line(&q, 1, t, mk), EYE_Q_NONE); T_STR(t, "Dom  collecting, 100 of 256 settled samples"); T_STR(mk, "");
+  ui_eye_q2_cm(&q, t); T_STR(t, "Common mode  Dom --  Rec 2.742 V  spread -- / 90 mV");
+  q.ln_state = EYE_LN_ST_NA; q.ln_reason = EYE_LN_R_SINGLE;
+  T_EQ(ui_eye_q2_line(&q, 1, t, mk), EYE_Q_NONE); T_TRUE(strstr(t, "n/a, single-ended") != 0);
+  ui_eye_q2_cm(&q, t); T_STR(t, "Common mode  n/a, single-ended probe");
+
+  //The ISO ranges and the accuracy limit are fixed text with their numbers
+  ui_eye_q2_iso(t); T_STR(t, "ISO 11898-2:2016: H dom 2.75-4.5, L dom 0.5-2.25, rec 2.0-3.0 V");
+  ui_eye_q2_accuracy(t); T_TRUE(strstr(t, "0.1 V") != 0);
+
+  //The recessive width's detail
+  q.rw_n = 985; q.rw_nr = 0;
+  T_EQ(ui_eye_q2_recw(&q, t), EYE_Q_NONE); T_STR(t, "Rec width: n=985, single bits not reached: 0");
+  q.rw_nr = 100;
+  T_EQ(ui_eye_q2_recw(&q, t), EYE_Q_WARN);
+  q.rw_reason = EYE_RW_R_SINGLE;
+  T_EQ(ui_eye_q2_recw(&q, t), EYE_Q_NONE); T_TRUE(strstr(t, "single-ended") != 0);
+
+  //The events: none, some, the worst capture
+  q.ev_total = 0;
+  T_EQ(ui_eye_q2_events(&q, 0, t), EYE_Q_NONE); T_TRUE(strncmp(t, "Events 0", 8) == 0);
+  q.ev_total = 3; q.ev_first_ms = 12300; q.ev_last_ms = 95100;
+  T_EQ(ui_eye_q2_events(&q, 0, t), EYE_Q_WARN); T_STR(t, "Events 3, first t=12.3 s, last t=95.1 s");
+  T_EQ(ui_eye_q2_events(&q, 1, t), EYE_Q_NONE); T_STR(t, "");
+  q.wr_valid = 1; q.wr_hits = 41; q.wr_capture = 77; q.wr_t_ms = 95100;
+  ui_eye_q2_events(&q, 1, t); T_STR(t, "Worst capture: 41 hits, #77, t=95.1 s");
+
+  //The hints: a source tag on each, at most four, none -> a "none indicated" head
+  q.hint_n = 0;
+  ui_eye_q2_hint_head(&q, t); T_TRUE(strstr(t, "none indicated") != 0);
+  T_EQ(ui_eye_q2_hints(&q, &r, hl), 0);
+  r.dist_ok = 1; r.dist_dm[0] = 65535;
+  q.ln[EYE_LN_DOM][EYE_LN_LINE_H + EYE_LN_F_MEAN] = 32767;           //the widest numbers every hint can show
+  q.ln[EYE_LN_DOM][EYE_LN_LINE_L + EYE_LN_F_MEAN] = -32768;
+  for(n = 1; n < EYE_HINT_N; n++)
+  {
+    uint32 j;
+
+    q.hint_n = 1; q.hint[0] = (uint8)n;
+    T_EQ(ui_eye_q2_hints(&q, &r, hl), 1);
+    T_TRUE((hl[0][0] == '[') && (strchr(hl[0], ']') != 0));
+    T_TRUE(!strncmp(hl[0], "[2016]", 6) || !strncmp(hl[0], "[meas]", 6) || !strncmp(hl[0], "[fw]", 4));
+    T_TRUE(strlen(hl[0]) <= UI_EYE_Q_MAX);
+    T_TRUE(16 + ui_text_width(&font_2, hl[0]) <= UI_EYE_Q_W - 10);     //drawn at x + 16
+    for(j = 0; hl[0][j]; j++)
+      T_TRUE((hl[0][j] >= 0x20) && (hl[0][j] < 0x7F));                 //ASCII only on the device
+  }
+  q.hint_n = 4; q.hint[0] = EYE_HINT_SWAP; q.hint[1] = EYE_HINT_LEVEL; q.hint[2] = EYE_HINT_CM; q.hint[3] = EYE_HINT_EVENTS;
+  T_EQ(ui_eye_q2_hints(&q, &r, hl), 4);
+  q.hint_n = 200;                                                    //a corrupt count never runs past the buffer
+  T_EQ(ui_eye_q2_hints(&q, &r, hl), EYE_HINT_MAX);
+  q.hint_n = 1; q.hint[0] = EYE_HINT_TERM_HI;
+  q.ln[EYE_LN_DOM][EYE_LN_LINE_H + EYE_LN_F_MEAN] = 4280; q.ln[EYE_LN_DOM][EYE_LN_LINE_L + EYE_LN_F_MEAN] = 1290;
+  ui_eye_q2_hints(&q, &r, hl); T_STR(hl[0], "[meas] Dominant 2.99 V, 2.4 V expected: a termination missing?");
+  q.hint[0] = EYE_HINT_REFL; r.dist_dm[0] = 63;
+  ui_eye_q2_hints(&q, &r, hl); T_STR(hl[0], "[fw] Reflection step at ~6.3 m: stub or unterminated branch?");
+  r.dist_ok = 0;
+  ui_eye_q2_hints(&q, &r, hl); T_STR(hl[0], "[fw] Reflection step: stub or unterminated branch?");
+
+  //The widest of every page-2 line at its extremes: 88 characters and the panel's width
+  q.ln_state = EYE_LN_ST_OK; q.ln_valid = EYE_LN_V_REC | EYE_LN_V_DOM;
+  for(k = 0; k < 15; k++)
+    q.ln[0][k] = q.ln[1][k] = (int16_t)(k & 1 ? -32768 : 32767);
+  q.ln_out = 0x0F;
+  q.rw_n = 0xFFFFFFFFu; q.rw_nr = 0xFFFFFFFFu; q.rw_reason = EYE_RW_R_NONE;
+  q.ev_total = 0xFFFFFFFFu; q.ev_first_ms = q.ev_last_ms = q.wr_t_ms = 0xFFFFFFFFu; q.wr_hits = q.wr_capture = 0xFFFFFFFFu;
+  for(k = 0; k < 2; k++)
+  {
+    ui_eye_q2_line(&q, (int)k, t, mk);
+    T_TRUE(strlen(t) + strlen(mk) <= UI_EYE_Q_MAX);
+    T_TRUE(ui_text_width(&font_2, t) + ui_text_width(&font_2, mk) <= wmax);
+  }
+  ui_eye_q2_cm(&q, t);       T_TRUE(strlen(t) <= UI_EYE_Q_MAX); T_TRUE(ui_text_width(&font_2, t) <= wmax);
+  ui_eye_q2_recw(&q, t);     T_TRUE(strlen(t) <= UI_EYE_Q_MAX); T_TRUE(ui_text_width(&font_2, t) <= wmax);
+  ui_eye_q2_events(&q, 0, t); T_TRUE(strlen(t) <= UI_EYE_Q_MAX); T_TRUE(ui_text_width(&font_2, t) <= wmax);
+  ui_eye_q2_events(&q, 1, t); T_TRUE(strlen(t) <= UI_EYE_Q_MAX); T_TRUE(ui_text_width(&font_2, t) <= wmax);
+  ui_eye_q2_iso(t);           T_TRUE(ui_text_width(&font_2, t) <= wmax);
+  ui_eye_q2_accuracy(t);      T_TRUE(ui_text_width(&font_2, t) <= wmax);
+  ui_eye_q2_hint_head(&q, t); T_TRUE(ui_text_width(&font_2, t) <= wmax);
+
+  //The page's height: top margin 6, the title line, Dom, Rec, common mode, ISO, accuracy (+2), Rec width, events, worst capture (+2), the hints head
+  //and EYE_HINT_MAX hints; the last line's text ends 2 px above the frame at the latest (eye_view.c ev_draw_q_overlay2)
+  {
+    uint32 h = 6 + UI_EYE_Q_TITLE_H + 5 * UI_EYE_Q_LINE + 2 + 3 * UI_EYE_Q_LINE + 2 + UI_EYE_Q_LINE + EYE_HINT_MAX * UI_EYE_Q_LINE;
+
+    T_EQ(UI_EYE_Q2_LINES, 13);
+    T_TRUE(h <= UI_EYE_Q_H - 2);
+    T_TRUE(UI_EYE_Q_Y + h < 390);                                      //above the sample point labels (y 390), the numbers line and the button row
+    T_TRUE(UI_EYE_Q_Y + UI_EYE_Q_H <= 435);
+  }
+}
+
 static void test_eye_page(void)
 {
   static const uint32 rates[] = { 10000, 83333, 125000, 333333, 999999, 1000000, 1234567, 2000000, 8000000, 9999999,
@@ -4160,6 +4322,7 @@ int main(void)
   test_eye_plan();
   test_eye_buttons();
   test_eye_quality_ui();
+  test_eye_quality_page2();
   test_eye_page();
   test_eye_steps();
   return t_report("test_ui");

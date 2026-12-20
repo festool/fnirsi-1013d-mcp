@@ -65,7 +65,7 @@ def _blob(cfg: E.EyeConfig, caps, ps: int, l1, l2) -> bytes:
 
 
 def run_cli_quality(cli: Path, cfg, caps, ps, l1, l2):
-    """eye_cli quality: the 128-byte body, the histograms, the edge counts, the levels, the last grades, the final CFG."""
+    """eye_cli quality: the 664-byte body, the histograms, the edge counts, the levels, the last grades, the final CFG."""
     out = subprocess.run([str(cli), "quality"], input=_blob(cfg, caps, ps, l1, l2), capture_output=True, check=True).stdout
     h = 2 * E.REFL_W * E.REFL_BINS
     body = out[:E.QUALITY_LEN]
@@ -74,13 +74,19 @@ def run_cli_quality(cli: Path, cfg, caps, ps, l1, l2):
     n0, n1, lo, hi = struct.unpack_from("<IIhh", out, off)
     ok = out[off + 12]
     prev = list(out[off + 13:off + 13 + E.QM_N])
-    return body, hist, (n0, n1), (lo, hi, ok), prev, out[off + 13 + E.QM_N:]
+    tail = out[off + 13 + E.QM_N:off + 13 + E.QM_N + 64]
+    wn = struct.unpack_from("<H", out, off + 13 + E.QM_N + 64)[0]
+    base = off + 13 + E.QM_N + 66
+    worst = (out[base:base + wn], out[base + wn:base + 2 * wn]) if wn else None
+    run_cli_quality.worst = worst   # fw 0.4.19: the worst capture's raw record (codes of CH1, CH2) or None
+    return body, hist, (n0, n1), (lo, hi, ok), prev, tail
 
 
 def run_py(cfg, caps, ps, l1, l2) -> E.EyeEngine:
     eng = E.EyeEngine(dataclasses.replace(cfg))
     eng.state = E.ST_RUNNING
-    for a, b in caps:
+    for i, (a, b) in enumerate(caps):
+        eng.now_ms = 1000 + 50 * i   # fw 0.4.19: the event log's clock (eye_cli does the same)
         eng.add_capture(a, b, ps, l1, l2)
     return eng
 
@@ -99,6 +105,10 @@ def _same(cli, cfg, caps, ps, l1, l2) -> tuple[E.EyeEngine, bytes]:
     assert (eng.lvl_lo, eng.lvl_hi, eng.lvl_ok) == lv
     assert eng.q_prev == prev
     assert eng.cfg.pack() == tail
+    w = run_cli_quality.worst
+    assert (w is None) == (eng.wr is None)
+    if w is not None:
+        assert w[0] == eng.wr["ch1"].tobytes() and w[1] == eng.wr["ch2"].tobytes()
     return eng, body
 
 
@@ -215,7 +225,7 @@ def test_criteria_table_and_check():
     assert c(E.QM_WIDTH, 1001, 600) == 4 and c(E.QM_WIDTH, 800, -1) == 6
     assert c(E.QM_WIDTH, 600, 600) == 4 and c(E.QM_TIE, 350, 200) == 4 and c(E.QM_TIE, 200, 350) is None
     assert c(E.QM_MARGIN, 301, 0) == 4 and c(E.QM_MARGIN, -100, -101) == 6
-    assert E.quality_set_error(0x10, 0, 0, 0, 0)[0] == 0 and E.quality_set_error(E.QS_OVERLAY, 2, 0, 0, 0)[0] == 1
+    assert E.quality_set_error(0x10, 0, 0, 0, 0)[0] == 0 and E.quality_set_error(E.QS_OVERLAY, 2, 0, 0, 0) is None and E.quality_set_error(E.QS_OVERLAY, 3, 0, 0, 0)[0] == 1
     assert E.quality_set_error(E.QS_CRITERION, 0, 4, 20, 0)[0] == 2
     assert E.quality_set_error(E.QS_FILTER, 0, 0, 0, 0, 2)[0] == 3 and E.quality_set_error(E.QS_FILTER, 0, 0, 0, 0, 1) is None
     assert E.quality_set_error(E.QS_OVERLAY, 0, 0, 0, 0, 7) is None    # the filter byte is only read with FILTER
@@ -244,8 +254,9 @@ def test_pack_unpack_and_label_vectors():
                      dom_mv=2350, rec_mv=60, wfm_tested=292, good=[20, 800, 700, 200], warn=[0, 600, 500, 350])
     q.refl[0] = E.EyeRefl(1, 1, 1, 3, 40, 78000, 625, 828, 60000, 60)
     b = q.pack()
-    assert len(b) == E.QUALITY_LEN == 160 and E.EyeQuality.unpack(b) == q and b[116:128] == bytes([0, 1, 0, 0]) + bytes(8)   # gate OK, filter on (default), no counters
-    assert b[128:] == bytes(32) and E.EyeQuality.unpack(b[:E.QUALITY_LEN_OLD]).rw_state == 0   # 1.41: the recessive bit width block (state 0 = collecting, all zero)
+    assert len(b) == E.QUALITY_LEN == 664 and E.EyeQuality.unpack(b) == q and b[116:128] == bytes([0, 1, 0, 0]) + bytes(8)   # gate OK, filter on (default), no counters
+    assert b[128:160] == bytes(32) and E.EyeQuality.unpack(b[:E.QUALITY_LEN_OLD]).rw_state == 0   # 1.41: the recessive bit width block (state 0 = collecting, all zero)
+    assert b[160:161] == bytes(1) and b[161] == E.LN_R_FEW and not any(b[162:])                    # 1.42: collecting line levels (reason: too few samples), no hints, no events
     assert E.quality_label(q) == "GOOD - Margin +35%"
     L = E.quality_label
     q.grade, q.provisional, q.decider, q.width_pm = E.Q_WARN, 1, E.QM_WIDTH, 620
@@ -293,7 +304,7 @@ def test_describe_object():
 def test_constants_and_tables():
     C = P.Cmd
     assert (int(C.EYE_GET_QUALITY), int(C.EYE_SET_QUALITY)) == (0x0605, 0x0606)
-    assert P.QUALITY_MINOR == 38 and P.ACK_FILTER_MINOR == 39 and P.MASK_MODE_MINOR == 40 and P.RECWIDTH_MINOR == P.PROTO_MINOR == 41
+    assert P.QUALITY_MINOR == 38 and P.ACK_FILTER_MINOR == 39 and P.MASK_MODE_MINOR == 40 and P.RECWIDTH_MINOR == 41 and P.INSTALL_CHECK_MINOR == P.PROTO_MINOR == 42
     for c in (C.EYE_GET_QUALITY, C.EYE_SET_QUALITY):
         assert P.CMD_CAP[c] == P.Caps.CANFD_EYE
     assert P.REQUEST_SIZES[C.EYE_GET_QUALITY] == 0 and P.REQUEST_SIZES[C.EYE_SET_QUALITY] == 16 == E.QSET.size
@@ -328,7 +339,7 @@ def test_sim_get_set_quality(scope):
         scope._req(P.Cmd.EYE_SET_QUALITY, bytes([0x10]) + bytes(15))
     assert e.value.status == P.Status.E_BAD_ARG and e.value.detail == 0
     with pytest.raises(DeviceError) as e:
-        scope._req(P.Cmd.EYE_SET_QUALITY, bytes([1, 2]) + bytes(14))
+        scope._req(P.Cmd.EYE_SET_QUALITY, bytes([1, 3]) + bytes(14))      # page 2 is valid from 1.42
     assert e.value.detail == 1
     with pytest.raises(ScopeError):
         scope.eye_set_quality(metric=1, good=800)         # a criterion needs all three
@@ -478,7 +489,7 @@ def test_screen_overlay_dims_to_a_sixteenth(eye_shot):
     cfg.nominal_bps, cfg.data_bps, cfg.phase = 500_000, 2_000_000, E.PHASE_DATA
     off = _shot_raw(eye_shot, cfg, caps, 5000, l1, l2, False)
     on = _shot_raw(eye_shot, cfg, caps, 5000, l1, l2, True)
-    box = (slice(110, 370), slice(704, 724))
+    box = (slice(132, 370), slice(704, 724))      # below the page tag "1/2" (fw 0.4.19) in the title line
     assert np.array_equal(on[box], E.q_overlay_dim565(off[box]))
     assert (off[box] != 0).any() and (on[box] >> 12).max() <= 0          # the map / guides are there without it, near black with it
     luma = lambda px: ((px >> 11) * 8 + ((px >> 5) & 63) * 4 + (px & 31) * 8).astype(int)       # noqa: E731

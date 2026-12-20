@@ -123,7 +123,8 @@ QCRIT = ((20, 0, 20, 3), (800, 600, 750, 20), (700, 500, 700, 30), (200, 350, 20
 QCRIT_UNITS = ("%", "per mille UI", "per mille of the swing", "per mille UI")
 QCRIT_LO = (-100, 0, -1000, 0)
 QCRIT_HI = (300, 1000, 1000, 2000)
-QUALITY_LEN, QSET_LEN = 160, 16   # fw 0.4.17 (protocol 1.41): 160 bytes (128 from 1.38 to 1.40)
+QUALITY_LEN, QSET_LEN = 664, 16   # fw 0.4.19 (protocol 1.42): 664 bytes (160 from 1.41, 128 from 1.38 to 1.40)
+QUALITY_LEN_141 = 160
 QUALITY_LEN_OLD = 128
 #: fw 0.4.17 (protocol 1.41), information only, never in a grade (eye_core.h EYE_RW_*; docs/plans/canfd-eye-render.md section 22): the
 #: ISO 11898-2:2016 "transmitted recessive bit width" tBit(Bus). VDiff falls through RW_LO_MV (dominant to recessive) ... next rises through
@@ -137,6 +138,19 @@ RW_C_MEAN, RW_C_RANGE = 0x01, 0x02
 #: (table number, lo ns, hi ns, nominal rate bps, name) of the ISO 11898-2:2016 tBit(Bus) limits: Table 13 (above 1 up to 2 Mbit/s, tBit(TXD)
 #: 500 ns) and Table 14 (above 2 up to 5 Mbit/s, tBit(TXD) 200 ns); optional, of the transceiver test circuit
 RW_TABLES = {RW_T_13: (13, 435, 530, 2_000_000), RW_T_14: (14, 155, 210, 5_000_000)}
+LN_NOTE = ("information only, never graded. CAN_H = CH1, CAN_L = CH2, per state of the differential (dominant at or above 0.9 V, recessive "
+           "within +-0.5 V), edges and the quarter bit around them left out; common mode = (CAN_H + CAN_L) / 2, its spread = p95 - p5. The ISO "
+           "11898-2:2016 ranges are hints (Table 5 recessive 2.0 .. 3.0 V; Table 2 dominant CAN_H 2.75 .. 4.5 V, CAN_L 0.5 .. 2.25 V at RL 50 .. 65 ohm). "
+           "ABSOLUTE ACCURACY IS LIMITED: the zero of the 8-bit ADC has an error of a few codes (about 36 mV per code with 10X probes, so "
+           "tens of mV up to about 0.1 V, more with a moved trace), so a mean within 0.1 V of a range limit is not a finding; only a larger "
+           "offset or the difference between the states is")
+EV_NOTE = ("information only: a capture with mask hits, the no-signal gate shutting after a signal was seen, or an abrupt level change (the "
+           "dominant differential or a common mode 250 mV off everything counted before) is one event; at most 16 are kept, newest first; "
+           "times are seconds since the counters were cleared (the first capture after Reset / Start / a setting that clears them); the capture "
+           "with the most mask hits keeps its raw record (scope_canfd_eye_worst_capture)")
+INSTALL_NOTE = ("information only, never graded: pointers to a likely cause of a problem on the bus, most severe first, at most 4; every threshold "
+                "carries its source: [2016] the standard, [meas] a bench measurement, [fw] a firmware heuristic (see basis). Not a verdict: a "
+                "healthy bus can trip one when the probes or the sampling are off")
 RW_NOTE = ("information only, never graded: the ISO 11898-2:2016 limits (Table 13: 435 .. 530 ns above 1 and up to 2 Mbit/s, Table 14: "
            "155 .. 210 ns above 2 and up to 5 Mbit/s; optional) belong to the transceiver test circuit (RL 60 ohm, C2 100 pF, TXD edges "
            "< 10 ns, pattern 5 dominant + 1 recessive), so a bus measurement is only a reference against them. tBit(Bus) is VDiff "
@@ -152,8 +166,40 @@ ACK_RES_DIV = 10
 #: level measurement, edge profile, fold, TIE or mask test; times stay on the record's own axis
 REC_GUARD = 2
 #: the validity gate of the signal quality (eye_core.h EYE_QG_*): why the badge says COLLECTING or N/A instead of a grade
-QG_OK, QG_FEW, QG_AUTO, QG_COOL, QG_RATE, QG_NODATA, QG_CLIP = 0, 1, 2, 3, 4, 5, 6
-QG_NAMES = ("ok", "few_waveforms", "auto_setup_measuring", "re_measure_cooldown", "rate_mismatch", "no_data_phase", "clipped")
+QG_OK, QG_FEW, QG_AUTO, QG_COOL, QG_RATE, QG_NODATA, QG_CLIP, QG_NOSIG = 0, 1, 2, 3, 4, 5, 6, 7
+QG_NAMES = ("ok", "few_waveforms", "auto_setup_measuring", "re_measure_cooldown", "rate_mismatch", "no_data_phase", "clipped", "no_signal")
+#: fw 0.4.19, the no-signal gate (eye_core.h EYE_NS_*; plan section 24): a capture is "without signal" when it holds fewer than 2 edges or its
+#: whole excursion (max - min, guard samples left out) is below the swing floor: 900 mV on the differential probe (the receiver's dominant
+#: threshold, ISO 11898-2:2016 Table 8; a record that never reaches it holds no dominant bit), 400 mV single-ended [fw]. NS_CLOSE such captures in
+#: a row (the count of the "No edges" warning) shut the gate; the first capture with a signal opens it again
+NS_SWING_DIFF_MV, NS_SWING_SE_MV, NS_CLOSE = 900, 400, 32
+#: fw 0.4.19, CAN_H / CAN_L levels and the common mode (eye_core.h EYE_LN_*), information only. The state of a sample is taken from VDiff:
+#: dominant at or above 0.9 V, recessive within -0.5 .. +0.5 V, swapped (CAN_H below CAN_L) at or below -0.9 V (ISO 11898-2:2016 Table 8 thresholds);
+#: only samples inside a run of one state, further than a guard from either end of the run (a quarter bit), count
+LN_DOM_MV, LN_REC_HI_MV, LN_REC_LO_MV, LN_NEG_MV = 900, 500, -500, -900
+LN_MIN_N, LN_BIN_MV, LN_BINS, LN_GUARD_MIN = 256, 20, 256, 2
+LN_ST_COLLECT, LN_ST_OK, LN_ST_NA = 0, 1, 2
+LN_ST_NAMES = ("collecting", "ok", "n/a")
+LN_R_NONE, LN_R_FEW, LN_R_SINGLE = 0, 1, 2
+LN_V_REC, LN_V_DOM = 0x01, 0x02
+#: the ISO 11898-2:2016 ranges (Table 5 recessive CAN_H and CAN_L 2.0 .. 3.0 V; Table 2 dominant CAN_H 2.75 .. 4.5 V, CAN_L 0.5 .. 2.25 V at
+#: RL 50 .. 65 ohm) and the tolerance the absolute accuracy of the instrument asks for [fw]: a mean within LN_TOL_MV of a range counts as inside
+LN_ISO_REC, LN_ISO_HDOM, LN_ISO_LDOM, LN_TOL_MV = (2000, 3000), (2750, 4500), (500, 2250), 100
+LN_OUT_H_REC, LN_OUT_L_REC, LN_OUT_H_DOM, LN_OUT_L_DOM = 0x01, 0x02, 0x04, 0x08
+#: the block of one state on the wire / in the object: per line H, L and the common mode CM = (H + L) / 2: mean, min, max, p5, p95 (mV)
+LN_FIELDS = ("mean", "min", "max", "p5", "p95")
+#: fw 0.4.19, the event log (eye_core.h EYE_EV_*): why an event was logged, the abrupt level change, the minimum of samples
+EV_N, EV_HITS, EV_NOSIG, EV_LEVEL = 16, 0x01, 0x02, 0x04
+EV_STEP_MV, EV_REF_N, EV_CAP_N, EV_SCALE_START = 250, 4096, 64, 2000
+EV_KIND_NAMES = {EV_HITS: "mask_hits", EV_NOSIG: "no_signal", EV_LEVEL: "level_step"}
+EV_V_MARGIN, EV_V_DOM, EV_V_REC, EV_V_CM = 0x01, 0x02, 0x04, 0x08
+#: fw 0.4.19, the install-check hints (eye_core.h EYE_HINT_*), most severe first (the order of the codes); at most HINT_MAX are shown
+HINT_NONE, HINT_NOSIG, HINT_RATE, HINT_SWAP, HINT_LEVEL, HINT_TERM_HI, HINT_LOAD_LO, HINT_CM, HINT_REFL, HINT_EVENTS = range(10)
+HINT_MAX = 4
+HINT_NAMES = ("none", "no_signal", "rate_mismatch", "lines_swapped", "line_level", "termination_high", "load_heavy", "common_mode",
+              "reflection_step", "events")
+HINT_TERM_HI_MV, HINT_LOAD_LO_MV, HINT_LOAD_MIN_MV, HINT_CM_SPREAD_MV, HINT_CM_SHIFT_MV = 2700, 2000, 1500, 200, 250
+HINT_REFL_MIN_PM, HINT_REFL_MIN_DM = 100, 30
 Q_GATE_WFM, Q_GATE_HOLD, Q_GATE_RATE_N = 10, 5, 3
 #: wire units per user unit of a criterion: margin %, width UI, height % of the swing, TIE % of the UI
 QCRIT_SCALE = (1, 1000, 10, 10)
@@ -868,10 +914,41 @@ def qcrit_check(metric: int, good: int, warn: int) -> int | None:
 
 _Q_HEAD = struct.Struct("<8B4B Bbh hHhhIHH hhIIhhhhhhhh")   # offsets 0..59 (the reflection blocks follow at 60)
 _Q_REFL = struct.Struct("<4BIIHHIHB5x")
-_Q_RW = struct.Struct("<BBBBIIIIIHH4x")                  # offset 128 (fw 0.4.17, protocol 1.41): state, reason, table, cmp, n, min / mean / max ps, ui ps, lo / hi ns
+_Q_RW = struct.Struct("<BBBBIIIIIHHI")                  # offset 128 (fw 0.4.17, protocol 1.41): state, reason, table, cmp, n, min / mean / max ps, ui ps, lo / hi ns; 156: not reached (fw 0.4.19)
 _Q_TAIL = struct.Struct("<BBhII")                      # offset 116: gate, filter, hmargin_pm (fw 0.4.16), ack_edges, ack_hits (fw 0.4.14, protocol 1.39)
+_Q_LN = struct.Struct("<4B3I30h")                      # offset 160 (fw 0.4.19, protocol 1.42): lines state, reason, valid, out of ISO range, n rec / dom / swapped, rec block, dom block
+_Q_HINT = struct.Struct("<B4B3x")                      # offset 236: hint count, hint codes
+_Q_EV = struct.Struct("<4IBBH4I")                      # offset 244: events total, first / last / now ms; ring count, worst valid, worst samples, worst hits / capture / sample ps / ms
+_Q_EVENT = struct.Struct("<IIIhhhhBBH")                # offset 280, EV_N of them (newest first): ms, capture, hits, margin %, dom mV, rec mV, cm mV, kind, valid, 0
 assert _Q_HEAD.size == 60 and _Q_REFL.size == 28 and 60 + 2 * 28 == 116 and 116 + _Q_TAIL.size == QUALITY_LEN_OLD
-assert QUALITY_LEN_OLD + _Q_RW.size == QUALITY_LEN
+assert QUALITY_LEN_OLD + _Q_RW.size == QUALITY_LEN_141 == 160
+assert QUALITY_LEN_141 + _Q_LN.size == 236 and 236 + _Q_HINT.size == 244 and 244 + _Q_EV.size == 280
+assert 280 + EV_N * _Q_EVENT.size == QUALITY_LEN == 664
+
+
+@dataclass
+class EyeEvent:
+    """One entry of the event log (fw 0.4.19): when (ms since the first capture after the reset), which capture, the mask hits in it, its
+    worst mask margin, the dominant / recessive differential and the common mode of the capture (None when not measured)."""
+
+    t_ms: int = 0
+    capture: int = 0
+    hits: int = 0
+    margin_pct: int = 0
+    dom_mv: int = 0
+    rec_mv: int = 0
+    cm_mv: int = 0
+    kind: int = 0
+    valid: int = 0
+
+    def describe(self) -> dict[str, Any]:
+        return {"t_s": self.t_ms / 1000, "capture": self.capture, "hits": self.hits,
+                "kinds": [EV_KIND_NAMES[b] for b in (EV_HITS, EV_NOSIG, EV_LEVEL) if self.kind & b],
+                "worst_margin_pct": self.margin_pct if self.valid & EV_V_MARGIN else None,
+                "dominant_mv": self.dom_mv if self.valid & EV_V_DOM else None,
+                "recessive_mv": self.rec_mv if self.valid & EV_V_REC else None,
+                "swing_mv": self.dom_mv - self.rec_mv if self.valid & EV_V_DOM and self.valid & EV_V_REC else None,
+                "common_mode_mv": self.cm_mv if self.valid & EV_V_CM else None}
 
 
 @dataclass
@@ -957,6 +1034,27 @@ class EyeQuality:
     rw_lo_ns: int = 0
     rw_hi_ns: int = 0
     rw_known: int = 1          # not on the wire: 0 for a firmware before 1.41 (the body is 128 bytes there)
+    rw_nr: int = 0             # fw 0.4.19 (protocol 1.42): single recessive bits whose VDiff never fell below 0.5 V (did not reach recessive), information only
+    ln_state: int = LN_ST_COLLECT   # fw 0.4.19 (protocol 1.42): CAN_H / CAN_L levels and the common mode, information only (LN_ST_*)
+    ln_reason: int = LN_R_FEW
+    ln_valid: int = 0               # LN_V_REC / LN_V_DOM: the state has at least LN_MIN_N settled samples
+    ln_out: int = 0                 # LN_OUT_*: a mean outside its ISO 11898-2:2016 range by more than LN_TOL_MV
+    ln_n: list = dataclasses.field(default_factory=lambda: [0, 0])       # settled samples [recessive, dominant]
+    ln_swap: int = 0                # settled samples with CAN_H more than 0.9 V below CAN_L
+    ln: list = dataclasses.field(default_factory=lambda: [[0] * 15, [0] * 15])   # [recessive, dominant] x (H, L, CM) x LN_FIELDS, mV
+    hints: list = dataclasses.field(default_factory=list)   # fw 0.4.19: HINT_* codes, most severe first
+    ev_total: int = 0               # fw 0.4.19: events since the counters were cleared, the first / last / latest capture's time (ms)
+    ev_first_ms: int = 0
+    ev_last_ms: int = 0
+    ev_now_ms: int = 0
+    wr_valid: int = 0               # the worst capture's raw record is kept (hits, capture number, samples, sample period, time)
+    wr_samples: int = 0
+    wr_hits: int = 0
+    wr_capture: int = 0
+    wr_ps: int = 0
+    wr_t_ms: int = 0
+    events: list = dataclasses.field(default_factory=list)   # EyeEvent, newest first, at most EV_N
+    ln_known: int = 1          # not on the wire: 0 for a firmware before 1.42 (the body ends at byte 159 or 127 there)
 
     def pack(self) -> bytes:
         out = bytearray(QUALITY_LEN)
@@ -969,7 +1067,16 @@ class EyeQuality:
                               r.width_ps, r.dist_dm, r.dist_ok)
         _Q_TAIL.pack_into(out, 116, self.gate, self.filter, self.hmargin_pm, self.ack_edges, self.ack_hits)
         _Q_RW.pack_into(out, QUALITY_LEN_OLD, self.rw_state, self.rw_reason, self.rw_table, self.rw_cmp, self.rw_n, self.rw_min_ps,
-                        self.rw_mean_ps, self.rw_max_ps, self.rw_ui_ps, self.rw_lo_ns, self.rw_hi_ns)
+                        self.rw_mean_ps, self.rw_max_ps, self.rw_ui_ps, self.rw_lo_ns, self.rw_hi_ns, self.rw_nr)
+        _Q_LN.pack_into(out, QUALITY_LEN_141, self.ln_state, self.ln_reason, self.ln_valid, self.ln_out, self.ln_n[0], self.ln_n[1],
+                        self.ln_swap, *self.ln[0], *self.ln[1])
+        hints = (list(self.hints) + [0] * HINT_MAX)[:HINT_MAX]
+        _Q_HINT.pack_into(out, 236, len(self.hints), *hints)
+        _Q_EV.pack_into(out, 244, self.ev_total, self.ev_first_ms, self.ev_last_ms, self.ev_now_ms, len(self.events), self.wr_valid,
+                        self.wr_samples, self.wr_hits, self.wr_capture, self.wr_ps, self.wr_t_ms)
+        for k, e in enumerate(self.events[:EV_N]):
+            _Q_EVENT.pack_into(out, 280 + _Q_EVENT.size * k, e.t_ms, e.capture, e.hits, e.margin_pct, e.dom_mv, e.rec_mv, e.cm_mv, e.kind,
+                               e.valid, 0)
         return bytes(out)
 
     @classmethod
@@ -982,7 +1089,17 @@ class EyeQuality:
         q.refl = [EyeRefl(*_Q_REFL.unpack_from(data, 60 + 28 * k)) for k in range(2)]
         q.gate, q.filter, q.hmargin_pm, q.ack_edges, q.ack_hits = _Q_TAIL.unpack_from(data, 116)
         (q.rw_state, q.rw_reason, q.rw_table, q.rw_cmp, q.rw_n, q.rw_min_ps, q.rw_mean_ps, q.rw_max_ps, q.rw_ui_ps, q.rw_lo_ns,
-         q.rw_hi_ns) = _Q_RW.unpack_from(data, QUALITY_LEN_OLD)
+         q.rw_hi_ns, q.rw_nr) = _Q_RW.unpack_from(data, QUALITY_LEN_OLD)
+        v = _Q_LN.unpack_from(data, QUALITY_LEN_141)
+        q.ln_state, q.ln_reason, q.ln_valid, q.ln_out = v[:4]
+        q.ln_n, q.ln_swap = [v[4], v[5]], v[6]
+        q.ln = [list(v[7:22]), list(v[22:37])]
+        hv = _Q_HINT.unpack_from(data, 236)
+        q.hints = list(hv[1:1 + min(hv[0], HINT_MAX)])
+        ev = _Q_EV.unpack_from(data, 244)
+        q.ev_total, q.ev_first_ms, q.ev_last_ms, q.ev_now_ms = ev[:4]
+        q.wr_valid, q.wr_samples, q.wr_hits, q.wr_capture, q.wr_ps, q.wr_t_ms = ev[5:]
+        q.events = [EyeEvent(*_Q_EVENT.unpack_from(data, 280 + _Q_EVENT.size * k)[:9]) for k in range(min(ev[4], EV_N))]
         return q
 
     @property
@@ -1017,7 +1134,7 @@ class EyeQuality:
         note = RW_NOTE
         if not self.rw_known:
             return {"state": "n/a", "reason": "firmware before protocol 1.41 (fw 0.4.17) does not measure it", "n": None, "min_ns": None,
-                    "mean_ns": None, "max_ns": None, "ui_ns": None, "iso": None, "note": note}
+                    "mean_ns": None, "max_ns": None, "ui_ns": None, "iso": None, "not_reached": None, "note": note}
         st = RW_ST_NAMES[self.rw_state] if self.rw_state < len(RW_ST_NAMES) else str(self.rw_state)
         if self.rw_reason == RW_R_SINGLE:
             reason = "n/a (single-ended): the differential voltage is not measured with a single-ended probe"
@@ -1039,7 +1156,63 @@ class EyeQuality:
         return {"state": st, "reason": reason, "n": self.rw_n,
                 "min_ns": self.rw_min_ps / 1000 if shown else None, "mean_ns": self.rw_mean_ps / 1000 if shown else None,
                 "max_ns": self.rw_max_ps / 1000 if shown else None, "ui_ns": ui,
-                "iso": iso, "note": note}
+                "iso": iso, "not_reached": self.rw_nr if self.ln_known else None, "note": note}
+
+    def lines_describe(self) -> dict[str, Any]:
+        """``quality.lines`` (fw 0.4.19, information only): CAN_H / CAN_L levels and the common mode per state of VDiff, with the ISO 11898-2:2016
+        reference ranges as hints (Table 5 recessive, Table 2 dominant at RL 50 .. 65 ohm). mV resolution; the absolute accuracy is limited."""
+        if not self.ln_known:
+            return {"state": "n/a", "reason": "firmware before protocol 1.42 (fw 0.4.19) does not measure the line levels", "dominant": None,
+                    "recessive": None, "note": LN_NOTE}
+        state = LN_ST_NAMES[self.ln_state] if self.ln_state < len(LN_ST_NAMES) else str(self.ln_state)
+        if self.ln_reason == LN_R_SINGLE:
+            reason = "n/a (single-ended): CAN_H and CAN_L are only separated with the differential probe (CH1 = CAN_H, CH2 = CAN_L)"
+        elif self.ln_reason == LN_R_FEW:
+            reason = (f"collecting: {self.ln_n[1]} dominant / {self.ln_n[0]} recessive settled samples, {LN_MIN_N} of a state needed "
+                      "(edges and the quarter bit around them are left out)")
+        else:
+            reason = None
+
+        def block(idx: int, h_rng: tuple[int, int], l_rng: tuple[int, int], out_h: int, out_l: int) -> dict[str, Any] | None:
+            if not self.ln_valid >> idx & 1:
+                return None
+            r = self.ln[idx]
+            line = lambda o: {"mean_mv": r[o], "min_mv": r[o + 1], "max_mv": r[o + 2], "p5_mv": r[o + 3], "p95_mv": r[o + 4]}  # noqa: E731
+            h, lo, cm = line(0), line(5), line(10)
+            h["iso_range_mv"], h["outside_iso_range"] = list(h_rng), bool(self.ln_out & out_h)
+            lo["iso_range_mv"], lo["outside_iso_range"] = list(l_rng), bool(self.ln_out & out_l)
+            cm["spread_p5_p95_mv"] = r[14] - r[13]
+            return {"samples": self.ln_n[idx], "can_h": h, "can_l": lo, "common_mode": cm, "differential_mv": r[0] - r[5]}
+
+        rec = block(0, LN_ISO_REC, LN_ISO_REC, LN_OUT_H_REC, LN_OUT_L_REC)
+        dom = block(1, LN_ISO_HDOM, LN_ISO_LDOM, LN_OUT_H_DOM, LN_OUT_L_DOM)
+        shift = abs(self.ln[1][10] - self.ln[0][10]) if rec and dom else None
+        return {"state": state, "reason": reason, "dominant": dom, "recessive": rec, "common_mode_shift_mv": shift,
+                "swapped_samples": self.ln_swap, "note": LN_NOTE}
+
+    def events_describe(self) -> dict[str, Any]:
+        """``quality.events`` (fw 0.4.19, information only): the event log of intermittent faults since the counters were cleared."""
+        if not self.ln_known:
+            return {"state": "n/a", "reason": "firmware before protocol 1.42 (fw 0.4.19) has no event log", "total": None, "events": [],
+                    "note": EV_NOTE}
+        return {"state": "ok", "reason": None, "total": self.ev_total, "logged": len(self.events),
+                "first_t_s": self.ev_first_ms / 1000 if self.ev_total else None,
+                "last_t_s": self.ev_last_ms / 1000 if self.ev_total else None, "now_t_s": self.ev_now_ms / 1000,
+                "events": [e.describe() for e in self.events],
+                "worst_capture": ({"kept": True, "hits": self.wr_hits, "capture": self.wr_capture, "t_s": self.wr_t_ms / 1000,
+                                   "samples": self.wr_samples, "sample_period_ns": self.wr_ps / 1000,
+                                   "read_with": "scope_canfd_eye_worst_capture"} if self.wr_valid else {"kept": False}),
+                "note": EV_NOTE}
+
+    def install_check_describe(self) -> dict[str, Any]:
+        """``quality.install_check``: the state of the install-check hints."""
+        if not self.ln_known:
+            return {"state": "n/a", "reason": "firmware before protocol 1.42 (fw 0.4.19) has no install check", "note": INSTALL_NOTE}
+        if self.gate in (QG_NOSIG,):
+            return {"state": "ok", "reason": "no signal: see the first hint", "note": INSTALL_NOTE}
+        coll = self.ln_state == LN_ST_COLLECT
+        return {"state": "collecting" if coll else "n/a" if self.ln_state == LN_ST_NA else "ok",
+                "reason": (self.lines_describe()["reason"] if self.ln_state != LN_ST_OK else None), "note": INSTALL_NOTE}
 
     def excluded_describe(self, edges_kept: int) -> dict[str, Any] | None:
         """The ``excluded`` object of ``scope_canfd_eye_result`` (fw 0.4.14): what the ACK edge filter left out since the counters
@@ -1130,7 +1303,12 @@ class EyeQuality:
                                 **{names[k]: self.refl[k].describe() for k in range(2)}},
             "reference_values": self.reference_describe(),
             "recessive_width": self.recessive_width_describe(),
+            "lines": self.lines_describe(),
+            "events": self.events_describe(),
+            "install_check": self.install_check_describe(),
+            "install_hints": install_hints_describe(self) if self.ln_known else [],
             "overlay": bool(self.overlay),
+            "overlay_page": self.overlay if self.ln_known else int(bool(self.overlay)),
             "criteria_by_hand": [QM_NAMES[m] for m in range(QM_N) if self.hand >> m & 1]}
 
 
@@ -1161,13 +1339,14 @@ QG_NOTES = (None,
             "the data rate or the bus levels were just measured again: wait for the new eye to fill",
             "the bit rate does not fit the bus (rate fit failed, or the data rate was not confirmed): check the rates",
             "the data phase is shown but Auto setup saw too few data edges (classic CAN, an idle bus, a short record)",
-            "samples outside the display range or at the ADC's end codes: change the range or the probe's scale")
+            "samples outside the display range or at the ADC's end codes: change the range or the probe's scale",
+            "no signal: for 32 captures in a row no edges, or a swing below 0.9 V (idle bus, bus off, probe off the bus, wrong threshold)")
 
 
 def quality_gate_text(q: EyeQuality) -> str:
     """The badge text while the gate is shut (ui_eye.c ui_eye_q_badge): ``COLLECTING 4/10``, ``N/A - clipped``."""
     return ("", f"COLLECTING {min(q.wfm_tested, Q_GATE_WFM)}/{Q_GATE_WFM}", "COLLECTING - Auto setup",
-            "COLLECTING - re-measured", "N/A - rate mismatch", "N/A - no data phase", "N/A - clipped")[q.gate]
+            "COLLECTING - re-measured", "N/A - rate mismatch", "N/A - no data phase", "N/A - clipped", "N/A - no signal")[q.gate]
 
 
 def quality_label(q: EyeQuality) -> str:
@@ -1203,8 +1382,8 @@ def quality_set_error(mask: int, overlay: int, metric: int, good: int, warn: int
     value, 2 the metric, 3 the filter value (1.39), 4 good, 6 warn (``qcrit_check``). Nothing is applied when this is not None."""
     if mask & ~QS_ALL:
         return 0, "mask bits 0..3"
-    if mask & QS_OVERLAY and overlay > 1:
-        return 1, "overlay 0 or 1"
+    if mask & QS_OVERLAY and overlay > 2:
+        return 1, "overlay 0 (off), 1 (page 1) or 2 (page 2)"
     if mask & QS_FILTER and filt > 1:
         return 3, "filter 0 or 1"
     bad = qcrit_check(metric, good, warn) if mask & QS_CRITERION else None
@@ -1379,6 +1558,129 @@ def rate_pick(a: RateAcc, nominal_bps: int) -> tuple[int, int, int]:
     return 0, 0, 0
 
 
+LN_ST_REC_IDX, LN_ST_DOM_IDX = 0, 1
+
+
+class _LnAcc:
+    """The statistics of one state of VDiff (``eye_ln``): sample count, sums of CAN_H, CAN_L and CAN_H + CAN_L (mV), extremes, histograms."""
+
+    def __init__(self) -> None:
+        self.n = self.sh = self.sl = self.ss = 0
+        self.hmin = self.lmin = self.smin = 0x7FFFFFFF
+        self.hmax = self.lmax = self.smax = -0x80000000
+        self.hh = np.zeros(LN_BINS, np.int64)
+        self.hl = np.zeros(LN_BINS, np.int64)
+        self.hs = np.zeros(LN_BINS, np.int64)
+
+
+#: fw 0.4.19: the install-check hints as the scope shows them (ui_eye.c ui_eye_q2_hints, "[tag] text"; the tag is the source of the rule's
+#: threshold: [2016] the standard, [meas] a bench measurement, [fw] a firmware heuristic) and as ``quality.install_hints`` gives them
+#: (``text`` the sentence, ``basis`` the rule, its numbers and their sources). The English texts are mirrored in Korean in docs/custom-features-ko.md.
+HINT_TAGS = {HINT_NOSIG: "fw", HINT_RATE: "fw", HINT_SWAP: "2016", HINT_LEVEL: "2016", HINT_TERM_HI: "meas", HINT_LOAD_LO: "2016", HINT_CM: "meas",
+             HINT_REFL: "fw", HINT_EVENTS: "fw"}
+
+
+def _v2(mv: int) -> str:
+    return f"{mv / 1000:.2f} V"
+
+
+def install_hint_text(q: EyeQuality, code: int) -> str:
+    """The device's hint line without its tag (ui_eye_q2_hints): the same sentences."""
+    dd = q.ln[1][0] - q.ln[1][5]
+    if code == HINT_NOSIG:
+        return "No signal: bus off or idle, probes off the bus, wrong channel"
+    if code == HINT_RATE:
+        return "Bit rate does not fit the bus: check the nominal / data rate"
+    if code == HINT_SWAP:
+        return "CAN_H reads below CAN_L: probes or CH1 / CH2 swapped"
+    if code == HINT_LEVEL:
+        return "A line level is outside the ISO range (see OUT above)"
+    if code == HINT_TERM_HI:
+        return f"Dominant {_v2(dd)}, 2.4 V expected: a termination missing?"
+    if code == HINT_LOAD_LO:
+        return f"Dominant {_v2(dd)} under 2.0 V: extra termination or heavy load?"
+    if code == HINT_CM:
+        return "Common mode noisy or shifted: ground / supply noise, stub"
+    if code == HINT_REFL:
+        r = q.refl[0]
+        return "Reflection step" + (f" at ~{r.dist_dm // 10}.{r.dist_dm % 10} m" if r.dist_ok else "") + ": stub or unterminated branch?"
+    return "Events logged: the fault comes and goes (loose contact?)"
+
+
+def install_hint_basis(q: EyeQuality, code: int) -> str:
+    """The rule behind a hint, with the measured numbers and the source tag of every threshold."""
+    dd = q.ln[1][0] - q.ln[1][5]
+    if code == HINT_NOSIG:
+        return (f"[fw] gate no_signal: {NS_CLOSE} captures in a row without a signal (fewer than 2 edges, or an excursion below "
+                f"{NS_SWING_DIFF_MV} mV differential [2016 Table 8 dominant threshold] / {NS_SWING_SE_MV} mV single-ended [fw])")
+    if code == HINT_RATE:
+        return "[fw] validity gate " + QG_NAMES[q.gate] + ": the bit-rate fit failed or no data phase was found (rate checks of Auto setup)"
+    if code == HINT_SWAP:
+        return (f"[2016] {q.ln_swap} settled samples with VDiff <= {LN_NEG_MV} mV (CAN_H more than the 0.9 V receiver threshold below CAN_L, "
+                f"Table 8) against {q.ln_n[1]} dominant ones; needs {LN_MIN_N}")
+    if code == HINT_LEVEL:
+        names = [n for b, n in ((LN_OUT_H_REC, "recessive CAN_H"), (LN_OUT_L_REC, "recessive CAN_L"), (LN_OUT_H_DOM, "dominant CAN_H"),
+                                (LN_OUT_L_DOM, "dominant CAN_L")) if q.ln_out & b]
+        return (f"[2016] mean outside the range by more than {LN_TOL_MV} mV [fw: instrument accuracy]: {', '.join(names)} "
+                "(Table 5: recessive 2.0 .. 3.0 V; Table 2 at RL 50 .. 65 ohm: dominant CAN_H 2.75 .. 4.5 V, CAN_L 0.5 .. 2.25 V)")
+    if code == HINT_TERM_HI:
+        return (f"[meas] dominant CAN_H - CAN_L {dd} mV >= {HINT_TERM_HI_MV} mV: bench 2.38 V with two terminations, 2.97 V with one removed "
+                "(glowdata/2M_oneterm_2026-12-20); [2016] Table 2 maximum 3.0 V at RL 50 .. 65 ohm")
+    if code == HINT_LOAD_LO:
+        return (f"[2016] dominant CAN_H - CAN_L {dd} mV < {HINT_LOAD_LO_MV} mV (Table 2 nominal 2.0 V at RL 50 .. 65 ohm, minimum "
+                f"{HINT_LOAD_MIN_MV / 1000:.1f} V)")
+    if code == HINT_CM:
+        sp = [(n, q.ln[i][14] - q.ln[i][13]) for i, n in ((0, "recessive"), (1, "dominant")) if q.ln_valid >> i & 1]
+        shift = abs(q.ln[1][10] - q.ln[0][10]) if q.ln_valid == LN_V_REC | LN_V_DOM else None
+        return ("[meas] common-mode spread (p5 .. p95) " + ", ".join(f"{n} {v} mV" for n, v in sp) + f" against {HINT_CM_SPREAD_MV} mV, "
+                f"state-to-state shift {shift} mV against {HINT_CM_SHIFT_MV} mV (healthy bench sets: spread 40 .. 100 mV, shift under 60 mV; "
+                "noisy set: 300 mV)")
+    if code == HINT_REFL:
+        r = q.refl[0]
+        return (f"[fw] first step of the Rec>Dom edge {r.step_pm / 10:g} % of the swing (>= {HINT_REFL_MIN_PM / 10:g} %)"
+                + (f", estimated distance {r.dist_dm / 10:g} m (>= {HINT_REFL_MIN_DM / 10:g} m [meas: the healthy 1.52 m line shows 1.5 m])"
+                   if r.dist_ok else " (the distance is n/a above 2 Mb/s)"))
+    return f"[fw] {q.ev_total} events logged since the counters were cleared (mask hits, signal lost, abrupt level change)"
+
+
+def install_hints_describe(q: EyeQuality) -> list[dict[str, str]]:
+    """``quality.install_hints``: [{code, text, basis}], most severe first, at most HINT_MAX."""
+    return [{"code": HINT_NAMES[c], "text": f"[{HINT_TAGS[c]}] " + install_hint_text(q, c), "basis": install_hint_basis(q, c)} for c in q.hints]
+
+
+def install_hints(q: EyeQuality) -> list[int]:
+    """eye_hints: the install-check hints of an evaluation (``HINT_*``), most severe first, at most HINT_MAX. Pointers, never a verdict; each
+    rule's threshold and its source tag are in docs/plans/canfd-eye-render.md section 24. Uses the gate, the line statistics, the edge
+    shape (Rec -> Dom) and the event count of the quality body."""
+    fired = set()
+    if q.gate == QG_NOSIG:
+        fired.add(HINT_NOSIG)
+    if q.gate in (QG_RATE, QG_NODATA):
+        fired.add(HINT_RATE)
+    if q.ln_state == LN_ST_OK:
+        if q.ln_swap >= LN_MIN_N and q.ln_swap > q.ln_n[1]:
+            fired.add(HINT_SWAP)
+        if q.ln_out:
+            fired.add(HINT_LEVEL)
+        if q.ln_valid & LN_V_DOM:
+            dd = q.ln[1][0] - q.ln[1][5]
+            if dd >= HINT_TERM_HI_MV:
+                fired.add(HINT_TERM_HI)
+            elif dd < HINT_LOAD_LO_MV:
+                fired.add(HINT_LOAD_LO)
+        spread = [q.ln[i][14] - q.ln[i][13] for i in (0, 1) if q.ln_valid >> i & 1]
+        if any(x >= HINT_CM_SPREAD_MV for x in spread):
+            fired.add(HINT_CM)
+        if q.ln_valid == LN_V_REC | LN_V_DOM and abs(q.ln[1][10] - q.ln[0][10]) >= HINT_CM_SHIFT_MV:
+            fired.add(HINT_CM)
+    r0 = q.refl[0]
+    if r0.ok and r0.step and r0.step_pm >= HINT_REFL_MIN_PM and r0.dist_ok and r0.dist_dm >= HINT_REFL_MIN_DM:
+        fired.add(HINT_REFL)
+    if q.ev_total:
+        fired.add(HINT_EVENTS)
+    return [c for c in range(1, HINT_EVENTS + 1) if c in fired][:HINT_MAX]
+
+
 class EyeEngine:
     """eye_state with eye_add_capture / eye_result_get, bit-exact with eye_core.c."""
 
@@ -1405,6 +1707,7 @@ class EyeEngine:
         self.lvl_lo = self.lvl_hi = self.lvl_ok = self.lvl_probe = 0
         self.ack_filter = 1      # fw 0.4.14: the ACK edge filter (on by default, kept when the counters are cleared, never saved)
         self.rec_guard = REC_GUARD   # fw 0.4.15: the record-start guard in samples (not on the wire, never saved; tests may set 0)
+        self.now_ms = 0          # fw 0.4.19: the caller's millisecond tick at the capture (eye_view.c: timer0ticks); the event log's clock
         self._rg = 0
         self.clear_counts()
         self.relv = 0    # fw 0.4.12: how many times the level watch measured the levels again (simulator and tests)
@@ -1464,8 +1767,16 @@ class EyeEngine:
         self.q_hw_q16 = self.q_hh_mv = 0x7FFFFFFF   # fw 0.4.16: the reference margins too (smallest half width Q16 / half height mV)
         self.q_hist = np.zeros(Q_HIST_BINS, np.int64)
         self.q_hist_n = 0
-        self.rw_n = self.rw_sum = self.rw_max = 0   # fw 0.4.17: the recessive bit width starts again
+        self.rw_n = self.rw_sum = self.rw_max = self.rw_nr = 0   # fw 0.4.17: the recessive bit width starts again (rw_nr fw 0.4.19)
         self.rw_min = 0xFFFFFFFF
+        # fw 0.4.19: the no-signal gate, the line statistics and the event log start again
+        self.ns_run = self.ns_closed = self.ns_seen = 0
+        self.ln = [_LnAcc(), _LnAcc()]       # [recessive, dominant]
+        self.ln_swap = 0
+        self.ev_t0: int | None = None
+        self.ev_ring: list[EyeEvent] = []    # newest first
+        self.ev_total = self.ev_first_ms = self.ev_last_ms = self.ev_now_ms = 0
+        self.wr: dict[str, Any] | None = None   # the worst capture's raw record
         self.q_prev = [0] * QM_N
         self.q = EyeQuality()
         self.refl_sw = self.refl_lo = self.refl_k = 0
@@ -1482,6 +1793,8 @@ class EyeEngine:
         c = self.cfg
         if self.state != ST_RUNNING:
             return 0
+        if self.ev_t0 is None:
+            self.ev_t0 = self.now_ms   # fw 0.4.19: the event log's zero: the first capture after the counters were cleared
         ch1 = np.asarray(ch1, dtype=np.int64)[:MAX_SAMPLES]
         ch2 = np.asarray(ch2, dtype=np.int64)[:MAX_SAMPLES]
         n = len(ch1)
@@ -1518,6 +1831,7 @@ class EyeEngine:
         self.t_shown = tshow
         self._cap_uis = 0
         self._cap_hits = 0
+        self._cap_scale = EV_SCALE_START   # fw 0.4.19: this capture's smallest mask scale (permille), capped at twice the mask
         self._folded = 0
 
         et, ep, overflow = edges(self.work[g:], c.threshold_mv, c.hysteresis_mv)
@@ -1526,6 +1840,7 @@ class EyeEngine:
         self.nedges = m
         self._et = [int(x) for x in et]
         self._use = [0] * m
+        self._k1 = [0] * m             # fw 0.4.19: this edge ends a one-bit recessive run (the run's bit recovery)
         self._ep = [int(x) for x in ep]
         self._n = n
         self._tn, self._td = tn, td
@@ -1572,6 +1887,9 @@ class EyeEngine:
         self._rate_watch(et, sample_ps)
         self._quality_hold()
         self._recw_add(g, n)
+        self._ns_step(m, g, n)
+        self._lines_add(ch1, ch2, lut1, lut2, g, n)
+        self._events_step(ch1, ch2, g, n)
         self.quality_update()
         return self._folded
 
@@ -1792,7 +2110,7 @@ class EyeEngine:
         if mask & QS_CRITERION:
             self.qcrit_set(metric, good, warn)
         if mask & QS_OVERLAY:
-            self.q_overlay = 1 if overlay else 0
+            self.q_overlay = min(int(overlay), 2)   # 1.42: 0 off, 1 page 1, 2 page 2 (Install check)
         if mask & QS_FILTER and (1 if filt else 0) != self.ack_filter:
             self.ack_filter = 1 if filt else 0
             self.clear_map()
@@ -1813,6 +2131,8 @@ class EyeEngine:
         """quality_gate: the validity gate (QG_*): the order is the order of the reasons a person would fix first."""
         c = self.cfg
         data_view = c.phase == PHASE_DATA and c.data_bps > c.nominal_bps
+        if self.ns_closed:
+            return QG_NOSIG   # fw 0.4.19: nothing to judge: first, whatever else the setup says
         if c.auto_status & (AUTO_MEASURING | AUTO_LEVELS) == AUTO_MEASURING:
             return QG_AUTO
         if self.watch_cool or self.lvw_cool:
@@ -1827,47 +2147,236 @@ class EyeEngine:
             return QG_FEW
         return QG_OK
 
+    # fw 0.4.19: no signal, line levels, events, hints --------------------------------------------------------------------
+
+    def _ns_step(self, m: int, g: int, n: int) -> None:
+        """ns_step: the no-signal gate. A capture has a signal when it holds at least 2 edges and its excursion (max - min of the probe's mV, the
+        guard samples left out) reaches the swing floor; NS_CLOSE captures without one in a row shut the gate, the first with one opens it.
+        ``_ns_edge`` flags the capture that shut it after a signal was seen (an event)."""
+        v = self.work[g:n]
+        floor = NS_SWING_DIFF_MV if self.cfg.probe == PROBE_DIFF else NS_SWING_SE_MV
+        sig = m >= 2 and len(v) > 0 and int(v.max()) - int(v.min()) >= floor
+        self._ns_edge = 0
+        if sig:
+            self.ns_run, self.ns_seen, self.ns_closed = 0, 1, 0
+            return
+        self.ns_run = min(self.ns_run + 1, 255)
+        if self.ns_run >= NS_CLOSE and not self.ns_closed:
+            self.ns_closed = 1
+            self._ns_edge = int(bool(self.ns_seen))
+
+    def _lines_add(self, ch1: np.ndarray, ch2: np.ndarray, lut1: np.ndarray, lut2: np.ndarray, g: int, n: int) -> None:
+        """lines_add: CAN_H (CH1) and CAN_L (CH2) in mV and the common mode, per state of VDiff (differential probe only). A run of samples in one
+        state (dominant >= LN_DOM_MV, recessive within LN_REC_LO_MV .. LN_REC_HI_MV, swapped <= LN_NEG_MV) counts without a guard of a quarter
+        bit (at least LN_GUARD_MIN samples) at either end, which leaves the edges and the ringing after them out; a sample at an ADC end
+        code (0 / 255) on either channel is left out too. The statistics are the sum, the extremes and a histogram of 20 mV bins; this
+        capture's sums are kept for the event log (``_ln_cap``)."""
+        self._ln_cap = [[0, 0, 0, 0], [0, 0, 0, 0]]
+        bps = self._shown_bps()
+        if self.cfg.probe != PROBE_DIFF or not bps or not self.sample_ps or n < g + 2:
+            return
+        ui_ps = div_round(10 ** 12, bps)
+        w = max(LN_GUARD_MIN, (ui_ps // 4) // self.sample_ps)
+        v = self.work[g:n]
+        st = np.zeros(len(v), np.int8)
+        st[v >= LN_DOM_MV] = 1
+        st[(v <= LN_REC_HI_MV) & (v >= LN_REC_LO_MV)] = 2
+        st[v <= LN_NEG_MV] = 3
+        cut = np.flatnonzero(np.diff(st)) + 1
+        starts = np.concatenate(([0], cut))
+        ends = np.concatenate((cut, [len(v)]))
+        keep = [np.zeros(len(v) + 1, np.int64) for _ in range(4)]
+        for a, b in zip(starts.tolist(), ends.tolist()):
+            k = int(st[a])
+            if k and b - a > 2 * w:
+                keep[k][a + w] += 1
+                keep[k][b - w] -= 1
+        ca, cb = np.asarray(ch1)[g:n], np.asarray(ch2)[g:n]
+        ok = ~((ca == 0) | (ca == 255) | (cb == 0) | (cb == 255))
+        h = np.asarray(lut1, np.int64)[ca]
+        l = np.asarray(lut2, np.int64)[cb]
+        sm = np.cumsum(keep[3])[:-1] > 0
+        self.ln_swap += int(sm.sum())
+        for k, idx in ((1, LN_ST_DOM_IDX), (2, LN_ST_REC_IDX)):
+            sel = (np.cumsum(keep[k])[:-1] > 0) & ok
+            if not sel.any():
+                continue
+            hh, ll = h[sel], l[sel]
+            ss = hh + ll
+            a = self.ln[idx]
+            a.n += len(hh)
+            a.sh += int(hh.sum())
+            a.sl += int(ll.sum())
+            a.ss += int(ss.sum())
+            a.hmin, a.hmax = min(a.hmin, int(hh.min())), max(a.hmax, int(hh.max()))
+            a.lmin, a.lmax = min(a.lmin, int(ll.min())), max(a.lmax, int(ll.max()))
+            a.smin, a.smax = min(a.smin, int(ss.min())), max(a.smax, int(ss.max()))
+            a.hh += np.bincount(np.clip(hh // LN_BIN_MV, 0, LN_BINS - 1), minlength=LN_BINS)
+            a.hl += np.bincount(np.clip(ll // LN_BIN_MV, 0, LN_BINS - 1), minlength=LN_BINS)
+            a.hs += np.bincount(np.clip(ss // (2 * LN_BIN_MV), 0, LN_BINS - 1), minlength=LN_BINS)
+            c = self._ln_cap[idx]
+            c[0], c[1], c[2], c[3] = len(hh), int(hh.sum()), int(ll.sum()), int(ss.sum())
+
+    def _events_step(self, ch1: np.ndarray, ch2: np.ndarray, g: int, n: int) -> None:
+        """events_step: log this capture when it holds mask hits, shut the no-signal gate after a signal was seen, or moved the dominant
+        differential / a common mode by EV_STEP_MV or more from the reference (everything before it; needs EV_REF_N reference and EV_CAP_N
+        own settled samples). Only while the gate is ok or still collecting (a hit during Auto setup, a re-measure, a clip or a wrong rate is
+        not a bus event). The ring keeps EV_N, newest first; the worst capture (most hits) keeps its raw record. Information only."""
+        if self.ev_t0 is None:
+            self.ev_t0 = self.now_ms   # (the capture's own Auto setup may have cleared the counters after the first look)
+        gate = self._quality_gate()
+        log_ok = gate in (QG_OK, QG_FEW)
+        kind = EV_HITS if log_ok and self._cap_hits else 0
+        if self._ns_edge:
+            kind |= EV_NOSIG
+        cap = self._ln_cap
+        dom, rec = cap[LN_ST_DOM_IDX], cap[LN_ST_REC_IDX]
+        dv, rv = dom[0] >= EV_CAP_N, rec[0] >= EV_CAP_N
+        dd_c = div_round(dom[1] - dom[2], dom[0]) if dv else 0
+        rd_c = div_round(rec[1] - rec[2], rec[0]) if rv else 0
+        dc_c = div_round(dom[3], 2 * dom[0]) if dv else 0
+        rc_c = div_round(rec[3], 2 * rec[0]) if rv else 0
+        if log_ok:
+            for idx, c_, (cd, cc) in ((LN_ST_DOM_IDX, dom, (dd_c, dc_c)), (LN_ST_REC_IDX, rec, (rd_c, rc_c))):
+                a = self.ln[idx]
+                rn = a.n - c_[0]
+                if c_[0] >= EV_CAP_N and rn >= EV_REF_N:
+                    rd = div_round((a.sh - c_[1]) - (a.sl - c_[2]), rn)
+                    rc = div_round(a.ss - c_[3], 2 * rn)
+                    if abs(cd - rd) >= EV_STEP_MV or abs(cc - rc) >= EV_STEP_MV:
+                        kind |= EV_LEVEL
+        if kind:
+            valid = 0
+            margin = 0
+            if self.cfg.mask_shape != MASK_OFF and self._cap_uis:
+                valid |= EV_V_MARGIN
+                margin = div_round(self._cap_scale - 1000, 10)
+            cm = 0
+            if dv:
+                valid |= EV_V_DOM | EV_V_CM
+                cm = dc_c
+            if rv:
+                valid |= EV_V_REC
+                if not dv:
+                    valid |= EV_V_CM
+                    cm = rc_c
+            self.ev_now_ms = (self.now_ms - self.ev_t0) & 0xFFFFFFFF
+            self.ev_ring.insert(0, EyeEvent(self.ev_now_ms, self.captures, self._cap_hits, margin, dd_c, rd_c, cm, kind, valid))
+            del self.ev_ring[EV_N:]
+            if not self.ev_total:
+                self.ev_first_ms = self.ev_now_ms
+            self.ev_last_ms = self.ev_now_ms
+            self.ev_total += 1
+        self.ev_now_ms = (self.now_ms - self.ev_t0) & 0xFFFFFFFF
+        if log_ok and self._cap_hits and (self.wr is None or self._cap_hits > self.wr["hits"]):
+            self.wr = {"hits": self._cap_hits, "capture": self.captures, "ps": self.sample_ps, "t_ms": self.ev_now_ms,
+                       "ch1": np.array(ch1[:n], np.uint8), "ch2": np.array(ch2[:n], np.uint8)}
+
+    def _ln_pct(self, h: np.ndarray, n: int, pct: int) -> int:
+        """The pct-th percentile of a 20 mV histogram: the centre of the first bin where the count reaches pct % of n."""
+        cum = np.cumsum(h)
+        b = int(np.argmax(cum * 100 >= n * pct))
+        return b * LN_BIN_MV + LN_BIN_MV // 2
+
+    def _lines_fill(self, q: EyeQuality) -> None:
+        """lines_fill: the quality body's line levels (information only): the state, per state the mean / min / max / p5 / p95 of CAN_H, CAN_L
+        and the common mode, and which means lie outside the ISO 11898-2:2016 ranges (LN_TOL_MV tolerance)."""
+        q.ln_state, q.ln_reason, q.ln_valid, q.ln_out = LN_ST_COLLECT, LN_R_FEW, 0, 0
+        q.ln_n = [self.ln[0].n, self.ln[1].n]
+        q.ln_swap = self.ln_swap
+        q.ln = [[0] * 15, [0] * 15]
+        if self.cfg.probe != PROBE_DIFF:
+            q.ln_state, q.ln_reason = LN_ST_NA, LN_R_SINGLE
+            return
+        for idx in (0, 1):
+            a = self.ln[idx]
+            if a.n < LN_MIN_N:
+                continue
+            q.ln_valid |= 1 << idx
+            row = q.ln[idx]
+            for j, (sm, mn, mx, hist, den) in enumerate(((a.sh, a.hmin, a.hmax, a.hh, 1), (a.sl, a.lmin, a.lmax, a.hl, 1),
+                                                         (a.ss, a.smin, a.smax, a.hs, 2))):
+                row[5 * j:5 * j + 5] = [div_round(sm, a.n * den), div_round(mn, den), div_round(mx, den),
+                                        self._ln_pct(hist, a.n, 5), self._ln_pct(hist, a.n, 95)]
+        if q.ln_valid:
+            q.ln_state, q.ln_reason = LN_ST_OK, LN_R_NONE
+        out = 0
+        t = LN_TOL_MV
+        if q.ln_valid & LN_V_REC:
+            r = q.ln[0]
+            out |= LN_OUT_H_REC if not LN_ISO_REC[0] - t <= r[0] <= LN_ISO_REC[1] + t else 0
+            out |= LN_OUT_L_REC if not LN_ISO_REC[0] - t <= r[5] <= LN_ISO_REC[1] + t else 0
+        if q.ln_valid & LN_V_DOM:
+            r = q.ln[1]
+            out |= LN_OUT_H_DOM if not LN_ISO_HDOM[0] - t <= r[0] <= LN_ISO_HDOM[1] + t else 0
+            out |= LN_OUT_L_DOM if not LN_ISO_LDOM[0] - t <= r[5] <= LN_ISO_LDOM[1] + t else 0
+        q.ln_out = out
+
+    def _events_fill(self, q: EyeQuality) -> None:
+        q.ev_total, q.ev_first_ms, q.ev_last_ms, q.ev_now_ms = self.ev_total, self.ev_first_ms, self.ev_last_ms, self.ev_now_ms
+        q.events = [dataclasses.replace(e) for e in self.ev_ring]
+        w = self.wr
+        q.wr_valid = int(w is not None)
+        q.wr_samples = len(w["ch1"]) if w else 0
+        q.wr_hits, q.wr_capture, q.wr_ps, q.wr_t_ms = (w["hits"], w["capture"], w["ps"], w["t_ms"]) if w else (0, 0, 0, 0)
+
     def _recw_add(self, g: int, n: int) -> None:
-        """recw_add: the recessive bit width (eye_core.c; plan section 22), information only. The pulses of this capture: after VDiff was
-        at or above RW_HI_MV a falling crossing of RW_LO_MV starts one, the next rising crossing of RW_HI_MV ends it, both interpolated
-        linearly in Q16 samples with integer arithmetic; a single-bit pulse (UI / 2 <= width < 3 UI / 2) that does not touch an edge the ACK
-        filter dropped in this capture is counted. Differential probe only. Every capture adds its pulses; the validity gate decides what is
-        shown (``_recw_fill``)."""
+        """recw_add: the recessive bit width (eye_core.c; plan sections 22 and 24), information only. Which recessive runs are single bits is
+        told by the engine's bit recovery (fw 0.4.19): a falling edge and the rising edge next to it, both on the run's grid (``use``), one bit
+        apart (``_k1``, set by ``_run``), independent of the measured width. Around such a pair the width is VDiff from the falling crossing of
+        RW_LO_MV (after it was at or above RW_HI_MV: armed) to the next rising crossing of RW_HI_MV, both interpolated linearly in Q16
+        samples with integer arithmetic, searched from half a bit before the falling edge to the rising edge (and half a bit past it). A pulse whose VDiff never fell to RW_LO_MV
+        is counted in ``rw_nr`` (did not reach recessive) and has no width. A pulse that touches an edge the ACK filter dropped in this
+        capture is not counted. Differential probe only. Every capture adds its pulses; the validity gate decides what is shown."""
         c = self.cfg
         bps = self._shown_bps()
         if c.probe != PROBE_DIFF or not bps or not self.sample_ps or n < g + 2 or self._rw_ack_over:
             return
-        ui_ps = div_round(10 ** 12, bps)
         margin = (RW_ACK_MARGIN_PS << 16) // self.sample_ps
-        v = self.work[g:n]
-        lo, hi = RW_LO_MV, RW_HI_MV
-        falls = np.nonzero((v[:-1] > lo) & (v[1:] <= lo))[0] + 1     # index i of v (offset by g): v[i-1] > lo >= v[i]
-        last = 0                                                     # the sample after which armed counts (the pulse's end, or the start)
+        v = self.work
+        e, ep, use, k1 = self._et, self._ep, self._use, self._k1
+        half = self.t_shown >> 1
         sps = self.sample_ps
-        for i in falls:
-            i = int(i)
-            if i <= last:
-                continue                                             # inside the pulse that is being ended
-            if int(v[last:i].max()) < hi:
-                continue                                             # not armed: it did not come from the dominant level
-            a = int(v[i - 1])
-            f = ((i - 1) << 16) + (((a - lo) << 16) // (a - int(v[i])))
-            ends = np.nonzero(v[i:] >= hi)[0]
-            if not len(ends):
-                break
-            j = i + int(ends[0])                                     # first sample at or above hi; v[j - 1] < hi
-            last = j
-            b, a = int(v[j]), int(v[j - 1])
-            r = ((j - 1) << 16) + (((hi - a) << 16) // (b - a))
+        lo, hi = RW_LO_MV, RW_HI_MV
+        for j in range(1, len(e)):
+            if not (k1[j] and use[j] and use[j - 1] and ep[j] == 1 and ep[j - 1] == 0):
+                continue
+            ts, te = e[j - 1], e[j]
+            # not reached: the lowest sample between the two edges stays above RW_LO_MV
+            sa, sb = max((ts + 65535) >> 16, g), min(te >> 16, n - 1)
+            if sa <= sb and int(v[sa:sb + 1].min()) > lo:
+                self.rw_nr += 1
+                continue
+            a0 = max((ts - half) >> 16, g)
+            a1 = min((te >> 16) + 1, n - 1)        # the falling crossing of 0.5 V comes before the rising edge's threshold crossing
+            f = None
+            armed = int(v[a0]) >= hi
+            for k in range(a0 + 1, a1 + 1):
+                if armed and v[k - 1] > lo >= v[k]:
+                    a, b = int(v[k - 1]), int(v[k])
+                    f = ((k - 1) << 16) + (((a - lo) << 16) // (a - b))
+                    break
+                if v[k] >= hi:
+                    armed = True
+            if f is None:
+                continue
+            kf = f >> 16
+            a2 = min(((te + half) >> 16) + 1, n - 1)
+            r = None
+            for k in range(kf + 1, a2 + 1):
+                if v[k - 1] < hi <= v[k]:
+                    a, b = int(v[k - 1]), int(v[k])
+                    r = ((k - 1) << 16) + (((hi - a) << 16) // (b - a))
+                    break
+            if r is None:
+                continue
             w = (((r - f) * sps) + 32768) >> 16
-            if 2 * w >= ui_ps and 2 * w < 3 * ui_ps:
-                f_s, r_s = f + (g << 16), r + (g << 16)             # back onto the record's axis, like the dropped edges
-                if any(t + margin >= f_s and t <= r_s + margin for t in self._rw_ack):
-                    continue
-                self.rw_n += 1
-                self.rw_sum += w
-                self.rw_min = min(self.rw_min, w)
-                self.rw_max = max(self.rw_max, w)
+            if any(t + margin >= f and t <= r + margin for t in self._rw_ack):
+                continue
+            self.rw_n += 1
+            self.rw_sum += w
+            self.rw_min = min(self.rw_min, w)
+            self.rw_max = max(self.rw_max, w)
 
     def _recw_fill(self, q: EyeQuality) -> None:
         """recw_fill: the quality body's recessive bit width: the state and why, the numbers, the ISO table of the shown rate and the
@@ -2036,7 +2545,11 @@ class EyeEngine:
         for m in range(QM_N):
             q.good[m], q.warn[m] = self.qcrit(m)
         self._recw_fill(q)   # fw 0.4.17: live as well
+        q.rw_nr = self.rw_nr
+        self._lines_fill(q)  # fw 0.4.19: the line levels, the event log and the hints (the hints read the edge shape)
+        self._events_fill(q)
         q.refl = self.refl()
+        q.hints = install_hints(q)
         return q
 
     def _segment(self, j0: int, j1: int, started: bool, ended: bool) -> None:
@@ -2198,7 +2711,12 @@ class EyeEngine:
             if not use[i]:
                 continue
             if i > i0:
-                k += (e[i] - e[prev] + t // 2) // t
+                kk = (e[i] - e[prev] + t // 2) // t
+                k += kk
+                # fw 0.4.19: the bit recovery of a recessive run: the falling edge and the rising edge next to it, both on the grid,
+                # one bit apart (the recessive bit width counts only these)
+                if kk == 1 and prev == i - 1 and ep[prev] == 0 and ep[i] == 1:
+                    self._k1[i] = 1
             prev = i
             if self._sync_ok(ep[i]):
                 res = (e[i] - t0) - phi - k * tf
@@ -2267,7 +2785,9 @@ class EyeEngine:
             gw = max(g.w, 1)
             ka = -((-1000 * ay) // g.h)
             kb = -((-1000 * (ax * g.h + g.c * ay)) // (gw * g.h))
-            self.q_scale_pm = min(self.q_scale_pm, int(np.maximum(ka, kb).min()))
+            kmin = int(np.maximum(ka, kb).min())
+            self.q_scale_pm = min(self.q_scale_pm, kmin)
+            self._cap_scale = min(self._cap_scale, kmin)
             self._ref_margins(ax, ay, g)
         lim = np.zeros(cnt, bool)
         if c.limit_hi_mv != LIMIT_HI_OFF:
@@ -2468,6 +2988,25 @@ MAP_ROWS_MAX = 91
 def pack_map_rows(eng: EyeEngine, first: int, nrows: int) -> bytes:
     rows = eng.map[first:first + nrows]
     return MAP_HDR.pack(MAP_W, MAP_H, first, len(rows), eng.map_max, eng.seq) + rows.astype("<u2").tobytes()
+
+
+def pack_worst(eng: EyeEngine, first: int, count: int) -> bytes:
+    """EYE_READ_MAP what 2 (fw 0.4.19): header {u16 samples in the record (0 when none), u16 0, u16 first, u16 count, u32 sample ps, u32 capture}, then
+    ``count`` CH1 codes and ``count`` CH2 codes of the worst capture (the event log's capture with the most mask hits)."""
+    w = eng.wr
+    total = len(w["ch1"]) if w else 0
+    first = min(first, total)
+    n = total - first if not count or count > total - first else count
+    hdr = struct.pack("<HHHHII", total, 0, first, n, w["ps"] if w else 0, w["capture"] if w else 0)
+    if not w:
+        return hdr
+    return hdr + w["ch1"][first:first + n].tobytes() + w["ch2"][first:first + n].tobytes()
+
+
+def unpack_worst(data: bytes) -> dict[str, Any]:
+    total, _z, first, n, ps, capture = struct.unpack_from("<HHHHII", data)
+    body = np.frombuffer(data, np.uint8, 2 * n, 16)
+    return {"samples": total, "first": first, "count": n, "sample_ps": ps, "capture": capture, "ch1": body[:n].copy(), "ch2": body[n:].copy()}
 
 
 def pack_col_stats(eng: EyeEngine) -> bytes:

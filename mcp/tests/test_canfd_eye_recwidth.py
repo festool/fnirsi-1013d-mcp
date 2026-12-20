@@ -49,8 +49,8 @@ def test_fixture_values_and_c_equals_python(eye_cli, rate):
     caps, ps, lut = fixture(rate)
     eng, body = _same(eye_cli, bench_cfg(bps), caps, ps, lut, lut)
     q = E.EyeQuality.unpack(body)
-    assert len(body) == E.QUALITY_LEN == 160
-    assert (q.rw_n, q.rw_min_ps, q.rw_mean_ps, q.rw_max_ps) == (n, lo, mean, hi)
+    assert len(body) == E.QUALITY_LEN == 664
+    assert (q.rw_n, q.rw_min_ps, q.rw_mean_ps, q.rw_max_ps) == (n, lo, mean, hi) and q.rw_nr == 0   # fw 0.4.19: the same values, nothing not reached
     assert q.gate == E.QG_OK and q.rw_state == E.RW_ST_OK and q.rw_reason == E.RW_R_NONE and q.rw_table == table
     assert q.rw_ui_ps == 10 ** 12 // bps
     d = q.recessive_width_describe()
@@ -197,22 +197,42 @@ def feed(eng: E.EyeEngine, rec: np.ndarray, probe_ch2: np.ndarray | None = None)
     eng.add_capture(rec, np.full(len(rec), 128, np.uint8) if probe_ch2 is None else probe_ch2, 5000, LUT20, LUT20)
 
 
-def test_single_bit_pulses_only_with_the_window_edges():
-    """UI = 100 samples (2 Mbit/s at 5 ns): 0.5 <= width / UI < 1.5; 2- and 3-bit recessive runs are ignored (not an error)."""
+def test_single_bit_pulses_only_by_bit_recovery():
+    """fw 0.4.19: a pulse counts when the engine's own bit recovery decodes it as exactly one recessive bit (the falling edge and the rising edge
+    one bit after it, both on the bit grid), whatever width it measures; 2- and 3-bit recessive runs are ignored (not an error). UI = 100
+    samples (2 Mbit/s at 5 ns). 0.4.17 took every pulse of 0.5 .. 1.5 UI, which on a long line also took a two-bit pulse (docs 24)."""
     eng = engine_for()
-    feed(eng, pulse_record([100, 200, 300, 148, 153, 53, 50, 100]))
-    assert eng.rw_n == 4                              # 100, 148 (146.2), 53 (51.2) and 100; 153 is 151.2 = 1.51 UI, 50 is 48.2 = 0.48 UI
-    assert abs(eng.rw_min / 1000 - 256.0) < 2 and abs(eng.rw_max / 1000 - 731.0) < 2
-    assert abs(eng.rw_sum / eng.rw_n / 1000 - (491 * 2 + 256 + 731) / 4) < 2
+    feed(eng, pulse_record([100, 200, 300, 100, 100, 200, 100, 100]))
+    assert eng.rw_n == 5 and eng.rw_nr == 0           # the five 1-bit pulses; the 2- and 3-bit ones are not counted
+    assert abs(eng.rw_min / 1000 - 491.0) < 2 and abs(eng.rw_max / 1000 - 491.0) < 2
+    # a pulse that is one bit between grid edges but measures far from a bit is a one-bit pulse for the bit recovery: it counts with its width
+    eng = engine_for()
+    feed(eng, pulse_record([100, 100, 100, 100, 100, 100, 100, 100], gap=200.0))
+    assert eng.rw_n == 8
     eng.clear_counts()
-    assert (eng.rw_n, eng.rw_sum, eng.rw_max, eng.rw_min) == (0, 0, 0, 0xFFFFFFFF)
+    assert (eng.rw_n, eng.rw_nr, eng.rw_sum, eng.rw_max, eng.rw_min) == (0, 0, 0, 0, 0xFFFFFFFF)
+
+
+def test_single_bit_not_reached_is_counted():
+    """A one-bit recessive pulse whose differential never falls below 0.5 V (it only dips to 0.6 V) gets no width: it is counted as not reached,
+    the width statistics stay those of the pulses that did reach recessive."""
+    eng = engine_for()
+    k, t = [(0.0, 2000.0)], 300.0
+    for i in range(8):
+        low = 600.0 if i in (2, 5) else 0.0
+        k += [(t, 2000.0), (t + 6, low), (t + 100, low), (t + 106, 2000.0)]
+        t += 200.0
+    feed(eng, pwl(k, int(t + 300)))
+    assert eng.rw_nr == 2 and eng.rw_n == 6
+    q = eng.quality()
+    assert q.rw_nr == 2 and q.recessive_width_describe()["not_reached"] == 2
 
 
 @pytest.mark.parametrize("bps,td,rise", [(2_000_000, 100, 6.0), (5_000_000, 40, 5.0)])
 def test_ideal_trapezoids_have_the_analytic_width(bps, td, rise):
     """Ideal trapezoids of a known width: width = bit - 0.3 x rise (the 0.5 V fall and the 0.9 V rise of a linear edge); within 2 ns."""
     eng = engine_for(bps)
-    feed(eng, pulse_record([td] * 12, rise))
+    feed(eng, pulse_record([td] * 12, rise, gap=3.0 * td))
     want = (td - 0.3 * rise) * 5000
     assert eng.rw_n == 12 and abs(eng.rw_min - want) < 2000 and abs(eng.rw_max - want) < 2000
     q = eng.quality()
@@ -226,11 +246,21 @@ def test_pulse_not_armed_the_guard_and_open_pulses():
     eng = engine_for()
     feed(eng, shelf)
     assert eng.rw_n == 1 and abs(eng.rw_max / 1000 - 491) < 2
-    early = pwl([(0, 2000), (1, 2000), (2, 0), (102, 0), (108, 2000), (400, 2000)], 500)   # the fall sits at sample 1 -> 2: inside the guard
-    for guard, n in ((E.REC_GUARD, 0), (0, 1)):
+    # the first pulse's fall sits at sample 1 -> 2: inside the guard (fw 0.4.19: a lone pulse is no one-bit run for the bit recovery, so seven more
+    # follow on the grid; without the guard the first counts as well)
+    k, t = [(0.0, 2000.0), (1.0, 2000.0), (2.0, 0.0), (102.0, 0.0), (108.0, 2000.0)], 300.0
+    for _ in range(7):
+        k += [(t, 2000.0), (t + 6, 0.0), (t + 100, 0.0), (t + 106, 2000.0)]
+        t += 300.0
+    early = pwl(k, int(t + 100))
+    for guard, n in ((E.REC_GUARD, 7), (0, 8)):
         eng = engine_for(guard=guard)
         feed(eng, early)
         assert eng.rw_n == n
+    lone = pwl([(0, 2000), (1, 2000), (2, 0), (102, 0), (108, 2000), (400, 2000)], 500)
+    eng = engine_for(guard=0)
+    feed(eng, lone)
+    assert eng.rw_n == 0                              # a lone pulse is not a one-bit run
     eng = engine_for()
     feed(eng, pwl([(0, 2000), (300, 2000), (306, 0), (700, 0)], 700))
     assert eng.rw_n == 0
@@ -303,9 +333,10 @@ def test_wire_layout_and_old_bodies():
     q = E.EyeQuality(rw_state=E.RW_ST_OK, rw_reason=E.RW_R_NONE, rw_table=E.RW_T_14, rw_cmp=3, rw_n=2575, rw_min_ps=184_826, rw_mean_ps=187_364,
                      rw_max_ps=189_098, rw_ui_ps=200_000, rw_lo_ns=155, rw_hi_ns=210)
     b = q.pack()
-    assert len(b) == 160
+    assert len(b) == 664
     assert b[128:132] == bytes([1, 0, 2, 3]) and struct.unpack_from("<IIIII", b, 132) == (2575, 184_826, 187_364, 189_098, 200_000)
-    assert struct.unpack_from("<HH", b, 152) == (155, 210) and b[156:160] == bytes(4)
+    assert struct.unpack_from("<HH", b, 152) == (155, 210) and b[156:160] == bytes(4)          # rw_nr (1.42), 0
+    assert E.EyeQuality.unpack(b[:160]).rw_n == 2575 and struct.unpack_from('<I', E.EyeQuality(rw_nr=7).pack(), 156) == (7,)
     u = E.EyeQuality.unpack(b)
     assert (u.rw_state, u.rw_table, u.rw_cmp, u.rw_n, u.rw_min_ps, u.rw_mean_ps, u.rw_max_ps, u.rw_ui_ps, u.rw_lo_ns, u.rw_hi_ns) == \
         (1, 2, 3, 2575, 184_826, 187_364, 189_098, 200_000, 155, 210)
@@ -324,7 +355,7 @@ def test_quality_object_carries_the_caveat_and_stays_information_only():
     eng = run_py(bench_cfg(2_000_000), caps, ps, lut, lut)
     d = eng.quality().describe()
     r = d["recessive_width"]
-    assert set(r) == {"state", "reason", "n", "min_ns", "mean_ns", "max_ns", "ui_ns", "iso", "note"}
+    assert set(r) == {"state", "reason", "n", "not_reached", "min_ns", "mean_ns", "max_ns", "ui_ns", "iso", "note"}
     assert r["state"] == "ok" and r["reason"] is None and r["ui_ns"] == 500.0
     assert set(r["iso"]) == {"table", "lo_ns", "hi_ns", "mean_in_range", "in_range"}
     for word in ("RL 60 ohm", "C2 100 pF", "10 ns", "5 dominant + 1 recessive", "only a reference", "information only", "never graded"):

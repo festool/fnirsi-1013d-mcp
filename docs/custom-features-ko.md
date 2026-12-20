@@ -89,6 +89,8 @@ claude mcp add --scope user fnirsi1013d -- fnirsi1013d-mcp --port auto
 | CAN FD 아이: PNG 그림 | `scope_canfd_eye_image` | 0 | bit 30 | P4 |
 | CAN FD 아이: 신호 품질(배지·상세 창, `quality` 결과, 기준 설정) | `scope_canfd_eye_result` / `scope_canfd_eye_config` | 0 / 1 | 1.38, bit 30 | `canfd-render` |
 | CAN FD 아이: ACK 에지 필터·유효성 게이트(`excluded`, `quality.gate`, `ack_filter`) | `scope_canfd_eye_result` / `scope_canfd_eye_config` | 0 / 1 | 1.39, bit 30 | `canfd-render` |
+| CAN FD 아이: 설치 점검(신호 없음 N/A, 선 레벨·공통모드, 이벤트 로그, 힌트, `quality.lines` / `events` / `install_hints`, 오버레이 2쪽) | `scope_canfd_eye_result` / `scope_canfd_eye_config` | 0 / 1 | 1.42, bit 30 | `canfd-render` |
+| CAN FD 아이: 최악 캡처의 원본 기록 | `scope_canfd_eye_worst_capture` | 0 | 1.42, bit 30 | `canfd-render` |
 | CAN FD 아이: 마스크 모드 ISO Fixed(기본)/Auto-Track(참고), 참고 여유값, 세로 전압 눈금(`mask_mode`, `quality.reference_values`) | `scope_canfd_eye_result` / `scope_canfd_eye_config` | 0 / 1 | 1.40, bit 30 | `canfd-render` |
 | CAN FD 아이: 열성(recessive) 비트 폭 tBit(Bus), ISO 11898-2:2016 참고 지표(등급에 쓰지 않음) (`quality.recessive_width`) | `scope_canfd_eye_result` | 0 | 1.41, bit 30 | `canfd-render` |
 | CAN FD 아이: 스코프 위의 Study 페이지(CAN / CAN FD 물리계층 안내 9쪽, 영어 화면 + 이 문서의 한글판) | (터치 전용, MCP 없음) | - | 변경 없음 (1.41) | `canfd-render` |
@@ -590,6 +592,39 @@ scope_canfd_eye_result {}
 - **실기 확인 필요**: 배지 위치(범례 `N hits` 글자와 안 겹치는지), Quality 버튼과 상세 창의 글자 크기·읽기 쉬움, 버튼 줄과 SP 라벨을 가리지 않는지, 실제 버스에서
   GOOD/WARN/BAD가 직관과 맞는지(특히 기준값), 터치로 열고 닫기, 1 kHz 사각파 같은 비CAN 신호에서의 표시.
 
+#### 현장 설치 점검: 신호 없음 N/A, 선 레벨·공통모드, 이벤트 로그, 힌트 (펌웨어 0.4.19, 프로토콜 1.42)
+
+- **목적**: CAN FD 버스를 현장에 설치할 때, 측정 지점에서 버스가 물리적으로 건강한지, 아니라면 원인이 무엇일 가능성이 큰지(종단, 배선, 접지·전원 잡음, 스텁, 잘못된 속도), 가끔 생기는 고장까지 본다. 고급 분석은 범위 밖이다.
+- **등급과 무관(정보 전용)**: 아래 2~5번은 GOOD/WARN/BAD, 마진, 마스크, 판정, 기존 값 어느 것도 바꾸지 않는다. **하나만 예외**: 1번은 잘못된 등급을 고친다. 임계값마다 출처 태그가 있다. **[2016]** ISO 11898-2:2016(원문 표 2, 5, 8을 직접 확인), **[meas]** 이 벤치의 측정, **[fw]** 펌웨어 휴리스틱.
+- **1. 신호 없음은 BAD가 아니라 N/A**: 에지가 2개 미만이거나 진폭(최대-최소)이 0.9 V 미만(차동, 표 8 [2016]; 단일 채널은 0.4 V [fw])인 캡처가 **연속 32개**면 유효성 게이트가 닫힌다. 배지 `N/A - no signal`, 등급 없음. 신호가 있는 캡처 하나로 다시 열린다(히스테리시스).
+  꺼진 버스(8M)는 전에 BAD였고, 속도를 잘못 잠근 5M 세트는 나쁜 버스처럼 등급이 매겨졌다. 이제 꺼진 버스는 N/A(no signal), 속도 불일치는 N/A(rate mismatch)다. 사이에 프레임이 하나라도 있으면 세기가 처음부터 다시 시작하므로, 가끔만 트래픽이 있는 버스는 N/A가 되지 않는다.
+- **2. 열성 비트 폭을 비트 복원으로**: 엔진의 비트 복원이 **정확히 열성 1비트**로 해석한 구간만 센다(하강 에지와 한 비트 뒤의 상승 에지가 둘 다 비트 격자 위). 전에는 폭이 0.5~1.5 비트인 펄스를 모두 세서, 긴 선의 8M에서 2비트 펄스(첫 반사의 평탄 구간이 늘린 것)까지 1비트로 셌다.
+  `not_reached` = 차동이 0.5 V 아래로 내려가지 못한 1비트 수(폭은 재지 않는다). 6.30 m 8M: 183.2 ns(n 1783) -> 55.9 ns(n 3658, 50.7~59.4). 나머지 다섯 세트(152 cm 2M/5M/8M, 6.30 m 2M/5M)는 값이 같다.
+- **3. CAN_H / CAN_L 레벨과 공통모드**: 차동의 상태(지배 / 열성)별로 CAN_H, CAN_L, 공통모드(CAN_H + CAN_L) / 2의 평균·최소·최대·p5·p95를 mV 해상도로. 에지와 그 뒤 링잉을 피하려고 에지에서 비트의 1/4(최소 2샘플) 이상 떨어진 샘플만 쓴다. 상태마다 256샘플부터 표시.
+  ISO 범위는 **힌트로만**: 열성 CAN_H·CAN_L 2.0~3.0 V(표 5), 지배 CAN_H 2.75~4.5 V, CAN_L 0.5~2.25 V(표 2, RL 50~65 옴). 평균이 범위 밖으로 0.1 V를 넘으면 `OUT H` / `OUT L` 표시. 단일 채널 프로브는 `n/a (single-ended)`.
+  **절대 정확도는 한계가 있다**: 영점 오차가 몇 코드, 10X 프로브에서 코드당 약 36 mV이므로 수십 mV에서 약 0.1 V까지. 범위 한계에서 0.1 V 안쪽의 레벨은 결함의 증거가 아니다.
+- **4. 간헐 고장 이벤트 로그**: 16개(최신이 위). 이벤트 = 마스크 히트가 있는 캡처, 신호가 있다가 신호 없음 게이트가 닫힌 순간, 급격한 레벨 변화(지배 차동 또는 공통모드가 지금까지 센 값에서 250 mV 이상 이동, [meas] 정상 세트는 60 mV 미만). 이벤트마다 리셋 후 시간(s), 캡처 번호, 히트, 최악 마진, 지배/열성 진폭, 공통모드.
+  첫/마지막 이벤트 시각과 총 개수도 유지. 히트가 가장 많은 캡처의 원본 기록(2채널 x 16384샘플)을 하나 보관하고 MCP `scope_canfd_eye_worst_capture`로 읽는다. 카운터 리셋과 함께 지워진다. 화면 2쪽에 `Events N, first t=..s, last t=..s`.
+- **5. 설치 점검 힌트(최대 4줄, 심한 것부터, 임계값마다 출처 태그)**. **힌트는 가능한 원인을 가리키는 것이지 판정이 아니다.**
+
+| 코드 | 조건 | 임계값 (출처) | 스코프 화면 문구(영어 ASCII) | 뜻 |
+|---|---|---|---|---|
+| `no_signal` | 게이트 no signal | 32캡처, 0.9 / 0.4 V ([2016] / [fw]) | `[fw] No signal: bus off or idle, probes off the bus, wrong channel` | 버스가 꺼졌거나 쉬는 중, 프로브가 버스에서 빠짐, 채널이 틀림 |
+| `rate_mismatch` | 게이트 RATE 또는 NODATA | 기존 게이트 [fw] | `[fw] Bit rate does not fit the bus: check the nominal / data rate` | 공칭/데이터 속도 설정이 버스와 안 맞음 |
+| `lines_swapped` | 뒤집힌 샘플 256개 이상, 지배 샘플보다 많음 | VDiff <= -0.9 V [2016] | `[2016] CAN_H reads below CAN_L: probes or CH1 / CH2 swapped` | 프로브 또는 CH1 / CH2가 바뀜 |
+| `line_level` | 평균이 ISO 범위 밖 + 0.1 V | 표 2 / 표 5 [2016], 허용 [fw] | `[2016] A line level is outside the ISO range (see OUT above)` | 어느 선의 레벨이 ISO 범위를 벗어남(위의 OUT 표시) |
+| `termination_high` | 지배 CAN_H - CAN_L이 2700 mV 이상 | 종단 2개 2.38 V와 1개 제거 2.97 V의 중간 [meas]; 표 2 최대 3.0 V | `[meas] Dominant 2.98 V, 2.4 V expected: a termination missing?` | 종단 저항이 하나 빠졌을 수 있음 (2.4 V는 이 벤치 값) |
+| `load_heavy` | 지배 차동이 2000 mV 미만 | 표 2 공칭 2.0 V(최소 1.5 V) [2016] | `[2016] Dominant X V under 2.0 V: extra termination or heavy load?` | 종단이 더 붙었거나 부하가 무거움 |
+| `common_mode` | 한 상태의 공통모드 p5~p95가 200 mV 이상, 또는 두 상태의 공통모드가 250 mV 이상 차이 | 정상 40~100 mV, 잡음 세트 300 mV; 정상 이동 60 mV 미만 [meas] | `[meas] Common mode noisy or shifted: ground / supply noise, stub` | 접지·전원 잡음, 스텁 |
+| `reflection_step` | 기존 Rec>Dom 반사 계단이 진폭의 10 % 이상이고 2 Mb/s 이하에서 추정 거리 3.0 m 이상 | 100 per mille [fw]; 3.0 m [meas](152 cm 정상 선이 1.5 m로 나온다) | `[fw] Reflection step at ~6.3 m: stub or unterminated branch?` | 스텁 또는 종단 안 된 가지(거리는 2 Mb/s 이하에서만) |
+| `events` | 이벤트 1개 이상 | [fw] | `[fw] Events logged: the fault comes and goes (loose contact?)` | 고장이 왔다 갔다 함(접촉 불량?) |
+
+- **화면**: Quality 버튼이 꺼짐 -> 1쪽(기존 창, 제목줄 오른쪽에 회색 `1/2`) -> 2쪽 `Install check`(`2/2`) -> 꺼짐으로 돈다. 아래 버튼 줄은 그대로. 2쪽은 같은 패널(427 x 278)에 지배/열성 선 레벨, 공통모드, ISO 범위, 정확도 안내, 열성 폭 세부, 이벤트 요약, 최악 캡처, 힌트(앰버, 출처 태그 포함). 스코프 글꼴에는 한글이 없어 화면 문구는 영어 ASCII이고 한국어는 이 문서에만 있다.
+- **와이어/MCP**: EYE_GET_QUALITY 160 -> 664바이트(뒤에 추가), 게이트 7 = no signal, EYE_SET_QUALITY overlay 2 = 2쪽, EYE_READ_MAP what 2 = 최악 캡처. `scope_canfd_eye_result`의 `quality.lines`, `quality.events`, `quality.install_check`, `quality.install_hints` [{code, text, basis}], `recessive_width.not_reached`; `scope_canfd_eye_config`의 `quality_overlay` 0 / 1 / 2; 새 도구 `scope_canfd_eye_worst_capture`. 1.42 미만 펌웨어는 `n/a`와 fw 0.4.19를 가리키는 이유를 돌려준다.
+- **오프라인 값(실제 캡처, 같은 코드)**: 152 cm 선(2M/5M/8M): 지배 H 3.96 / L 1.61 V(차동 2.34~2.35), 열성 H 2.78 / L 2.70 V, 공통모드 지배 2.79 / 열성 2.74 V, 퍼짐 80~100 mV, 힌트 없음, 이벤트 0. 6.30 m: 비슷하지만 `reflection_step`(정상 긴 선에서도 뜬다). 종단 1개 2M: 지배 H 4.28 / L 1.30 V(차동 2.98 V) `termination_high`. 꺼진 버스 8M(44개): `N/A - no signal`, 힌트 `no_signal`. 정상 8M 뒤 꺼진 기록 40개: `N/A - no signal` + 이벤트 1(no_signal). 속도 잠금 5M: `N/A - rate mismatch`.
+- **화면 그림(호스트 렌더, 실제 패널이 아님)**: `docs/plans/quality-shots/install_0.4.19_{2M_152cm, 8M_630cm, 2M_oneterm, 8M_nosignal}_page{1,2}.png`.
+- **한계와 실기 확인 필요**: **패널과 버스에서 하나도 확인하지 않았다**(전부 기록된 캡처로 호스트에서). 패널의 글꼴·배치·터치 순환, 다른 케이블·트랜시버에서의 임계값([meas]는 한 벤치, 한 케이블의 값이라 표준이 아니다), 뒤집힘·공통모드 이동 규칙을 실제 고장에서 본 적 없음. `reflection_step`은 정상 긴 선에서도 뜬다. ISO 범위는 표준의 시험 부하에서의 송신 출력 규격이라 버스 노드가 그 회로는 아니다. ISO 11898-2:2024판은 읽지 않았다. 근거 문서: `docs/plans/canfd-eye-render.md` 24장.
+
 #### Study 페이지: 스코프 화면에서 읽는 CAN / CAN FD 물리계층 안내 (펌웨어 0.4.18, 프로토콜 변경 없음)
 
 - **무엇**: 아이 화면을 읽는 데 필요한 물리계층 지식(우성/열성 판정 기준, 송신·수신 전압, 비트 타이밍, 케이블·종단, 아이 마스크, 품질 창의 지표, 출처)을 **스코프 화면 위의 9페이지 글**로 넣었다. 스코프를 떠나지 않고 읽는다.
@@ -792,7 +827,7 @@ scope_canfd_eye_result {}
 - **무엇**: 차동 전압(VDiff)에서 열성 비트 하나의 폭. 하강 에지가 500 mV를 지나는 시점부터 다음 상승 에지가 900 mV를 지나는 시점까지(ISO 11898-2:2016 Figure 5). 기준: Table 13(1 초과~2 Mbit/s) 435~530 ns, Table 14(2 초과~5 Mbit/s) 155~210 ns. 1 Mbit/s 이하는 정의되지 않았고 8 Mbit/s는 이 표에 없다(그래서 "no ISO limit"과 공칭값 1/속도만 보인다).
 - **등급과 무관(정보 전용)**: GOOD/WARN/BAD, 마진, 마스크, 판정, 기존 값 어느 것에도 들어가지 않는다. Quality 창에 회색 한 줄과 작은 OK / OK, some out / OUT 표시, 글자는 `(info)`.
 - **주의(반드시)**: 이 한계값은 표준의 트랜시버 시험 회로(RL 60 옴, C2 100 pF, TXD 에지 10 ns 미만, 지배 5비트 + 열성 1비트) 기준이다. 실제 버스에서 잰 값은 참고일 뿐이며 범위 안/밖이 트랜시버 적합 여부를 뜻하지 않는다. 같은 문구가 MCP `note`와 `caveats`에 있다.
-- **측정 방식**: 차동 프로브만(단일 채널은 n/a). 전압이 0.9 V 이상이었다가(무장) 500 mV 아래로 내려간 경우만 센다. 폭이 0.5 UI 이상 1.5 UI 미만인 단일 비트 펄스만 센다(2비트 이상 연속은 무시). 임계값은 절대값이라 마스크 모드, 레벨 감시, Auto setup이 움직이지 않는다. 레코드 앞 2샘플은 보지 않고, ACK 필터가 뺀 에지에 닿은 펄스는 뺀다. 리셋 이후 n / 최소 / 평균 / 최대를 누적하며 20개 이상일 때만 값을 보이고 그 전에는 `collecting`. 평균을 한계와 비교하고 `in_range`(최소 >= 하한, 최대 <= 상한)를 함께 알린다. 구간은 표시 속도가 2 또는 5 Mbit/s의 ±2 % 안일 때만 적용한다.
+- **측정 방식**: 차동 프로브만(단일 채널은 n/a). 전압이 0.9 V 이상이었다가(무장) 500 mV 아래로 내려간 경우만 센다. 폭이 0.5 UI 이상 1.5 UI 미만인 단일 비트 펄스만 센다(0.4.19부터는 비트 복원이 정확히 1비트로 해석한 구간만 센다, 위 설치 점검 절)(2비트 이상 연속은 무시). 임계값은 절대값이라 마스크 모드, 레벨 감시, Auto setup이 움직이지 않는다. 레코드 앞 2샘플은 보지 않고, ACK 필터가 뺀 에지에 닿은 펄스는 뺀다. 리셋 이후 n / 최소 / 평균 / 최대를 누적하며 20개 이상일 때만 값을 보이고 그 전에는 `collecting`. 평균을 한계와 비교하고 `in_range`(최소 >= 하한, 최대 <= 상한)를 함께 알린다. 구간은 표시 속도가 2 또는 5 Mbit/s의 ±2 % 안일 때만 적용한다.
 - **유효성 게이트**: 모든 캡처를 누적하고 게이트는 표시만 결정한다(CLIP 보류 때 캡처를 건너뛰는 방식은 2M에서 985개를 769개로 줄여 버렸다).
 - **와이어/MCP**: EYE_GET_QUALITY 128 -> 160바이트(기존 오프셋 그대로, 128..159 추가). `scope_canfd_eye_result`의 `quality.recessive_width` = {state, reason, n, min_ns, mean_ns, max_ns, ui_ns, iso, note}. 1.41 미만 펌웨어는 `n/a`(요청을 거부하지 않는다). C와 Python은 비트 단위로 일치.
 - **오프라인 값(152 cm 선, 속도별 120개 캡처)**: 2M n 985, 487.3 / 488.6 / 490.5 ns(표 13 안), 5M n 2575, 184.8 / 187.4 / 189.1 ns(표 14 안), 8M n 4084, 109.1 / 111.2 / 113.3 ns(한계 없음, 공칭 125 ns). 부동소수점 프로토타입과 0.3 ns 이내. 8M 6.30 m 선은 평균 183 ns로 단일 비트 창 상한(1.5 UI = 187.5 ns)에 가까워, 더 나쁜 선에서는 펄스가 통계에서 빠질 수 있다.

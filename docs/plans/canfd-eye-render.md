@@ -1016,7 +1016,7 @@ before 20 pulses `Rec width (info): collecting, 7 of 20 pulses`; `Rec width (inf
 | 8M | 4084, 109.055 / 111.204 / 113.347 ns | none (nominal 125 ns) | 4084, 111.2, 109.3..113.1 |
 
 The engine differs from the prototype by at most 0.3 ns (integer-mV code table against float volts); the 2M count is one pulse lower (an ACK-filter exclusion). Arming changed nothing on these data. All three are inside the transceiver's limits on this line (2M 489 ns is within 435..530; 5M 187 ns within 155..210).
-The 8M 6.30 m line (12 captures): mean 182.6 ns, 177.7 .. 186.2 ns, n = 258: the plateau of the first reflection (section 21) stretches the 0.5 V .. 0.9 V interval of a 125 ns bit to about 1.46 UI, **just under the 1.5 UI single-bit window** (187.5 ns); a slightly worse line would drop its single-bit pulses from the statistics. At 8M there is no limit to compare with anyway.
+The 8M 6.30 m line (12 captures): mean 182.6 ns, 177.7 .. 186.2 ns, n = 258: the plateau of the first reflection (section 21) stretches the 0.5 V .. 0.9 V interval of a 125 ns bit to about 1.46 UI, **just under the 1.5 UI single-bit window** (187.5 ns); a slightly worse line would drop its single-bit pulses from the statistics. At 8M there is no limit to compare with anyway. **Superseded in fw 0.4.19 (section 24): the window counted two-bit pulses of this line as single bits; bit recovery gives 55.9 ns (n 3658 of the complete set), the other five rate / line sets are unchanged.**
 
 **Tests.** C: `test_eye.c` `test_recw` (widths, 2- and 3-bit pulses ignored, window edges, arming, record start and end, Table 13 / 14 bodies, the +-2 % tier boundaries, mean / range compare, collecting / n/a, single-ended CH1 / CH2, ACK exclusion on / off, wire bytes 128..159, synthetic frames at 2M and 5M with the count taken from the bit list), `test_ui.c` (strings, markers, widths, panel layout), `test_session.c` / `test_diag.c` (160 bytes, protocol 1.41, version); Python `mcp/tests/test_canfd_eye_recwidth.py` (27 cases: C = Python through `eye_cli` on
 the real-capture fixture `fixtures/eye_recw_caps.npz` [12 of the 120 captures per rate, ~300 KB], on synthetic traffic and single-ended; the frozen numbers; the float cross-check; constructed trapezoids; tiers; states; wire; old 128-byte body; the quality object and its note; simulator and tools); the 120-capture comparison against the prototype runs only where the glowdata exists. Four new vectors `host_resp_eye_get_quality_recwidth_*` in `docs/protocol-vectors.json`; the older quality vectors are unchanged (128-byte bodies).
@@ -1076,3 +1076,103 @@ point / FD stub / not-read documents `[?]`, the key ISO values present as in sec
 `test_ui.c` the Study button against the setup page's rows and buttons. Host render: `host_tests/study_shot.c` (`make study_shot`, not in `all`) draws a page with `eye_study_ui.c` and the Settings screen's own page helpers (the link ignores
 the symbols those helpers' other pages need); pictures `docs/plans/quality-shots/study_0.4.18_p1.png` .. `p9.png` were opened and read (text and tags in place, the grey Next on page 9, the pressed Close). They are host renders, not the panel.
 **To check on the panel**: the Study button's position and touch, Prev / Next / Close and Back, the grey ends, the font's readability and the line pitch, the tag colours (`[2nd]` light grey against `[fw]` light blue), the return to the setup page.
+
+
+## 24. Field install check: no-signal gate, line levels, event log, install hints, recessive width by bit recovery (fw 0.4.19, protocol 1.42; information only; not benched)
+
+**Purpose.** A field install check of a CAN FD bus: is the bus physically healthy at the tap point, and if not, which cause is likely (termination, wiring, ground / supply noise, stubs, wrong rate), including faults that come and go.
+Advanced analysis is out of scope. Everything below is **information only**: it never changes the GOOD / WARN / BAD grade, the margin, the mask, the verdict or any value that existed before 0.4.19, with **one** exception that fixes a wrong
+grade (item 1). The thresholds carry a source tag: **[2016]** ISO 11898-2:2016 (read in the primary text: Table 2 dominant, Table 5 recessive, Table 8 receiver thresholds), **[meas]** this bench's captures of 2026-12-20, **[fw]** a firmware heuristic.
+
+**1. No signal is N/A, not BAD (`ns_step`, gate `EYE_QG_NOSIG` 7, badge `N/A - no signal`).** Rule: a capture has a signal when it has at least 2 edges and an excursion (maximum minus minimum of VDiff after the record guard) of at least
+`EYE_NS_SWING_DIFF_MV` 900 mV (differential, the dominant receiver threshold of Table 8 [2016]) or `EYE_NS_SWING_SE_MV` 400 mV (single-ended, [fw]). `EYE_NS_CLOSE` 32 captures in a row without a signal close the gate (hysteresis [fw]); the
+first capture with a signal opens it. The gate is the **first** reason (before Auto, cool-down, clip, rate, no data phase, collecting): a dead bus is "no signal" before it is anything else. A no-edge record does not enter the stale
+counters as a grade input. Two cases the 0.4.17 sets showed: the dead bus at 8 Mbit/s (noise of 7 codes, 12 records of which one holds a frame) graded BAD; the 5 Mbit/s rate-lock set graded as a bad bus. Now the dead bus is `N/A - no signal` once 32 records
+in a row are dead (a frame between them starts the count again: a bus with sparse traffic never shows N/A), and the rate-lock set (it has a signal) is `N/A - rate mismatch` with the `rate_mismatch` hint. Healthy sets reach a run of at most 1. A bus
+that goes dead after a signal was seen logs one `no_signal` event when the gate closes; a bus that never had a signal logs none (nothing was lost).
+
+**2. Recessive bit width by bit recovery (`recw_add`, `eye_edge.k1`).** Only a run the engine's own bit recovery decodes as **exactly one** recessive bit is counted: a falling and the next rising edge, both on the bit grid of the run fit (`use`),
+one bit apart (`k1`). Its width is still measured on VDiff (falling edge through 500 mV, rising edge through 900 mV, Figure 5) by a search from half a bit before the falling edge to half a bit after the rising one. `rw_nr` counts the
+single bits whose VDiff never fell below 500 mV in that search (no width is taken for them; shown as "single bits not reached"). Before (0.4.17..0.4.18) every pulse of 0.5 .. 1.5 bits counted, which on the 6.30 m line at 8 Mbit/s also took a
+two-bit pulse (the plateau of the first reflection stretches it to about 1.46 UI). The guard of 2 samples, the ACK-edge exclusion, the 20 pulses before a value, the tiers (Tables 13 / 14 within 2 %) and the caveat of section 22 are unchanged.
+
+**3. CAN_H / CAN_L levels and common mode (`lines_add` / `lines_fill`).** Per capture, on VDiff, the samples of a run of one state (dominant: at or above 900 mV; recessive: -500 .. +500 mV; swapped: at or below -900 mV; thresholds of Table 8 [2016])
+that lie further than a guard from either end of the run (a quarter of the shown bit, at least 2 samples [fw]: the edges and the ringing after them are left out) are counted, clipped samples (code 0 / 255) are skipped. For each of the two states: CAN_H, CAN_L and the common
+mode (CAN_H + CAN_L) / 2 as mean, min, max, p5 and p95 (20 mV histogram bins for each of the three, the common mode's as 40 mV bins of the sum; percentiles are bin centres, so ordered only to within one bin; mean, min and max are exact) in mV at the probe tip, from the channels' lookup tables. A state is shown from `EYE_LN_MIN_N` 256 settled
+samples [fw]. The means are compared with the ISO ranges, **as hints only**: recessive CAN_H and CAN_L 2.0 .. 3.0 V (Table 5), dominant CAN_H 2.75 .. 4.5 V and CAN_L 0.5 .. 2.25 V (Table 2, RL 50 .. 65 ohm); a mean outside by more than
+`EYE_LN_TOL_MV` 100 mV [fw] is marked `OUT H` / `OUT L` / `OUT H+L`. **Absolute accuracy is limited**: the scope's zero error is a few codes and a code is about 36 mV with 10X probes (the percentiles are on 20 mV bins), so the levels are good to tens of mV up
+to about 0.1 V; a level within 0.1 V of a range limit is not a finding. Differential probe only: single-ended shows `n/a (single-ended)`. `swap_n` counts settled samples of the swapped state (CAN_H more than 0.9 V below CAN_L).
+
+**4. Intermittent failure event log (`events_step`).** A capture is an **event** when (a) it has mask or limit hits while the gate is OK or collecting (kind 1), (b) the no-signal gate just closed after a signal was seen (kind 2), or (c) its dominant
+differential or one of its common modes (own settled samples at least `EYE_EV_CAP_N` 64 [fw]) is `EYE_EV_STEP_MV` 250 mV [meas, fw: the healthy sets move under 60 mV] away from everything counted before it (at least `EYE_EV_REF_N` 4096 reference samples [fw]) (kind 4); the
+log keeps 16 (`EYE_EV_N`), newest first, with time since the counters were cleared (ms; the first capture after the reset is 0, `eye_state.now_ms` = the 1 ms tick), capture counter, hits, worst margin of that capture (at most +100 %), dominant / recessive differential and
+common mode; plus the total, the first and the last event time. The **raw record of the capture with the most hits** (a tie keeps the first) is kept (2 x 16384 samples, 32 KB; the link map has about 9.4 MB of headroom) and read by MCP `scope_canfd_eye_worst_capture`
+(EYE_READ_MAP what 2). Everything is cleared with the counters (`eye_clear_counts`). The no-signal event and the level event need no mask; hits need the mask test.
+
+**5. Install hints (`eye_hints`; at most 4, most severe first, code order = severity).**
+
+| # | code | fires when | threshold (source) | device text (English ASCII) |
+|---|---|---|---|---|
+| 1 | `no_signal` | gate no signal | 32 captures, 900 / 400 mV [2016] / [fw] | `[fw] No signal: bus off or idle, probes off the bus, wrong channel` |
+| 2 | `rate_mismatch` | gate RATE or NODATA | the existing gate [fw] | `[fw] Bit rate does not fit the bus: check the nominal / data rate` |
+| 3 | `lines_swapped` | swapped samples at least 256 and more than the dominant ones | VDiff <= -900 mV [2016] | `[2016] CAN_H reads below CAN_L: probes or CH1 / CH2 swapped` |
+| 4 | `line_level` | a mean outside its ISO range by more than 100 mV | Table 2 / Table 5 ranges [2016], tolerance [fw] | `[2016] A line level is outside the ISO range (see OUT above)` |
+| 5 | `termination_high` | dominant CAN_H - CAN_L at or above 2700 mV | midway between 2.38 V (two terminations) and 2.97 V (one removed) [meas]; Table 2 maximum 3.0 V | `[meas] Dominant 2.98 V, 2.4 V expected: a termination missing?` |
+| 6 | `load_heavy` | dominant differential under 2000 mV | Table 2 nominal 2.0 V (minimum 1.5 V) [2016] | `[2016] Dominant X V under 2.0 V: extra termination or heavy load?` |
+| 7 | `common_mode` | a state's p5 .. p95 common-mode spread at or above 200 mV, or the two states' common modes 250 mV apart | healthy 40 .. 100 mV spread, noisy set 300 mV; healthy shift under 60 mV [meas] | `[meas] Common mode noisy or shifted: ground / supply noise, stub` |
+| 8 | `reflection_step` | an existing Rec > Dom reflection step of at least 100 per mille of the swing and, at 2 Mbit/s and below, an estimated distance of at least 3.0 m | step 100 [fw]; distance 3.0 m [meas] (the healthy 1.52 m line reads 1.5 m) | `[fw] Reflection step at ~6.3 m: stub or unterminated branch?` (the distance only up to 2 Mbit/s) |
+| 9 | `events` | at least one event logged | [fw] | `[fw] Events logged: the fault comes and goes (loose contact?)` |
+
+A hint is a pointer to a likely cause, never a verdict (the screen says so). MCP `quality.install_hints` = [{code, text, basis}] with the rule, the numbers and the tags of every threshold in `basis`. The 2.4 V in hint 5 is the measured value of the two-termination
+bench line, a [meas] number, not a requirement of the standard.
+
+**Screen.** The Quality button cycles off -> page 1 (the 0.4.18 panel, plus a grey `1/2` right aligned in its title line; titles were checked to leave `UI_EYE_Q_TAG_W` 30 px free) -> page 2 `Install check` (`2/2`) -> off; the bottom button row is unchanged. Page 2
+(same panel, x 300 y 104 w 427 h 278, lines <= 88 characters and <= `UI_EYE_Q_W - 20` px, 237 of 276 usable px used): the title, one line per state (`Dom  H 3.959 V (3.91-4.03)  L 1.615 V (1.59-1.63)  in range`, `OUT H` and so on in amber), the common mode (`Dom 2.787 V  Rec 2.743 V  spread 80 / 80 mV`),
+the ISO ranges, the accuracy line, `Rec width: n=122, single bits not reached: 0`, `Events N, first t=..s, last t=..s` (amber when N > 0), the worst-capture line, the hint heading and up to four hints in amber with their tags. English ASCII on the device; the Korean mirror of
+every hint text and rule is in `docs/custom-features-ko.md`. Rendered on the host with `eye_shot` (`overlay` / `overlay2`) and the pictures opened: `docs/plans/quality-shots/install_0.4.19_{2M_152cm,8M_630cm,2M_oneterm,8M_nosignal}_page{1,2}.png`; nothing of the overlay differs from the
+render without it at y >= 435 except the Quality button's own highlight (x 462 .. 545), the panel ends at y 381.
+
+**Wire / MCP.** Protocol 1.42, `docs/protocol.md` row 85: EYE_GET_QUALITY 160 -> 664 bytes (appended), gate 7, EYE_SET_QUALITY overlay 2, EYE_READ_MAP what 2. MCP `quality.lines`, `quality.events`, `quality.install_check`, `quality.install_hints`, `recessive_width.not_reached`, tool
+`scope_canfd_eye_worst_capture`, `quality_overlay` 0 / 1 / 2; a firmware before 1.42 gives state `n/a` with a reason that names fw 0.4.19.
+
+**Offline table** (the real captures of 2026-12-20, the engine = C bit for bit; 12 records per case of the fixtures `eye_install_*.npz`, `eye_recw_caps.npz`; levels in V at the probe tip; widths from the 12 records, the complete sets in the next table):
+
+| case | records | gate | dominant H / L (dd) | recessive H / L | common mode dom / rec | spread dom / rec mV | hints | events | recessive width n / not reached, mean |
+|---|---|---|---|---|---|---|---|---|---|
+| 152 cm 2M | 12 | ok | 3.959 / 1.615 (2.344) | 2.781 / 2.705 | 2.787 / 2.743 | 80 / 80 | none | 0 | 122 / 0, 488.6 ns |
+| 152 cm 5M | 12 | ok | 3.960 / 1.612 (2.348) | 2.778 / 2.701 | 2.786 / 2.739 | 80 / 100 | none | 0 | 230 / 0, 187.5 ns |
+| 152 cm 8M | 12 | ok | 3.961 / 1.610 (2.351) | 2.778 / 2.701 | 2.785 / 2.739 | 80 / 100 | none | 0 | 386 / 0, 111.1 ns |
+| 6.30 m 2M | 12 | ok | 3.968 / 1.619 (2.349) | 2.787 / 2.726 | 2.794 / 2.757 | 40 / 100 | reflection_step | 0 | 95 / 0, 433.6 ns |
+| 6.30 m 5M | 12 | ok | 3.966 / 1.627 (2.339) | 2.798 / 2.733 | 2.796 / 2.766 | 40 / 100 | reflection_step | 0 | 225 / 0, 132.6 ns |
+| 6.30 m 8M | 12 | ok | 3.964 / 1.650 (2.314) | 2.811 / 2.749 | 2.807 / 2.780 | 40 / 100 | reflection_step | 0 | 304 / 0, 56.0 ns |
+| one termination 2M | 12 | ok | 4.281 / 1.297 (2.984) | 2.786 / 2.717 | 2.789 / 2.752 | 40 / 80 | termination_high, reflection_step | 0 | 114 / 0, 345.1 ns |
+| dead bus 8M | 44 | N/A - no signal | no dominant state | 2.827 / 2.731 | - / 2.779 | - / 140 | no_signal | 0 | 0 / 0 |
+| 152 cm 8M, then 40 dead records | 52 | N/A - no signal | 3.961 / 1.610 (2.351) | 2.820 / 2.727 | 2.785 / 2.774 | 80 / 140 | no_signal, events | 1 (no_signal) | 386 / 0 |
+| rate lock 5M (a bus that is not at 5M) | 12 | N/A - rate mismatch | 4.205 / 1.335 (2.870) | 2.874 / 2.772 | 2.770 / 2.823 | 120 / 320 | rate_mismatch, termination_high, common_mode, reflection_step | 0 | 0 / 0 |
+
+Recessive width, 0.4.17 against 0.4.19 on the complete sets (Python engine; the 152 cm line `short1m_2026-12-20`, the 6.30 m line `long630_fw0.4.18_2026-12-20`, 120 records per rate, n / min / mean / max ns):
+
+| set | 0.4.17 | 0.4.19 | not reached |
+|---|---|---|---|
+| 152 cm 2M | 985, 487.3 / 488.6 / 490.5 | identical | 0 |
+| 152 cm 5M | 2575, 184.8 / 187.4 / 189.1 | identical | 0 |
+| 152 cm 8M | 4084, 109.1 / 111.2 / 113.3 | identical | 0 |
+| 6.30 m 2M | 1011, 431.4 / 433.7 / 438.1 | identical | 0 |
+| 6.30 m 5M | 2618, 128.8 / 132.5 / 137.0 | identical | 0 |
+| 6.30 m 8M | 1783, 179.6 / 183.2 / 186.9 (two-bit pulses counted as one) | **3658, 50.7 / 55.9 / 59.4** (the 6.30 m line is about 55 ns narrower than the 152 cm line at every rate) | 0 |
+| unverified-termination 2M | 1623, 340.0 / 350.5 / 358.1 | identical | 0 |
+| unverified-termination 5M (rate lock) | 1880 | 0 (rate mismatch: no bit grid, nothing counted) | 0 |
+| unverified-termination 8M (dead bus) | 0 | 0 | 0 |
+
+Observations to keep honest: the hint `reflection_step` also fires on the **healthy** 6.30 m line (a real step at the line's far end, 2M points at about 6.3 m) and on the one-termination line: it points at an impedance step, not at a fault, and a long healthy line can show one;
+`termination_high` is the one that separates one termination (dd 2.98 V) from two (dd 2.34 V, hint threshold 2.70 V). The common mode and the swap hint were exercised on the noisy rate-lock set and synthetically only; no bench set has swapped probes.
+
+**Tests.** C: `test_eye.c` `test_install_check` (healthy lines and the guard, one termination, extra load, a dominant common-mode shift, swapped channels, 31 versus 32 dead records, the closing event, reopening without an event, a bus that was never alive, a level step event
+with its time, the 16-event ring, the wire offsets, the counters' reset, the worst record: kept only with hits, the record byte for byte, a later clean record does not replace it), `test_recw` (bit recovery), `test_ui.c` `test_eye_quality_page2` (every page-2 line within 88 characters and the panel's
+width at the extremes, a tag on every hint, ASCII only, the page's height, the page tag against every page-1 title, the no-signal badge), `test_session.c` (1.42, 664 bytes, overlay 2 / 3, READ_MAP what 2: empty, 6 samples, clamps, past the end), the vectors. Python: `test_canfd_eye_install.py` (C = Python
+on the real fixtures including the worst record, all gate / hint / event rules, the wire layout, old bodies, single-ended, simulator, tools), `test_canfd_eye_recwidth.py` (bit recovery, not reached), `test_integration.py` (every constant of this chapter is the same number in `eye_core.h` and `canfd_eye.py`).
+**Unchanged:** the Classic golden hash 0x3B7C80A1 and every eye render without the overlay; the overlay pixels differ from 0.4.18 by the `1/2` tag on page 1 (`test_screen_overlay_dims_to_a_sixteenth` now compares the margin below the tag), and the Study pages needed no change (no statement became wrong).
+
+**Not benched / limits.** Nothing was run on the scope or on a bus; every value above is from recorded captures on the host. The panel's fonts, layout and the touch cycle are unchecked. Absolute level accuracy is limited (above). The hint thresholds are fitted to a few bench sets (one bench, one cable, one transceiver
+type): `[meas]` thresholds are not standards. The ISO ranges apply to a transmitter's output under the standard's test load, a bus node is not that circuit. The swap and common-mode shift rules were not seen on real captures of a fault. A level step below 250 mV is not an event; a bus whose only traffic is sparse never reaches N/A.
+The raw worst record is kept while the gate is OK or collecting only. ISO 11898-2:2024 was not read.

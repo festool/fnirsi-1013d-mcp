@@ -263,6 +263,22 @@ int ui_eye_q_recw(const eye_quality *q, char *buf, char *mark);   //fw 0.4.17: t
 int ui_eye_q_refl(const eye_refl *r, int k, char *buf);   //k 0 Rec > Dom, 1 Dom > Rec: WARN with a reflection step, GOOD clean, NONE none yet
 int ui_eye_q_refl_note(const eye_refl *r, char *buf);     //"est. reflection distance ~6.0 m (5 ns/m, round trip), not the bus length"; NONE when none
 
+//fw 0.4.19, overlay page 2 "Install check" (information only, never graded; plan section 24). The Quality button cycles off -> page 1 -> page 2 -> off;
+//the page number "1/2" / "2/2" is drawn right aligned in the panel's title line (UI_EYE_Q_TAG_W is kept free there). Lines as page 1: buf >= 96 bytes,
+//UI_EYE_Q_MAX characters, the panel's width in font_2 (host_tests/test_ui.c); a tone for the colour, a mark drawn after the text.
+#define UI_EYE_Q_TAG_W        30
+#define UI_EYE_Q2_LINES       13                            //title, Dom, Rec, common mode, ISO, accuracy, Rec width, events, worst capture, hints head, 4 hints (fw 0.4.19)
+void ui_eye_q_page_tag(int page, char *buf);                //"1/2", "2/2"
+int  ui_eye_q2_title(const eye_quality *q, char *buf);
+int  ui_eye_q2_line(const eye_quality *q, int state, char *buf, char *mark);   //state 1 dominant, 0 recessive: "Dom  H 3.962 V (3.91-4.02)  L 1.612 V (1.56-1.67)  " + "in range" / "OUT H"
+int  ui_eye_q2_cm(const eye_quality *q, char *buf);         //"Common mode  Dom 2.787 V  Rec 2.745 V  spread 90 / 80 mV"
+int  ui_eye_q2_iso(char *buf);                              //the ISO 11898-2:2016 ranges
+int  ui_eye_q2_accuracy(char *buf);                         //the absolute accuracy limit
+int  ui_eye_q2_recw(const eye_quality *q, char *buf);       //"Rec width: n=985, single bits not reached: 0"
+int  ui_eye_q2_events(const eye_quality *q, int k, char *buf);   //k 0 "Events 3, first t=12.3 s, last t=95.1 s", k 1 the kept worst capture ("" without one)
+int  ui_eye_q2_hint_head(const eye_quality *q, char *buf);
+int  ui_eye_q2_hints(const eye_quality *q, const eye_refl *r, char lines[EYE_HINT_MAX][96]);   //the hints with their source tags; returns how many
+
 //The overlay panel's rectangle, for the touch (a tap inside it closes it)
 int ui_eye_q_inside(uint32 x, uint32 y);
 

@@ -8423,3 +8423,25 @@ ISO 11898-2:2024, ISO 11898-1, CiA 601-x and Keysight 5992-0437 were not read.
 
 **Tests / render**: `host_tests/test_study.c` (widths with the real fonts, page fit, ASCII, tags, the content rules above, clamp, touch map); `test_ui.c` (Study button geometry and hit areas); `host_tests/study_shot.c` (`make study_shot`, host render with the panel's own code;
 pictures `docs/plans/quality-shots/study_0.4.18_p1.png` .. `p9.png`). `PC_FW_VERSION "0.4.18"`. **Not benched**: touch on the real panel, readability, colours.
+
+
+## 125. CAN FD eye: field install check, no-signal gate, line levels, event log, hints, recessive width by bit recovery (branch canfd-render, fw 0.4.19, protocol 1.42, row 85)
+
+**Purpose / rule**: a field install check (is the bus healthy at the tap point, which cause is likely), **information only**: nothing here may change the grade, margin, mask, verdict or any earlier value; the **one** exception is the fix of a wrong grade: no signal is N/A, not BAD. Rules, thresholds with source tags
+([2016] / [meas] / [fw]), the offline table and the limits: `docs/plans/canfd-eye-render.md` section 24. Korean mirror of the hint texts and rules: `docs/custom-features-ko.md`. Spec numbers (Table 2 / 5 / 8 of ISO 11898-2:2016) were checked in the primary text; do the same before changing one.
+
+**Code** (`eye_core.c/.h`): `ns_step` (no-signal run: at least 2 edges and 900 mV differential / 400 mV single-ended excursion; 32 dead captures close `ns_closed`; `quality_gate` returns `EYE_QG_NOSIG` 7 **first**); `eye_edge.k1` set in `run_fold`'s TIE loop (a rising edge one bit after the falling edge, both `use`) and `recw_add` rewritten on it
+(single bits only, `rw_nr` not reached, search windows half a bit around the edges); `lines_add` / `lines_fill` (settled samples per state: guard = a quarter bit, at least 2 samples; histograms of CAN_H, CAN_L and CAN_H + CAN_L; ISO range flags `ln_out` with a 100 mV tolerance; `ln_swap`); `events_step`
+(16-event ring newest first, `now_ms` relative to `ev_t0` which is set lazily; triggers mask hits / no-signal closing after a signal / 250 mV level step; the worst capture's raw record in `wr_ch`, 32 KB, `eye_worst_record`); `eye_hints` (at most 4, code order = severity); `mask_scale_add` also updates `cap_scale_pm` (the capture's own smallest scale, for the event margin).
+`eye_quality_pack` writes 664 bytes (`EYE_QUALITY_LEN`, `EYE_QUALITY_LEN_141` 160). `eye_state.now_ms` is set by `eye_view.c` from `timer0ticks` before `eye_add_capture`; host tools set `1000 + 50 i` per capture (eye_cli, eye_shot, the Python `run_py` do the same). `eye_clear_counts` clears the log, the lines and the gate.
+**Do not** add a mid-capture call that resets the counters without `ev_t0_set = 0`; do not feed a no-signal record into the stale counters.
+
+**UI** (`ui_eye.c/.h`, `eye_view.c`): Quality button `(q_overlay + 1) % 3`: off -> page 1 -> page 2 -> off, `ev_draw_q_tag` ("1/2" / "2/2", grey, right aligned in the title line; `UI_EYE_Q_TAG_W` 30 px kept free, tested against every page-1 title); page 2 `ev_draw_q_overlay2` (13 text lines in the same 427 x 278 panel; `UI_EYE_Q2_LINES`); badge `N/A - no signal`.
+Bottom button row untouched. All texts English ASCII (the font has no Hangul), tag-prefixed hints; `host_tests/test_ui.c` `test_eye_quality_page2` holds the widths at their extremes.
+
+**Wire / commands** (`pc_cmds.c`, `pc_protocol.h`, `pc_hal_scope.c`): `PC_PROTO_MINOR 42`; EYE_SET_QUALITY overlay 0..2 (3: E_BAD_ARG detail 1); EYE_READ_MAP what 0..2 (what 2: header {total samples, 0, first, count, sample_ps, capture} + CH1 + CH2 codes, `first` / `count` clamped, 0 samples when none is kept). `PC_FW_VERSION "0.4.19"`. Nothing saved (SD 709 unchanged).
+
+**Tests**: `test_eye.c` `test_install_check` (+ `test_recw` on bit recovery), `test_ui.c` `test_eye_quality_page2`, `test_session.c` / `test_diag.c` (1.42), vectors (`docs/protocol-vectors.json`: six new host vectors, margin 36 so no payload byte is 0x23: a response is dropped by the request parser and its payload hunted for `#` lines); mcp `test_canfd_eye_install.py`.
+The page-1 overlay gained the `1/2` tag: only overlay pixels changed (`test_screen_overlay_dims_to_a_sixteenth` compares the margin below the tag); the Classic golden hash 0x3B7C80A1 and all eye renders without the overlay are unchanged. Study pages: no statement became wrong, no change.
+Host renders `docs/plans/quality-shots/install_0.4.19_*.png` (opened). **Not benched**: nothing on the panel or a bus (layout, fonts, touch cycle, thresholds on other cables / transceivers, the swap and common-mode rules on a real fault).
+

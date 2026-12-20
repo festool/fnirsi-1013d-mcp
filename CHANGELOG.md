@@ -222,6 +222,25 @@ share one version from the first tag on. A release tag `vX.Y.Z` requires both to
   `host_tests/test_study.c`: widths, page fit, ASCII, a tag on every spec line, 1999 values never tagged 2016) and `eye_study_ui.c` (drawing and the modal loop); `host_tests/study_shot.c` renders a page with
   the panel's own code (`docs/plans/quality-shots/study_0.4.18_p1..p9.png`). No engine, mask, margin, grade or render change: the eye screen's hashes (Classic golden 0x3B7C80A1) are unchanged. Not
   benched (touch on the panel; `docs/plans/canfd-eye-render.md` section 23).
+- CAN FD eye field install check (branch canfd-render, fw 0.4.19, protocol 1.42 / row 85): is the bus physically healthy at the tap point, and if not which cause is likely (termination,
+  wiring, ground / supply noise, stubs, wrong rate), including faults that come and go. **Information only**: none of it enters the GOOD / WARN / BAD grade, the margin, the mask, the verdict
+  or any earlier value, except the first item, which fixes a wrong grade. (1) **No signal is N/A, not BAD**: new validity-gate reason `no signal` (gate 7, badge `N/A - no signal`): 32
+  captures in a row with fewer than 2 edges or an excursion under 900 mV (400 mV single-ended) close it, the first capture with a signal opens it; a dead bus and a wrong-rate lock no longer
+  grade BAD (the 5 Mbit/s lock set is `N/A - rate mismatch`, as before). (2) **Recessive bit width by bit recovery**: only pulses the engine's bit recovery decodes as exactly one recessive
+  bit are counted, `not_reached` counts single bits whose VDiff never fell below 0.5 V; the 6.30 m line at 8 Mbit/s reads 55.9 ns (n 3658 of the complete set) instead of 183 ns (two-bit pulses
+  counted as one), the 152 cm values at 2M / 5M / 8M and 6.30 m at 2M / 5M are identical. (3) **CAN_H / CAN_L levels and common mode** per state of the differential (mean, min, max, p5, p95
+  at mV resolution, samples further than a quarter bit from an edge), ISO 11898-2:2016 ranges as hints only (Table 5, Table 2 at RL 50 .. 65 ohm); the absolute accuracy is limited (about 36 mV per
+  code with 10X probes, zero error of a few codes: tens of mV up to about 0.1 V); single-ended shows `n/a (single-ended)`. (4) **Event log**: 16 events newest first (mask hits, the no-signal gate
+  closing after a signal, an abrupt level change of 250 mV), each with the time since the counters were cleared, capture counter, hits, worst margin, dominant / recessive swing and common mode;
+  first / last time and a total; the raw record of the capture with the most hits is kept and read by MCP `scope_canfd_eye_worst_capture` (EYE_READ_MAP what 2). Cleared with the counters.
+  (5) **Install hints**, at most four, most severe first (no signal, rate mismatch, lines swapped, level outside the ISO range, termination missing, extra load, common-mode noise / shift,
+  reflection step, events), every threshold with a source tag `[2016]` / `[meas]` / `[fw]`; MCP `quality.install_hints` [{code, text, basis}]. The Quality button cycles off, page 1 (a grey `1/2`
+  in the title line), page 2 `Install check` (`2/2`), off; the bottom button row is untouched. Wire: EYE_GET_QUALITY 160 -> 664 bytes (appended), EYE_SET_QUALITY overlay 2, EYE_READ_MAP what 2;
+  MCP `quality.lines`, `quality.events`, `quality.install_check`, `quality.install_hints`, `recessive_width.not_reached`, `quality_overlay` 0 / 1 / 2; a firmware before 1.42 reads `n/a`
+  with a reason naming fw 0.4.19. C = Python bit for bit (worst record included). The page-1 overlay gains the `1/2` tag, so its pixels (and only the overlay's) differ from 0.4.18; Classic golden
+  hash 0x3B7C80A1 and every eye render without the overlay are unchanged. The Study pages needed no change. Rendered on the host and opened (`docs/plans/quality-shots/install_0.4.19_*.png`);
+  **nothing is benched on the panel or the bus** (`docs/plans/canfd-eye-render.md` section 24, Korean mirror in `docs/custom-features-ko.md`).
+- Firmware version 0.4.19 (`PC_FW_VERSION`; proto 1.42).
 - Firmware version 0.4.18 (`PC_FW_VERSION`; proto stays 1.41).
 - Firmware version 0.4.17 (`PC_FW_VERSION`; proto 1.41).
 - Firmware version 0.4.16 (`PC_FW_VERSION`; proto 1.40).

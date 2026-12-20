@@ -767,6 +767,20 @@ EYE_QUALITY_NOTES = (
     "Table 14: 155 .. 210 ns above 2 and up to 5 Mbit/s) belong to the transceiver test circuit (RL 60 ohm, C2 100 pF, TXD edges "
     "< 10 ns, pattern 5 dominant + 1 recessive), so a bus measurement is only a reference against them; none is defined up to "
     "1 Mbit/s, and 8 Mbit/s is not defined in the document",
+    "quality.recessive_width from fw 0.4.19 (protocol 1.42) counts the pulses the engine's own bit recovery decodes as exactly one recessive bit "
+    "(a falling edge and the rising edge next to it, both on the bit grid, one bit apart), whatever width they measure; a firmware before it "
+    "counts the pulses that measure 0.5 .. 1.5 bits, which on a long line can take a two-bit pulse for a single bit. `not_reached` counts the "
+    "single bits whose differential never fell below 0.5 V (no width is taken for them)",
+    "quality.lines, quality.events, quality.install_check and quality.install_hints (protocol 1.42, fw 0.4.19) are the field install check: "
+    "information only, never in the grade, the mask, the margin or any other value. lines: CAN_H / CAN_L levels and the common mode per state "
+    "of the differential at mV resolution, with the ISO 11898-2:2016 ranges (Table 5 recessive 2.0 .. 3.0 V, Table 2 dominant CAN_H 2.75 .. 4.5 V, "
+    "CAN_L 0.5 .. 2.25 V at RL 50 .. 65 ohm) as hints only. ABSOLUTE ACCURACY OF THE LEVELS IS LIMITED (zero error of a few codes, about 36 mV "
+    "per code with 10X probes: tens of mV up to about 0.1 V): a level within 0.1 V of a range limit is not a finding. events: capture with mask "
+    "hits, signal lost, abrupt level change (16 kept, newest first; scope_canfd_eye_worst_capture reads the raw record of the worst). "
+    "install_hints: at most 4 pointers to a likely cause, most severe first, each with its rule and the source of its threshold in `basis` "
+    "([2016] the standard, [meas] a bench measurement, [fw] a firmware heuristic); a pointer, never a verdict",
+    "quality gate no_signal (fw 0.4.19): 32 captures in a row without a signal (fewer than 2 edges, or an excursion below 0.9 V differential / "
+    "0.4 V single-ended) is N/A, not BAD: the badge reads 'N/A - no signal' and quality.install_hints names it; the first capture with a signal opens it",
 )
 
 
@@ -3843,10 +3857,11 @@ def build_server(cfg: ServerConfig | None = None) -> tuple[FastMCP, Session]:
                         "mask_half_height_mv were set by hand, and show the data phase once the data rate is "
                         "confirmed unless phase was set by hand. Off: start uses the settings as they are. "
                         "Changing it clears nothing")] = None,
-        quality_overlay: Annotated[bool | None, Field(
-            description="show (true) or hide the signal quality detail overlay on the scope's screen (the Quality button; "
-                        "firmware 0.4.13 and later). The badge at the top right is always shown. Not saved to the card: "
-                        "off again after a restart")] = None,
+        quality_overlay: Annotated[bool | int | None, Field(
+            description="show or hide the signal quality detail overlay on the scope's screen (the Quality button; "
+                        "firmware 0.4.13 and later): false / 0 hides it, true / 1 shows page 1, 2 shows page 2 'Install check' "
+                        "(firmware 0.4.19 and later: line levels, common mode, events, hints). The badge at the top right is always "
+                        "shown. Not saved to the card: off again after a restart", ge=0, le=2)] = None,
         quality_criterion: Annotated[Literal["mask_margin", "eye_width", "eye_height", "tie"] | None, Field(
             description="set one grading criterion by hand (with quality_good and quality_warn): mask_margin in %, "
                         "eye_width in UI (0 .. 1), eye_height in % of the swing, tie in % of the UI (lower is better, so "
@@ -3879,7 +3894,7 @@ def build_server(cfg: ServerConfig | None = None) -> tuple[FastMCP, Session]:
         the values, what this call moved (`applied`: [before, after]) and what is by hand (`by_hand`).
         restore_preset gives chosen items (or 'all') back to the preset. The preset values are unverified starting
         points, not from ISO 11898. Start the eye with scope_canfd_eye_control. Firmware 0.4.13 and later (protocol 1.38):
-        quality_overlay shows or hides the signal quality detail overlay on the scope, quality_criterion with
+        quality_overlay shows or hides the signal quality detail overlay on the scope (page 1, or from firmware 0.4.19 page 2), quality_criterion with
         quality_good / quality_warn sets one grading criterion by hand and quality_defaults gives them all back
         (docs: the defaults are recommended starting points, unverified); the answer then carries `quality`. Firmware
         0.4.14 and later (protocol 1.39): ack_filter turns the ACK edge filter on / off (default on)."""
@@ -4200,7 +4215,18 @@ def build_server(cfg: ServerConfig | None = None) -> tuple[FastMCP, Session]:
         5 Mbit/s +-2 %) with `lo_ns` / `hi_ns`, `mean_in_range` and `in_range` (min .. max inside), or null: no ISO limit at that
         rate (1 Mbit/s and below, 8 Mbit/s: not defined in the document). The limits belong to the transceiver test circuit (RL
         60 ohm, C2 100 pF, TXD edges < 10 ns, pattern 5 dominant + 1 recessive): a bus measurement is only a reference against
-        them (`note`). Read-only."""
+        them (`note`). From firmware 0.4.19 the pulses counted are the ones the engine's bit recovery decodes as one recessive bit,
+        and `not_reached` counts single bits whose differential never fell below 0.5 V.
+        Firmware 0.4.19 and later (protocol 1.42) add the field install check, all INFORMATION ONLY: `quality.lines` (CAN_H and
+        CAN_L mean / min / max / p5 / p95 and the common mode (CH1 + CH2) / 2 with its spread, per state of the differential, at mV
+        resolution, against the ISO 11898-2:2016 ranges as hints; absolute accuracy is limited to tens of mV up to about 0.1 V),
+        `quality.events` (intermittent faults: a capture with mask hits, the signal lost, an abrupt level change; up to 16, newest
+        first, with the time in seconds since the counters were cleared, capture number, hits, worst margin, dominant / recessive
+        swing and common mode; first / last time and the total), `quality.install_hints` ([{code, text, basis}], at most 4,
+        most severe first: no_signal, rate_mismatch, lines_swapped, line_level, termination_high, load_heavy, common_mode,
+        reflection_step, events; `basis` names the rule, the numbers and the source tag of every threshold) and `quality.install_check`
+        (its state). The validity gate has a new reason, no_signal (N/A: 32 captures in a row without a signal): a dead bus is not BAD.
+        Older firmware answers these objects with state n/a and a reason naming the firmware. Read-only."""
         tool = "scope_canfd_eye_result"
 
         def go() -> dict[str, Any]:
@@ -4245,6 +4271,60 @@ def build_server(cfg: ServerConfig | None = None) -> tuple[FastMCP, Session]:
         return CallToolResult(content=[
             ImageContent(type="image", data=base64.b64encode(png).decode(), mimeType="image/png"),
             TextContent(type="text", text=json.dumps(out))], structuredContent=out)
+
+
+    @register(0, title="CAN FD eye: worst capture", read_only=True)
+    async def scope_canfd_eye_worst_capture(
+        first: Annotated[int, Field(description="first sample to return in `samples` (0 .. record length)", ge=0)] = 0,
+        count: Annotated[int, Field(description="samples to return inline (0: none inline, only the summary and the saved file); at most 16384",
+                                    ge=0, le=16384)] = 0,
+        save: Annotated[bool, Field(description="save the whole raw record (codes and volts of CH1 / CH2) as a .npz under the data directory")] = True,
+    ) -> dict[str, Any]:
+        """The raw record of the worst capture the eye's event log kept (firmware 0.4.19 and later, protocol 1.42): the capture with the
+        most mask hits since the counters were cleared, kept in the scope's RAM (16,384 samples x 2 channels, 5 ns/sample at the Auto
+        setup preset). INFORMATION ONLY: nothing here is graded. Returns the summary (hits, capture number, time since the counters were
+        cleared, sample period, per channel minimum / maximum in volts, the differential's extremes) and, with `save`, the path of a
+        compressed .npz (`CH1_codes`, `CH2_codes`, `CH1_volts`, `CH2_volts`, `t`, meta_json) that can be loaded for jitter, glitch or
+        ringing analysis; `count` > 0 also returns that many samples inline as volts. Volts are the probe tip's (the channels' scaling and
+        probe setting at read time; the absolute accuracy is limited to tens of mV). `kept: false` when no capture had mask hits.
+        Read-only."""
+        tool = "scope_canfd_eye_worst_capture"
+
+        def go() -> dict[str, Any]:
+            s = _eye_scope(tool)
+            if not s.has_eye_install_check:
+                raise ToolError(f"{tool}: the worst capture needs firmware 0.4.19 (protocol 1.{P.INSTALL_CHECK_MINOR}); this firmware speaks "
+                                f"1.{s.info.proto_minor}")
+            q = s.eye_quality()
+            if not q.wr_valid:
+                return {"ok": True, "kept": False, "note": "no capture with mask hits has been kept since the counters were cleared "
+                        "(the log keeps the capture with the most mask hits while the quality gate is ok or collecting)", "events": q.events_describe()}
+            w = s.eye_worst_capture(0, 0)
+            ch = [s.get_channel(i) for i in (0, 1)]
+            luts = [EYE.code_mv_lut(c.uv_per_lsb_q8, c.zero_code_q8, c.probe_index) for c in ch]
+            c1, c2 = w["ch1"], w["ch2"]
+            v1, v2 = luts[0][c1] / 1000.0, luts[1][c2] / 1000.0
+            dt = w["sample_ps"] * 1e-12
+            out: dict[str, Any] = {
+                "ok": True, "kept": True, "samples": int(w["samples"]), "capture": int(w["capture"]), "hits": q.wr_hits,
+                "t_s_since_reset": q.wr_t_ms / 1000, "sample_period_ns": w["sample_ps"] / 1000,
+                "ch1_volts": {"min": float(v1.min()), "max": float(v1.max())}, "ch2_volts": {"min": float(v2.min()), "max": float(v2.max())},
+                "differential_volts": {"min": float((v1 - v2).min()), "max": float((v1 - v2).max())},
+                "clipped_samples": int(((c1 == 0) | (c1 == 255) | (c2 == 0) | (c2 == 255)).sum()),
+                "note": "raw record of the capture with the most mask hits (information only); CH1 = CAN_H, CH2 = CAN_L with the differential probe; "
+                        "the scaling is read now, the record was taken earlier: do not change the ranges or probes between the capture and this read"}
+            if save:
+                t = np.arange(len(c1)) * dt
+                out["file"] = sess.save_npz("eye_worst", {"t": t, "CH1_codes": c1, "CH2_codes": c2, "CH1_volts": v1, "CH2_volts": v2},
+                                            {"kind": "eye_worst_capture", "capture_id": int(w["capture"]), "hits": q.wr_hits,
+                                             "sample_ps": int(w["sample_ps"]), "t_ms_since_reset": q.wr_t_ms})
+            if count:
+                a = min(first, len(c1))
+                b = min(a + count, len(c1))
+                out["window"] = {"first": a, "count": b - a, "ch1_volts": [round(float(x), 4) for x in v1[a:b]],
+                                 "ch2_volts": [round(float(x), 4) for x in v2[a:b]]}
+            return out
+        return await run(tool, 0, {"first": first, "count": count, "save": save}, go)
 
     # ---- tier 1: derived ---------------------------------------------------------------------------------
 

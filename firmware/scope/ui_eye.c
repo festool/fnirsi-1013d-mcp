@@ -1068,6 +1068,7 @@ int ui_eye_q_badge(const eye_quality *q, char *buf)
     case EYE_QG_RATE:   put(buf, "N/A - rate mismatch"); return EYE_Q_NONE;
     case EYE_QG_NODATA: put(buf, "N/A - no data phase"); return EYE_Q_NONE;
     case EYE_QG_CLIP:   put(buf, "N/A - clipped"); return EYE_Q_NONE;
+    case EYE_QG_NOSIG:  put(buf, "N/A - no signal"); return EYE_Q_NONE;           //fw 0.4.19
     default: break;
   }
 
@@ -1229,6 +1230,7 @@ int ui_eye_q_title(const eye_quality *q, char *buf)
     case EYE_QG_RATE:   put(p, "N/A, the bit rate does not fit the bus (check the rates)"); return EYE_Q_NONE;
     case EYE_QG_NODATA: put(p, "N/A, Auto setup saw no data phase (classic CAN, idle bus)"); return EYE_Q_NONE;
     case EYE_QG_CLIP:   put(p, "N/A, samples are clipped (change the range or the scale)"); return EYE_Q_NONE;
+    case EYE_QG_NOSIG:  put(p, "N/A, no signal (bus off or idle, probes, wrong channel)"); return EYE_Q_NONE;   //fw 0.4.19
     default: break;
   }
 
@@ -1464,6 +1466,296 @@ int ui_eye_q_refl_note(const eye_refl *r, char *buf)
   p = put(buf, "Est. reflection ~");
   p = put_fix(p, r->dist_dm[0], 10);
   put(p, " m (Rec>Dom; 5 ns/m round trip), not the bus length");
+  return EYE_Q_NONE;
+}
+
+//----------------------------------------------------------------------------------------------------------------------------------
+// fw 0.4.19: overlay page 2, "Install check" (docs/plans/canfd-eye-render.md section 24). Information only, never graded: the CAN_H / CAN_L levels
+// and the common mode per state, the recessive bit width's detail, the event log's summary and the install-check hints with their source tags.
+
+//mV as volts with three decimals: 3962 -> "3.962", -30 -> "-0.030" (no unit)
+static char *put_v3(char *p, int32 mv)
+{
+  uint32 a = (uint32)((mv < 0) ? -mv : mv);
+
+  if(mv < 0)
+    *p++ = '-';
+
+  p = putu(p, a / 1000);
+  *p++ = '.';
+  *p++ = (char)('0' + (a / 100) % 10);
+  *p++ = (char)('0' + (a / 10) % 10);
+  *p++ = (char)('0' + a % 10);
+  *p = 0;
+  return p;
+}
+
+//mV as volts with two decimals, no unit: 3962 -> "3.96"
+static char *put_v2(char *p, int32 mv)
+{
+  uint32 a = (uint32)((mv < 0) ? -mv : mv), cv = (a + 5) / 10;
+
+  if((mv < 0) && cv)
+    *p++ = '-';
+
+  p = putu(p, cv / 100);
+  *p++ = '.';
+  *p++ = (char)('0' + (cv / 10) % 10);
+  *p++ = (char)('0' + cv % 10);
+  *p = 0;
+  return p;
+}
+
+//ms as seconds with a decimal: 12345 -> "12.3 s"
+static char *put_secs(char *p, uint32 ms)
+{
+  p = put_fix(p, ms / 100, 10);
+  return put(p, " s");
+}
+
+void ui_eye_q_page_tag(int page, char *buf)
+{
+  buf[0] = (char)('0' + ((page < 1) ? 1 : (page > 2) ? 2 : page));
+  buf[1] = '/';
+  buf[2] = '2';
+  buf[3] = 0;
+}
+
+int ui_eye_q2_title(const eye_quality *q, char *buf)
+{
+  (void)q;
+  put(buf, "Install check (information only, not graded)");
+  return EYE_Q_NONE;
+}
+
+//One state's line levels: "Dom  H 3.962 V (3.91-4.02)  L 1.612 V (1.56-1.67)" (mean, then p5 to p95); mark: which mean lies outside the
+//ISO 11898-2:2016 range by more than the tolerance ("OUT H", "OUT L", "OUT H+L"), "" when inside; the tone WARN with a mark
+int ui_eye_q2_line(const eye_quality *q, int state, char *buf, char *mark)
+{
+  const int16_t *r = q->ln[state ? EYE_LN_DOM : EYE_LN_REC];
+  uint8_t        bit = state ? EYE_LN_V_DOM : EYE_LN_V_REC, out = state ? (EYE_LN_OUT_H_DOM | EYE_LN_OUT_L_DOM) : (EYE_LN_OUT_H_REC | EYE_LN_OUT_L_REC);
+  char          *p = put(buf, state ? "Dom  " : "Rec  ");
+
+  mark[0] = 0;
+
+  if(q->ln_state == EYE_LN_ST_NA)
+  {
+    put(p, state ? "CAN_H / CAN_L levels: n/a, single-ended probe" : "(they need the differential probe)");
+    return EYE_Q_NONE;
+  }
+
+  if(!(q->ln_valid & bit))
+  {
+    p = put(p, "collecting, ");
+    p = putu(p, q->ln_n[state ? EYE_LN_DOM : EYE_LN_REC]);
+    p = put(p, " of ");
+    p = putu(p, EYE_LN_MIN_N);
+    put(p, " settled samples");
+    return EYE_Q_NONE;
+  }
+
+  p = put(p, "H ");
+  p = put_v3(p, r[EYE_LN_LINE_H + EYE_LN_F_MEAN]);
+  p = put(p, " V (");
+  p = put_v2(p, r[EYE_LN_LINE_H + EYE_LN_F_P5]);
+  p = put(p, "-");
+  p = put_v2(p, r[EYE_LN_LINE_H + EYE_LN_F_P95]);
+  p = put(p, ")  L ");
+  p = put_v3(p, r[EYE_LN_LINE_L + EYE_LN_F_MEAN]);
+  p = put(p, " V (");
+  p = put_v2(p, r[EYE_LN_LINE_L + EYE_LN_F_P5]);
+  p = put(p, "-");
+  p = put_v2(p, r[EYE_LN_LINE_L + EYE_LN_F_P95]);
+  p = put(p, ")  ");
+
+  if(q->ln_out & out)
+  {
+    uint8_t hb = state ? EYE_LN_OUT_H_DOM : EYE_LN_OUT_H_REC, lb = state ? EYE_LN_OUT_L_DOM : EYE_LN_OUT_L_REC;
+
+    put(mark, ((q->ln_out & hb) && (q->ln_out & lb)) ? "OUT H+L" : (q->ln_out & hb) ? "OUT H" : "OUT L");
+    return EYE_Q_WARN;
+  }
+
+  put(mark, "in range");
+  return EYE_Q_NONE;
+}
+
+//The common mode (CAN_H + CAN_L) / 2: "Common mode  Dom 2.787 V  Rec 2.745 V  spread 90 / 80 mV" (spread = p5 to p95)
+int ui_eye_q2_cm(const eye_quality *q, char *buf)
+{
+  char *p = put(buf, "Common mode  ");
+  int   k;
+
+  if(q->ln_state == EYE_LN_ST_NA)
+  {
+    put(p, "n/a, single-ended probe");
+    return EYE_Q_NONE;
+  }
+
+  for(k = 1; k >= 0; k--)
+  {
+    const int16_t *r = q->ln[k ? EYE_LN_DOM : EYE_LN_REC];
+    uint8_t        bit = k ? EYE_LN_V_DOM : EYE_LN_V_REC;
+
+    p = put(p, k ? "Dom " : "Rec ");
+
+    if(q->ln_valid & bit)
+    {
+      p = put_v3(p, r[EYE_LN_LINE_CM + EYE_LN_F_MEAN]);
+      p = put(p, " V  ");
+    }
+    else
+      p = put(p, "--  ");
+  }
+
+  p = put(p, "spread ");
+
+  for(k = 1; k >= 0; k--)
+  {
+    const int16_t *r = q->ln[k ? EYE_LN_DOM : EYE_LN_REC];
+
+    if(q->ln_valid & (k ? EYE_LN_V_DOM : EYE_LN_V_REC))
+      p = putu(p, (uint32)(r[EYE_LN_LINE_CM + EYE_LN_F_P95] - r[EYE_LN_LINE_CM + EYE_LN_F_P5]));
+    else
+      p = put(p, "--");
+
+    p = put(p, k ? " / " : " mV");
+  }
+
+  return EYE_Q_NONE;
+}
+
+int ui_eye_q2_iso(char *buf)
+{
+  put(buf, "ISO 11898-2:2016: H dom 2.75-4.5, L dom 0.5-2.25, rec 2.0-3.0 V");
+  return EYE_Q_NONE;
+}
+
+int ui_eye_q2_accuracy(char *buf)
+{
+  put(buf, "Absolute accuracy about 0.1 V (zero error, 10X): hints only");
+  return EYE_Q_NONE;
+}
+
+//The recessive bit width's detail: "Rec width: n=985, single bits not reached: 0" (see page 1 for the width)
+int ui_eye_q2_recw(const eye_quality *q, char *buf)
+{
+  char *p = put(buf, "Rec width: ");
+
+  if(q->rw_reason == EYE_RW_R_SINGLE)
+  {
+    put(p, "n/a, single-ended probe");
+    return EYE_Q_NONE;
+  }
+
+  p = put(p, "n=");
+  p = putu(p, q->rw_n);
+  p = put(p, ", single bits not reached: ");
+  putu(p, q->rw_nr);
+  return (q->rw_nr && (q->rw_nr * 20 >= q->rw_n + q->rw_nr)) ? EYE_Q_WARN : EYE_Q_NONE;
+}
+
+//The event log: "Events 3, first t=12.3 s, last t=95.1 s"; "" in k = 1 without a kept worst capture
+int ui_eye_q2_events(const eye_quality *q, int k, char *buf)
+{
+  char *p;
+
+  buf[0] = 0;
+
+  if(!k)
+  {
+    p = put(buf, "Events ");
+    p = putu(p, q->ev_total);
+
+    if(q->ev_total)
+    {
+      p = put(p, ", first t=");
+      p = put_secs(p, q->ev_first_ms);
+      p = put(p, ", last t=");
+      put_secs(p, q->ev_last_ms);
+    }
+    else
+      put(p, " (mask hits, signal lost, level steps)");
+
+    return q->ev_total ? EYE_Q_WARN : EYE_Q_NONE;
+  }
+
+  if(!q->wr_valid)
+    return EYE_Q_NONE;
+
+  p = put(buf, "Worst capture: ");
+  p = putu(p, q->wr_hits);
+  p = put(p, " hits, #");
+  p = putu(p, q->wr_capture);
+  p = put(p, ", t=");
+  put_secs(p, q->wr_t_ms);
+  return EYE_Q_NONE;
+}
+
+//The hints into lines[k] (>= 96 bytes each), every one with its source tag ([2016] the standard, [meas] bench measurement, [fw] firmware
+//heuristic); returns how many. r gives the reflection distance.
+int ui_eye_q2_hints(const eye_quality *q, const eye_refl *r, char lines[EYE_HINT_MAX][96])
+{
+  uint32 k;
+
+  for(k = 0; (k < q->hint_n) && (k < EYE_HINT_MAX); k++)
+  {
+    char *p = lines[k];
+
+    switch(q->hint[k])
+    {
+      case EYE_HINT_NOSIG:
+        put(p, "[fw] No signal: bus off or idle, probes off the bus, wrong channel");
+        break;
+      case EYE_HINT_RATE:
+        put(p, "[fw] Bit rate does not fit the bus: check the nominal / data rate");
+        break;
+      case EYE_HINT_SWAP:
+        put(p, "[2016] CAN_H reads below CAN_L: probes or CH1 / CH2 swapped");
+        break;
+      case EYE_HINT_LEVEL:
+        put(p, "[2016] A line level is outside the ISO range (see OUT above)");
+        break;
+      case EYE_HINT_TERM_HI:
+        p = put(p, "[meas] Dominant ");
+        p = put_volts_sp(p, q->ln[EYE_LN_DOM][EYE_LN_LINE_H + EYE_LN_F_MEAN] - q->ln[EYE_LN_DOM][EYE_LN_LINE_L + EYE_LN_F_MEAN]);
+        put(p, ", 2.4 V expected: a termination missing?");
+        break;
+      case EYE_HINT_LOAD_LO:
+        p = put(p, "[2016] Dominant ");
+        p = put_volts_sp(p, q->ln[EYE_LN_DOM][EYE_LN_LINE_H + EYE_LN_F_MEAN] - q->ln[EYE_LN_DOM][EYE_LN_LINE_L + EYE_LN_F_MEAN]);
+        put(p, " under 2.0 V: extra termination or heavy load?");
+        break;
+      case EYE_HINT_CM:
+        put(p, "[meas] Common mode noisy or shifted: ground / supply noise, stub");
+        break;
+      case EYE_HINT_REFL:
+        p = put(p, "[fw] Reflection step");
+
+        if(r->dist_ok)
+        {
+          p = put(p, " at ~");
+          p = put_fix(p, r->dist_dm[0], 10);
+          p = put(p, " m");
+        }
+
+        put(p, ": stub or unterminated branch?");
+        break;
+      case EYE_HINT_EVENTS:
+        put(p, "[fw] Events logged: the fault comes and goes (loose contact?)");
+        break;
+      default:
+        put(p, "?");
+        break;
+    }
+  }
+
+  return (int)k;
+}
+
+int ui_eye_q2_hint_head(const eye_quality *q, char *buf)
+{
+  put(buf, q->hint_n ? "Possible causes (pointers, not a verdict):" : "Possible causes: none indicated by these checks");
   return EYE_Q_NONE;
 }
 

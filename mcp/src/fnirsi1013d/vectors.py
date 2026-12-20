@@ -156,6 +156,7 @@ def build_host_vectors() -> list[dict[str, Any]]:
     v += build_host_vectors_1_39()
     v += build_host_vectors_1_40()
     v += build_host_vectors_1_41()
+    v += build_host_vectors_1_42()
     return v
 
 
@@ -356,16 +357,63 @@ def build_host_vectors_1_41() -> list[dict[str, Any]]:
     few = EYE.EyeQuality(**base, rw_state=EYE.RW_ST_COLLECT, rw_reason=EYE.RW_R_FEW, rw_table=EYE.RW_T_13, rw_n=7, rw_min_ps=487277,
                          rw_mean_ps=488649, rw_max_ps=490471, rw_ui_ps=500000, rw_lo_ns=435, rw_hi_ns=530)
     na = EYE.EyeQuality(**base, rw_state=EYE.RW_ST_NA, rw_reason=EYE.RW_R_SINGLE, rw_ui_ps=500000)
-    return [_vec("host_resp_eye_get_quality_recwidth_iso_2m", _f(P.Cmd.EYE_GET_QUALITY, 99, ok.pack(), flags=R).encode(),
+    return [_vec("host_resp_eye_get_quality_recwidth_iso_2m", _f(P.Cmd.EYE_GET_QUALITY, 99, ok.pack()[:EYE.QUALITY_LEN_141], flags=R).encode(),
                  "1.41 EYE_GET_QUALITY answer, 160 bytes: bytes 128..159 recessive bit width ok, Table 13 (435 .. 530 ns), mean and "
                  "min .. max inside, 986 pulses, min 487277 / mean 488649 / max 490471 ps, UI 500000 ps (information only)"),
-            _vec("host_resp_eye_get_quality_recwidth_no_limit_8m", _f(P.Cmd.EYE_GET_QUALITY, 100, nolim.pack(), flags=R).encode(),
+            _vec("host_resp_eye_get_quality_recwidth_no_limit_8m", _f(P.Cmd.EYE_GET_QUALITY, 100, nolim.pack()[:EYE.QUALITY_LEN_141], flags=R).encode(),
                  "1.41 EYE_GET_QUALITY answer: recessive bit width ok at 8 Mbit/s, no ISO table (byte 130 = 0, range 0), 4084 pulses, "
                  "mean 111204 ps, UI 125000 ps"),
-            _vec("host_resp_eye_get_quality_recwidth_collecting_2m", _f(P.Cmd.EYE_GET_QUALITY, 101, few.pack(), flags=R).encode(),
+            _vec("host_resp_eye_get_quality_recwidth_collecting_2m", _f(P.Cmd.EYE_GET_QUALITY, 101, few.pack()[:EYE.QUALITY_LEN_141], flags=R).encode(),
                  "1.41 EYE_GET_QUALITY answer: recessive bit width collecting (reason 1: 7 of 20 pulses), Table 13 (435 .. 530 ns)"),
-            _vec("host_resp_eye_get_quality_recwidth_na_single_ended", _f(P.Cmd.EYE_GET_QUALITY, 102, na.pack(), flags=R).encode(),
+            _vec("host_resp_eye_get_quality_recwidth_na_single_ended", _f(P.Cmd.EYE_GET_QUALITY, 102, na.pack()[:EYE.QUALITY_LEN_141], flags=R).encode(),
                  "1.41 EYE_GET_QUALITY answer: recessive bit width n/a (state 2, reason 2: single-ended probe)")]
+
+
+def build_host_vectors_1_42() -> list[dict[str, Any]]:
+    """Protocol 1.42 (fw 0.4.19): the EYE_GET_QUALITY body grows from 160 to 664 bytes (line levels and common mode, install-check hints, event log,
+    single recessive bits that did not reach recessive); gate 7 = no signal; EYE_SET_QUALITY overlay 2 = page 2; EYE_READ_MAP what 2 = the worst capture."""
+    from . import canfd_eye as EYE
+    R = P.FLAG_RESPONSE
+    # margin 36, not 35: a payload byte 0x23 ('#') in a response would start a line in the device's request parser (a response is dropped, its payload
+    # is hunted), and 664 bytes after it overflow the 63-character line
+    base = dict(grade=EYE.Q_GOOD, decider=EYE.QM_MARGIN, valid=0xFF, mgrade=[1, 1, 1, 1], margin_pct=36, width_pm=857, height_mv=2030,
+                height_pm=890, tie_pp_ps=16400, tie_pp_pm=131, scale_pm=1350, dom_mv=2350, rec_mv=60, wfm_tested=292,
+                good=[20, 800, 700, 200], warn=[0, 600, 500, 350], filter=1, ack_edges=2, ack_hits=0, hmargin_pm=112,
+                vmargin_mv=468, rate01_pct=41, rw_state=EYE.RW_ST_OK, rw_table=EYE.RW_T_13, rw_cmp=3, rw_n=985, rw_min_ps=487277,
+                rw_mean_ps=488649, rw_max_ps=490471, rw_ui_ps=500000, rw_lo_ns=435, rw_hi_ns=530)
+    # healthy 152 cm bus: recessive H 2.78 / L 2.70 V, dominant H 3.96 / L 1.61 V, common mode spread 80 / 100 mV; no events
+    healthy_ln = dict(ln_state=EYE.LN_ST_OK, ln_reason=EYE.LN_R_NONE, ln_valid=3, ln_n=[41872, 17306], ln_swap=0,
+                      ln=[[2785, 2760, 2830, 2740, 2830, 2705, 2680, 2750, 2660, 2750, 2745, 2720, 2790, 2700, 2780],
+                          [3962, 3920, 4010, 3930, 3990, 1612, 1580, 1650, 1590, 1640, 2787, 2760, 2830, 2740, 2830]])
+    ok = EYE.EyeQuality(**base, **healthy_ln, rw_nr=0, ev_now_ms=61800)
+    # one termination removed: dominant H 4.28 / L 1.29 V (2.99 V differential), noisy recessive common mode; 3 events, a worst capture kept
+    one = EYE.EyeQuality(**base, rw_nr=0, ev_total=3, ev_first_ms=12300, ev_last_ms=95100, ev_now_ms=96000, wr_valid=1, wr_samples=16382,
+                         wr_hits=4, wr_capture=118, wr_ps=5000, wr_t_ms=95100, hints=[EYE.HINT_TERM_HI, EYE.HINT_CM, EYE.HINT_EVENTS],
+                         events=[EYE.EyeEvent(95100, 118, 4, -3, 2985, 40, 2770, EYE.EV_HITS, 15),
+                                 EYE.EyeEvent(40200, 61, 1, 12, 2990, 50, 2765, EYE.EV_HITS | EYE.EV_LEVEL, 15),
+                                 EYE.EyeEvent(12300, 24, 2, 4, 2980, 45, 2775, EYE.EV_LEVEL, 15)],
+                         **{**{k: v for k, v in healthy_ln.items() if k != "ln"},
+                            "ln": [[2790, 2740, 2860, 2650, 2950, 2700, 2650, 2760, 2600, 2760, 2745, 2700, 2810, 2650, 2950],
+                                   [4284, 4230, 4340, 4250, 4320, 1294, 1250, 1340, 1260, 1330, 2789, 2750, 2830, 2740, 2840]]})
+    nosig = EYE.EyeQuality(**{**base, "grade": EYE.Q_NONE, "decider": 0xFF, "mgrade": [0, 0, 0, 0], "gate": EYE.QG_NOSIG}, ln_state=EYE.LN_ST_COLLECT,
+                           ln_reason=EYE.LN_R_FEW, ln_valid=0, ln_n=[0, 0], hints=[EYE.HINT_NOSIG], ev_total=1, ev_first_ms=51000, ev_last_ms=51000,
+                           ev_now_ms=52000, events=[EYE.EyeEvent(51000, 1000, 0, 0, 0, 0, 0, EYE.EV_NOSIG, 0)])
+    sq = EYE.pack_quality_set(EYE.QS_OVERLAY, 2, 0, 0, 0, 0)
+    worst = EYE.struct.pack("<HHHHII", 16382, 0, 4, 6, 5000, 118) + bytes([10, 11, 12, 13, 14, 15, 200, 201, 202, 203, 204, 205])
+    return [_vec("host_resp_eye_get_quality_install_check_healthy", _f(P.Cmd.EYE_GET_QUALITY, 103, ok.pack(), flags=R).encode(),
+                 "1.42 EYE_GET_QUALITY answer, 664 bytes: bytes 160..235 the line levels (recessive H 2785 / L 2705 / CM 2745 mV, dominant H 3962 / "
+                 "L 1612 / CM 2787 mV, mean min max p5 p95 each), 236 no hints, 244 no events (information only)"),
+            _vec("host_resp_eye_get_quality_install_check_one_termination", _f(P.Cmd.EYE_GET_QUALITY, 104, one.pack(), flags=R).encode(),
+                 "1.42 EYE_GET_QUALITY answer: dominant H 4284 / L 1294 mV (2990 mV differential), hints termination_high + common_mode + events, "
+                 "3 events (the newest first at byte 280, 24 bytes each), a worst capture kept (4 hits, capture 118, 16382 samples)"),
+            _vec("host_resp_eye_get_quality_no_signal", _f(P.Cmd.EYE_GET_QUALITY, 105, nosig.pack(), flags=R).encode(),
+                 "1.42 EYE_GET_QUALITY answer: validity gate 7 (no signal: N/A, no grade), hint no_signal, one no_signal event"),
+            _vec("host_req_eye_set_quality_overlay_page2", _f(P.Cmd.EYE_SET_QUALITY, 106, sq).encode(),
+                 "1.42 EYE_SET_QUALITY: overlay 2 = page 2 (Install check); 0 off, 1 page 1; 3 is E_BAD_ARG detail 1"),
+            _vec("host_req_eye_read_map_worst", _f(P.Cmd.EYE_READ_MAP, 107, EYE.MAP_REQ.pack(2, 0, 4, 6, 0)).encode(),
+                 "1.42 EYE_READ_MAP what 2: the worst capture's raw record, 6 samples from sample 4"),
+            _vec("host_resp_eye_read_map_worst", _f(P.Cmd.EYE_READ_MAP, 107, worst, flags=R).encode(),
+                 "1.42 EYE_READ_MAP what 2 answer: header {samples 16382, 0, first 4, count 6, sample period 5000 ps, capture 118}, 6 CH1 codes, 6 CH2 codes")]
 
 
 def build_host_vectors_1_32() -> list[dict[str, Any]]:

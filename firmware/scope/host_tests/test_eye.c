@@ -10,6 +10,7 @@
 
 #include "eye_core.h"
 #include "test_util.h"
+#include <stdlib.h>
 
 static uint16_t map[EYE_W * EYE_H];
 static int16_t  work[EYE_MAX_SAMPLES];
@@ -3499,14 +3500,14 @@ static int rw_near(uint32_t ps, double ns, double tol)
 
 static void test_recw(void)
 {
-  static const double d1[8] = { 100, 200, 300, 148, 153, 53, 50, 100 };
+  static const double d1[8] = { 100, 200, 300, 100, 100, 200, 100, 100 };
   eye_quality q;
   eye_refl    rf;
   uint8_t     pk[EYE_QUALITY_LEN];
   uint32_t    i, k, n_off = 0, n_on = 0;
   int         tf;
 
-  T_EQ(EYE_QUALITY_LEN, 160);
+  T_EQ(EYE_QUALITY_LEN, 664);
   T_EQ(EYE_RW_MIN_N, 20);
 
   //Nothing yet: collecting, 20 pulses wanted, the table of the shown 2 Mb/s, nothing counted
@@ -3515,13 +3516,15 @@ static void test_recw(void)
   T_EQ(q.rw_state, EYE_RW_ST_COLLECT); T_EQ(q.rw_reason, EYE_RW_R_FEW); T_EQ(q.rw_n, 0);
   T_EQ(q.rw_table, EYE_RW_T_13); T_EQ(q.rw_lo_ns, 435); T_EQ(q.rw_hi_ns, 530); T_EQ(q.rw_ui_ps, 500000);
 
-  //(a) widths: single-bit pulses only (UI 100 samples = 500 ns at 5 ns; 0.5 <= width / UI < 1.5), rise 6 samples: width = dur - 1.8
+  //(a) widths: the single recessive bits only, told by the engine's bit recovery (a falling and the rising edge next to it, both on the run's grid,
+  //one bit apart; fw 0.4.19), whatever the measured width is. UI 100 samples = 500 ns at 5 ns; rise 6 samples: width = dur - 1.8 = 98.2 samples
   rw_start(2000000, EYE_PROBE_DIFF);
   eye_add_capture(&st, ch1, ch2, rw_pulses(d1, 8, 6.0, 2000.0), 5000, lut, lut);
-  T_EQ(st.rw_n, 4);                                                        //100, 148, 53, 100 count; 200, 300 (multi-bit), 153 (1.51 UI), 50 (0.48 UI) do not
-  T_TRUE(rw_near(st.rw_min, 256.0, 2.0));                                  //dur 53 -> 51.2 samples
-  T_TRUE(rw_near(st.rw_max, 731.0, 2.0));                                  //dur 148 -> 146.2 samples
-  T_TRUE(rw_near((uint32_t)(st.rw_sum / st.rw_n), (491.0 * 2 + 256.0 + 731.0) / 4.0, 2.0));
+  T_EQ(st.rw_n, 5);                                                        //the 100s count; 200, 300 (multi-bit) do not
+  T_EQ(st.rw_nr, 0);
+  T_TRUE(rw_near(st.rw_min, 491.0, 2.0));
+  T_TRUE(rw_near(st.rw_max, 491.0, 2.0));
+  T_TRUE(rw_near((uint32_t)(st.rw_sum / st.rw_n), 491.0, 2.0));
   eye_clear_counts(&st);                                                   //the counters take it back
   T_EQ(st.rw_n, 0); T_EQ(st.rw_sum, 0); T_EQ(st.rw_max, 0); T_EQ(st.rw_min, 0xFFFFFFFFu);
 
@@ -3681,16 +3684,34 @@ static void test_recw(void)
     T_TRUE(rw_near(st.rw_max, (100 - 0.3 * 6) * 5.0, 2.0));
   }
 
-  //(h) a pulse the record ends in is not counted; a record whose first two samples (the guard) hold the fall is not counted either, 0 guard counts it
+  //(h) a pulse the record ends in is not counted; a first pulse in the record-start guard (the fall at sample 1 -> 2) is not counted either, 0 guard
+  //counts it (7 pulses of 100 samples follow it); a pulse train with no bit grid (one lone pulse) has no bit recovery: not counted
   for(tf = 0; tf < 2; tf++)
   {
-    rw_knot k3[] = { { 0, 2000 }, { 1, 2000 }, { 2, 0 }, { 102, 0 }, { 108, 2000 }, { 400, 2000 } };
+    rw_knot k3[40];
+    int     nk = 0, j;
+
+    k3[nk].t = 0;   k3[nk++].mv = 2000;
+    k3[nk].t = 1;   k3[nk++].mv = 2000;
+    k3[nk].t = 2;   k3[nk++].mv = 0;
+    k3[nk].t = 102; k3[nk++].mv = 0;
+    k3[nk].t = 108; k3[nk++].mv = 2000;
+
+    for(j = 0; j < 7; j++)
+    {
+      double t = 500.0 + 400.0 * j;
+
+      k3[nk].t = t;        k3[nk++].mv = 2000;
+      k3[nk].t = t + 6;    k3[nk++].mv = 0;
+      k3[nk].t = t + 100;  k3[nk++].mv = 0;
+      k3[nk].t = t + 106;  k3[nk++].mv = 2000;
+    }
 
     rw_start(2000000, EYE_PROBE_DIFF);
     st.rec_guard = (uint8_t)(tf ? 0 : EYE_REC_GUARD);
-    rw_pwl(k3, 6, 500);
-    eye_add_capture(&st, ch1, ch2, 500, 5000, lut, lut);
-    T_EQ(st.rw_n, tf ? 1 : 0);
+    rw_pwl(k3, nk, 3500);
+    eye_add_capture(&st, ch1, ch2, 3500, 5000, lut, lut);
+    T_EQ(st.rw_n, tf ? 8 : 7);
   }
   {
     rw_knot k4[] = { { 0, 2000 }, { 300, 2000 }, { 306, 0 }, { 700, 0 } };
@@ -3746,6 +3767,358 @@ static void test_recw(void)
   T_EQ(pk[128], EYE_RW_ST_COLLECT); T_EQ(pk[130], EYE_RW_T_13); T_EQ(rw_rd32(pk + 132), 0); T_EQ(rw_rd32(pk + 148), 500000);
 }
 
+
+//----------------------------------------------------------------------------------------------------------------------------------
+// fw 0.4.19 (protocol 1.42): the field install check. No signal is N/A, the CAN_H / CAN_L levels and the common mode, the event log, the
+// worst record and the hints (docs/plans/canfd-eye-render.md chapter 24). Everything but the gate is information only.
+
+static int16_t lut_abs[256];                    //20 mV per code from 0 V: a real CAN_H / CAN_L pair fits (2.5 V +- 1 V)
+
+//One capture of two ACK-less frames (the data phase of a 500 kb/s / 8 Mb/s bus) as CAN_H / CAN_L: CAN_H = cm + VDiff / 2, CAN_L = cm - VDiff / 2
+//(cm: the common mode of the recessive state; cm_dom: the dominant one, the dominant bits shifted by it), `amp` = bus_amp, record time stamp now_ms
+static void line_capture(double cm, double cm_dom, double dom, uint32_t k, uint32_t seed, int swap)
+{
+  uint32_t i;
+  double   save = bus_amp;
+
+  memset(&bl, 0, sizeof(bl));
+  ack_frame(&bl, 400.0, 25.0, 0.0, seed);
+  ack_frame(&bl, 400.0, 25.0, 0.0, seed + 1);
+  bus_amp = dom;
+  render(&bl, (k % 3) * 1700.0, 16000, 6.0, 20.0, seed + 5);
+  bus_amp = save;
+
+  for(i = 0; i < 16000; i++)
+  {
+    double d = (double)v[i], c = cm + (cm_dom - cm) * (d > 0 ? (d > dom ? 1.0 : d / dom) : 0.0);
+    long   h = lround((c + d / 2.0) / 20.0), l = lround((c - d / 2.0) / 20.0);
+
+    ch1[i] = (uint8_t)((h < 1) ? 1 : (h > 254) ? 254 : h);
+    ch2[i] = (uint8_t)((l < 1) ? 1 : (l > 254) ? 254 : l);
+
+    if(swap)
+    {
+      uint8_t t = ch1[i];
+      ch1[i] = ch2[i];
+      ch2[i] = t;
+    }
+  }
+
+  st.now_ms = 1000 + 50 * k;
+  eye_add_capture(&st, ch1, ch2, 16000, 5000, lut_abs, lut_abs);
+}
+
+static void install_start(void)
+{
+  int c;
+
+  for(c = 0; c < 256; c++)
+    lut_abs[c] = (int16_t)(c * 20);
+
+  ack_start(1);
+}
+
+static int has_hint(const eye_quality *q, uint8_t code)
+{
+  uint32_t k;
+
+  for(k = 0; k < q->hint_n; k++)
+    if(q->hint[k] == code)
+      return 1;
+
+  return 0;
+}
+
+static void test_install_check(void)
+{
+  eye_quality q;
+  eye_refl    rf;
+  eye_event   ev;
+  uint8_t     body[EYE_QUALITY_LEN];
+  uint32_t    k, n;
+  const uint8_t *wr;
+
+  T_EQ(EYE_QUALITY_LEN, 664);
+  T_EQ(EYE_QUALITY_LEN_141, 160);
+
+  //A healthy bus: 2.5 V recessive, 3.5 / 1.5 V dominant (VDiff 2.0 V). All in range, no hint, no event, state OK
+  install_start();
+  for(k = 0; k < 14; k++)
+    line_capture(2500.0, 2500.0, 2000.0, k, 40 + k, 0);
+  eye_quality_get(&st, &q, &rf);
+  T_EQ(q.gate, EYE_QG_OK);
+  T_EQ(q.ln_state, EYE_LN_ST_OK);
+  T_EQ(q.ln_valid, EYE_LN_V_REC | EYE_LN_V_DOM);
+  T_EQ(q.ln_out, 0);
+  T_TRUE(abs(q.ln[EYE_LN_DOM][EYE_LN_LINE_H + EYE_LN_F_MEAN] - 3500) <= 30);
+  T_TRUE(abs(q.ln[EYE_LN_DOM][EYE_LN_LINE_L + EYE_LN_F_MEAN] - 1500) <= 30);
+  T_TRUE(abs(q.ln[EYE_LN_REC][EYE_LN_LINE_H + EYE_LN_F_MEAN] - 2500) <= 30);
+  T_TRUE(abs(q.ln[EYE_LN_REC][EYE_LN_LINE_L + EYE_LN_F_MEAN] - 2500) <= 30);
+  T_TRUE(abs(q.ln[EYE_LN_DOM][EYE_LN_LINE_CM + EYE_LN_F_MEAN] - 2500) <= 30);
+  //the percentiles are 20 mV bin centres: ordered up to one bin
+  T_TRUE(q.ln[EYE_LN_DOM][EYE_LN_LINE_H + EYE_LN_F_MIN] <= q.ln[EYE_LN_DOM][EYE_LN_LINE_H + EYE_LN_F_P5] + EYE_LN_BIN_MV);
+  T_TRUE(q.ln[EYE_LN_DOM][EYE_LN_LINE_H + EYE_LN_F_P5] <= q.ln[EYE_LN_DOM][EYE_LN_LINE_H + EYE_LN_F_MEAN] + EYE_LN_BIN_MV);
+  T_TRUE(q.ln[EYE_LN_DOM][EYE_LN_LINE_H + EYE_LN_F_MEAN] <= q.ln[EYE_LN_DOM][EYE_LN_LINE_H + EYE_LN_F_P95] + EYE_LN_BIN_MV);
+  T_TRUE(q.ln[EYE_LN_DOM][EYE_LN_LINE_H + EYE_LN_F_P95] <= q.ln[EYE_LN_DOM][EYE_LN_LINE_H + EYE_LN_F_MAX] + EYE_LN_BIN_MV);
+  T_EQ(q.hint_n, 0);
+  T_EQ(q.ev_total, 0);
+  T_EQ(q.ev_count, 0);
+  T_EQ(q.wr_valid, 0);
+
+  //The wire body: lengths, the hint and event header offsets, the log empty
+  eye_quality_pack(&st, body);
+  T_EQ(body[160], q.ln_state);
+  T_EQ(body[236], 0);
+  T_EQ(rw_rd32(body + 244), 0);
+
+  //One termination missing: the dominant VDiff rises to 3.0 V (CAN_H 4.0, CAN_L 1.0 V): the hint, the CAN_L level out of range, no verdict change
+  install_start();
+  for(k = 0; k < 14; k++)
+    line_capture(2500.0, 2500.0, 3000.0, k, 40 + k, 0);
+  eye_quality_get(&st, &q, &rf);
+  T_TRUE(has_hint(&q, EYE_HINT_TERM_HI));
+  T_TRUE(q.hint[0] <= EYE_HINT_TERM_HI || has_hint(&q, EYE_HINT_LEVEL));
+  T_TRUE(q.hint_n <= EYE_HINT_MAX);
+  T_EQ(q.ln_out, 0);                                      //CAN_H 4.0 V and CAN_L 1.0 V are both inside the ISO dominant ranges: the hint is the differential's
+
+  //A dominant common mode 1.0 V above the recessive one: CAN_L 2.5 V is above its range (2.25 V + the tolerance), CAN_H 4.5 V is at its limit
+  install_start();
+  for(k = 0; k < 14; k++)
+    line_capture(2500.0, 3500.0, 2000.0, k, 40 + k, 0);
+  eye_quality_get(&st, &q, &rf);
+  T_TRUE(q.ln_out & EYE_LN_OUT_L_DOM);
+  T_TRUE(!(q.ln_out & (EYE_LN_OUT_H_REC | EYE_LN_OUT_L_REC)));
+  T_TRUE(has_hint(&q, EYE_HINT_LEVEL));
+
+  //Heavy load / extra termination: 1.6 V
+  install_start();
+  for(k = 0; k < 14; k++)
+    line_capture(2500.0, 2500.0, 1600.0, k, 40 + k, 0);
+  eye_quality_get(&st, &q, &rf);
+  T_TRUE(has_hint(&q, EYE_HINT_LOAD_LO));
+  T_TRUE(!has_hint(&q, EYE_HINT_TERM_HI));
+
+  //Noise-free, but the common mode of the dominant bits 350 mV above the recessive one: the common mode hint (a shift, not a spread)
+  install_start();
+  for(k = 0; k < 14; k++)
+    line_capture(2500.0, 2850.0, 2000.0, k, 40 + k, 0);
+  eye_quality_get(&st, &q, &rf);
+  T_TRUE(has_hint(&q, EYE_HINT_CM));
+
+  //CH1 / CH2 swapped (CAN_H below CAN_L): the swap hint, and the dominant state never shows a level
+  install_start();
+  for(k = 0; k < 14; k++)
+    line_capture(2500.0, 2500.0, 2000.0, k, 40 + k, 1);
+  eye_quality_get(&st, &q, &rf);
+  T_TRUE(q.ln_swap > 0);
+  T_TRUE(has_hint(&q, EYE_HINT_SWAP) || (q.gate == EYE_QG_NOSIG));
+
+  //No signal: 31 flat records are not yet N/A, the 32nd closes the gate, a record with a signal opens it again
+  install_start();
+  for(k = 0; k < 14; k++)
+    line_capture(2500.0, 2500.0, 2000.0, k, 40 + k, 0);
+  T_EQ(st.ns_closed, 0);
+
+  for(k = 0; k < 16000; k++)
+    ch1[k] = ch2[k] = 125;
+  for(k = 0; k < EYE_NS_CLOSE - 1; k++)
+  {
+    st.now_ms = 3000 + 50 * k;
+    eye_add_capture(&st, ch1, ch2, 16000, 5000, lut_abs, lut_abs);
+  }
+  eye_quality_get(&st, &q, &rf);
+  T_TRUE(q.gate != EYE_QG_NOSIG);
+  st.now_ms = 3000 + 50 * k;
+  eye_add_capture(&st, ch1, ch2, 16000, 5000, lut_abs, lut_abs);
+  eye_quality_get(&st, &q, &rf);
+  T_EQ(q.gate, EYE_QG_NOSIG);
+  T_EQ(q.grade, EYE_Q_NONE);
+  T_EQ(q.decider, 0xFF);
+  T_TRUE(has_hint(&q, EYE_HINT_NOSIG));
+  T_EQ(q.hint[0], EYE_HINT_NOSIG);
+  T_TRUE(q.ev_total >= 1);                                //the gate closing after being open is an event
+  T_TRUE(eye_event_get(&st, 0, &ev));
+  T_TRUE(ev.kind & EYE_EV_NOSIG);
+  T_EQ(ev.capture, st.captures);
+
+  for(k = 0; k < 3; k++)                                  //still closed while there is no signal
+  {
+    st.now_ms = 9000 + 50 * k;
+    eye_add_capture(&st, ch1, ch2, 16000, 5000, lut_abs, lut_abs);
+  }
+  eye_quality_get(&st, &q, &rf);
+  T_EQ(q.gate, EYE_QG_NOSIG);
+  n = q.ev_total;
+  line_capture(2500.0, 2500.0, 2000.0, 20, 77, 0);       //the first record with a signal opens it
+  eye_quality_get(&st, &q, &rf);
+  T_TRUE(q.gate != EYE_QG_NOSIG);
+  T_EQ(q.ev_total, n);                                    //opening is not an event
+
+  //A bus that was never alive: the gate closes but without the event (nothing was lost)
+  install_start();
+  for(k = 0; k < 16000; k++)
+    ch1[k] = ch2[k] = 125;
+  for(k = 0; k < EYE_NS_CLOSE + 4; k++)
+  {
+    st.now_ms = 1000 + 50 * k;
+    eye_add_capture(&st, ch1, ch2, 16000, 5000, lut_abs, lut_abs);
+  }
+  eye_quality_get(&st, &q, &rf);
+  T_EQ(q.gate, EYE_QG_NOSIG);
+  T_EQ(q.ev_total, 0);
+
+  //The event log: an abrupt level change (the dominant VDiff 2.0 -> 1.4 V, 600 mV) after a clean history is an event with the time since the start
+  install_start();
+  for(k = 0; k < 14; k++)
+    line_capture(2500.0, 2500.0, 2000.0, k, 40 + k, 0);
+  line_capture(2500.0, 2500.0, 1400.0, 14, 90, 0);
+  eye_quality_get(&st, &q, &rf);
+  T_EQ(q.ev_total, 1);
+  T_EQ(q.ev_count, 1);
+  T_TRUE(eye_event_get(&st, 0, &ev));
+  T_TRUE(ev.kind & EYE_EV_LEVEL);
+  T_EQ(ev.t_ms, 50 * 14);                                 //time since the first capture (the record is relative to it)
+  T_EQ(ev.capture, st.captures);
+  T_TRUE(ev.valid & EYE_EV_V_DOM);
+  T_TRUE(abs(ev.dom_mv - 1400) <= 40);
+  T_TRUE(abs(ev.cm_mv - 2500) <= 40);
+  T_EQ(q.ev_first_ms, 50 * 14);
+  T_EQ(q.ev_last_ms, 50 * 14);
+  T_TRUE(has_hint(&q, EYE_HINT_EVENTS));
+  T_TRUE(!eye_event_get(&st, 1, &ev));
+
+  //The ring keeps EYE_EV_N, newest first, the total keeps counting; first and last times stay
+  for(k = 15; k < 15 + 40; k++)
+    line_capture(2500.0, 2500.0, (k & 1) ? 1400.0 : 2000.0, k, 90 + k, 0);
+  eye_quality_get(&st, &q, &rf);
+  T_TRUE(q.ev_total > EYE_EV_N);
+  T_EQ(q.ev_count, EYE_EV_N);
+  T_EQ(q.ev_first_ms, 50 * 14);
+  T_TRUE(q.ev_last_ms > q.ev_first_ms);
+  T_TRUE(eye_event_get(&st, 0, &ev));
+  T_EQ(ev.t_ms, q.ev_last_ms);
+  {
+    eye_event e1;
+    T_TRUE(eye_event_get(&st, 1, &e1));
+    T_TRUE(e1.t_ms < ev.t_ms);
+    T_TRUE(e1.capture < ev.capture);
+    T_TRUE(!eye_event_get(&st, EYE_EV_N, &e1));
+  }
+
+  //The wire: the event ring from byte 280, 24 bytes per event, newest first
+  eye_quality_pack(&st, body);
+  T_EQ(rw_rd32(body + 244), q.ev_total);
+  T_EQ(rw_rd32(body + 248), q.ev_first_ms);
+  T_EQ(rw_rd32(body + 252), q.ev_last_ms);
+  T_EQ(rw_rd32(body + 280), ev.t_ms);
+  T_EQ(rw_rd32(body + 284), ev.capture);
+  T_EQ(body[236], q.hint_n);
+
+  //The counters' reset empties the log, the lines and the gate
+  eye_clear_counts(&st);
+  eye_quality_get(&st, &q, &rf);
+  T_EQ(q.ev_total, 0);
+  T_EQ(q.ev_count, 0);
+  T_EQ(q.wr_valid, 0);
+  T_EQ(q.ln_valid, 0);
+  T_EQ(q.ln_state, EYE_LN_ST_COLLECT);
+  T_EQ(st.ns_closed, 0);
+  T_EQ(q.hint_n, 0);
+  T_TRUE(eye_worst_record(&st, 0, &n) == NULL);
+
+  //The worst record: kept only with mask hits (the capture with the most), the raw codes of that capture
+  {
+    eye_cfg c;
+    uint32_t h1, h2;
+    int      at;
+
+    lut_init();
+    eye_cfg_defaults(&c, EYE_PROBE_DIFF);
+    c.nominal_bps = 1000000;
+    c.data_bps    = 4000000;
+    c.auto_status = EYE_AUTO_PRESET | EYE_AUTO_LEVELS;
+    c.flags      |= EYE_FLAG_AUTO_OFF;
+    start(&c);
+    st.ack_filter = 0;
+
+    for(k = 0; k < 4; k++)                                 //clean records: no hits, no worst record
+    {
+      make_frames(200.0, 50.0, 21 + k);
+      render(&bl, 0, 16000, 6.0, 20.0, 5 + k);
+      st.now_ms = 1000 + 50 * k;
+      eye_add_capture(&st, ch1, ch2, 16000, 5000, lut, lut);
+    }
+    eye_quality_get(&st, &q, &rf);
+    T_TRUE((q.gate == EYE_QG_OK) || (q.gate == EYE_QG_FEW));         //the log is kept while the quality is judged or still collecting
+    T_EQ(q.wr_valid, 0);
+    T_TRUE(eye_worst_record(&st, 0, &n) == NULL);
+
+    //one record with a 700 mV glitch of 10 samples in a dominant nominal bit (as test_glitch_and_verdicts)
+    make_frames(200.0, 50.0, 21);
+    render(&bl, 0, 16000, 6.0, 20.0, 5);
+    for(at = 3200; at < 16000; at++)
+      if(ch1[at] > 200)
+        break;
+    for(k = (uint32_t)at + 150; k < (uint32_t)at + 160; k++)
+      ch1[k] = (uint8_t)(128 + 700 / 20);
+    st.now_ms = 1000 + 50 * 4;
+    eye_add_capture(&st, ch1, ch2, 16000, 5000, lut, lut);
+    h1 = st.cap_hits;
+    eye_quality_get(&st, &q, &rf);
+    T_TRUE(h1 > 0);
+    T_EQ(q.wr_valid, 1);
+    T_EQ(q.wr_hits, h1);
+    T_EQ(q.wr_capture, st.captures);
+    T_EQ(q.wr_n, 16000);
+    T_EQ(q.wr_ps, 5000);
+    T_EQ(q.wr_t_ms, 200);
+    T_EQ(q.ev_total, 1);
+    T_TRUE(eye_event_get(&st, 0, &ev));
+    T_TRUE(ev.kind & EYE_EV_HITS);
+    T_EQ(ev.hits, h1);
+    T_EQ(ev.t_ms, 200);
+    T_TRUE(ev.valid & EYE_EV_V_MARGIN);
+    T_TRUE(ev.margin_pct < 0);                             //the capture's smallest margin: hits
+    wr = eye_worst_record(&st, 0, &n);
+    T_TRUE(wr != NULL);
+    T_EQ(n, 16000);
+    T_EQ(memcmp(wr, ch1, 16000), 0);
+    wr = eye_worst_record(&st, 1, &n);
+    T_EQ(memcmp(wr, ch2, 16000), 0);
+    T_TRUE(eye_worst_record(&st, 2, &n) == NULL);
+
+    //a later clean record does not replace it; one with fewer hits neither; one with more does
+    make_frames(200.0, 50.0, 25);
+    render(&bl, 0, 16000, 6.0, 20.0, 9);
+    st.now_ms = 1000 + 50 * 5;
+    eye_add_capture(&st, ch1, ch2, 16000, 5000, lut, lut);
+    eye_quality_get(&st, &q, &rf);
+    T_EQ(q.wr_hits, h1);
+    T_EQ(q.wr_capture, 5);
+
+    make_frames(200.0, 50.0, 21);
+    render(&bl, 0, 16000, 6.0, 20.0, 5);
+    for(k = (uint32_t)at + 150; k < (uint32_t)at + 160; k++)
+      ch1[k] = (uint8_t)(128 + 700 / 20);
+    for(k = (uint32_t)at + 350; k < (uint32_t)at + 360; k++)
+      ch1[k] = 128;                                        //the next dominant bit is 200 samples later: a second, deeper glitch
+    st.now_ms = 1000 + 50 * 6;
+    eye_add_capture(&st, ch1, ch2, 16000, 5000, lut, lut);
+    h2 = st.cap_hits;
+    eye_quality_get(&st, &q, &rf);
+    printf("  worst record: first capture %u hits, a later one %u hits (kept %u at capture %u)\n", h1, h2, q.wr_hits, q.wr_capture);
+    T_TRUE(q.wr_hits == ((h2 > h1) ? h2 : h1));
+    T_EQ(q.wr_capture, (h2 > h1) ? 7 : 5);                 //equal hits keep the first
+    T_TRUE(q.ev_total >= 2);
+
+    //the reset empties it
+    eye_clear_counts(&st);
+    eye_quality_get(&st, &q, &rf);
+    T_EQ(q.wr_valid, 0);
+    T_TRUE(eye_worst_record(&st, 0, &n) == NULL);
+  }
+}
+
 int main(void)
 {
   printf("test_eye: map %u B, work %u B, edges %u B, cols %u B, state %u B\n", (unsigned)EYE_MEM_MAP,
@@ -3790,6 +4163,7 @@ int main(void)
   test_quality_gate();
   test_rec_guard();
   test_recw();
+  test_install_check();
 
   return t_report("test_eye");
 }

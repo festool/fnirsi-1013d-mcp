@@ -867,6 +867,7 @@ class Scope:
         q.ack_known = int(self.has_eye_ack_filter)
         q.mask_known = int(self.has_eye_mask_mode)
         q.rw_known = int(self.has_eye_recwidth)   # before 1.41 the body is 128 bytes: the recessive bit width is not there
+        q.ln_known = int(self.has_eye_install_check)   # before 1.42 the body ends at byte 159: no line levels, events or hints
         if not q.mask_known:   # before 1.40: byte 22 of the reflection blocks is 0 and means nothing; the distance is always read
             for r in q.refl:
                 r.dist_ok = 1
@@ -878,16 +879,30 @@ class Scope:
         return self.has_eye and self.info.proto_minor >= P.RECWIDTH_MINOR
 
     @property
+    def has_eye_install_check(self) -> bool:
+        """Protocol 1.42 (fw 0.4.19): the quality body (664 bytes) carries the line levels and common mode, the event log and the install-check hints;
+        EYE_READ_MAP what 2 reads the worst capture's raw record; EYE_SET_QUALITY overlay 2 shows page 2."""
+        return self.has_eye and self.info.proto_minor >= P.INSTALL_CHECK_MINOR
+
+    def eye_worst_capture(self, first: int = 0, count: int = 0) -> dict[str, Any]:
+        """EYE_READ_MAP what 2 (1.42): the worst capture's raw record (the event log's capture with the most mask hits), ``count`` samples from
+        ``first`` (0: all); {"samples" (in the record, 0 when none is kept), "first", "count", "sample_ps", "capture", "ch1", "ch2" (uint8 codes)}."""
+        self._need_eye("EYE_READ_MAP")
+        if not self.has_eye_install_check:
+            raise ScopeError(f"the worst capture needs protocol 1.{P.INSTALL_CHECK_MINOR} (fw 0.4.19); this firmware speaks 1.{self.info.proto_minor}")
+        return EYE.unpack_worst(self._req(P.Cmd.EYE_READ_MAP, EYE.MAP_REQ.pack(2, 0, first, count, 0)))
+
+    @property
     def has_eye_mask_mode(self) -> bool:
         """Protocol 1.40 (fw 0.4.16): the mask mode (ISO Fixed / Auto-Track), the reference margins, the distance-valid byte."""
         return self.has_eye and self.info.proto_minor >= P.MASK_MODE_MINOR
 
-    def eye_set_quality(self, overlay: bool | None = None, metric: int | None = None, good: int | None = None,
+    def eye_set_quality(self, overlay: bool | int | None = None, metric: int | None = None, good: int | None = None,
                         warn: int | None = None, defaults: bool = False, ack_filter: bool | None = None) -> EYE.EyeQuality:
         """EYE_SET_QUALITY (1.38): the overlay on / off, one criterion by hand (``metric`` ``canfd_eye.QM_*`` with ``good``
         and ``warn`` in its unit: %, per mille of the UI, per mille of the swing), and / or the criteria back to the table
         (``defaults``, applied first); 1.39 (fw 0.4.14): ``ack_filter`` turns the ACK edge filter on / off (a change clears
-        the map and the counters). Nothing is saved to the card. Returns the quality body afterwards."""
+        the map and the counters); 1.42 (fw 0.4.19): ``overlay`` 0 off, 1 (or True) page 1, 2 page 2 "Install check". Nothing is saved to the card. Returns the quality body afterwards."""
         self._need_eye_quality("EYE_SET_QUALITY")
         mask = (EYE.QS_OVERLAY if overlay is not None else 0) | (EYE.QS_DEFAULTS if defaults else 0)
         if ack_filter is not None:
@@ -899,7 +914,10 @@ class Scope:
             if metric is None or good is None or warn is None:
                 raise ScopeError("a criterion needs metric, good and warn together")
             mask |= EYE.QS_CRITERION
-        body = EYE.pack_quality_set(mask, int(bool(overlay)), metric or 0, good or 0, warn or 0, int(bool(ack_filter)))
+        if overlay is not None and int(overlay) > 1 and not self.has_eye_install_check:
+            raise ScopeError(f"overlay page {int(overlay)} needs protocol 1.{P.INSTALL_CHECK_MINOR} (fw 0.4.19); this firmware speaks "
+                             f"1.{self.info.proto_minor}")
+        body = EYE.pack_quality_set(mask, int(overlay) if overlay is not None else 0, metric or 0, good or 0, warn or 0, int(bool(ack_filter)))
         return self._ack_known(EYE.EyeQuality.unpack(self._req(P.Cmd.EYE_SET_QUALITY, body)))
 
     def capture_info(self, kept: bool = False) -> P.CaptureInfo:

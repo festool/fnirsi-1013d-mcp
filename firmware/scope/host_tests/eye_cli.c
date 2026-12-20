@@ -14,9 +14,11 @@
 //         u32 sk, u64 sd (EYE_RATE_N of them)
 // fw 0.4.15: the argument "noguard" turns the record-start guard (EYE_REC_GUARD) off (it is on otherwise)
 // fw 0.4.14: the argument "nofilter" turns the ACK edge filter off (it is on otherwise); the argument "acks" ends the plain output with u32 ack_edges, u32 ack_hits
-// fw 0.4.13: the argument "quality" (with or instead of "hand") writes only the signal quality after the captures: the 128-byte
+// fw 0.4.13: the argument "quality" (with or instead of "hand") writes only the signal quality after the captures: the 664-byte
 //         body (eye_quality_pack), the edge histograms (2 x EYE_REFL_W x EYE_REFL_BINS bytes), u32 refl_n[2], i16 lvl_lo, i16
 //         lvl_hi, u8 lvl_ok, u8 q_prev[EYE_QM_N] (3 + 4 + 2 bytes), then the final 64-byte CFG body
+// fw 0.4.19: the body is 664 bytes (EYE_QUALITY_LEN: line levels, hints, event log); the capture i is given eye_state.now_ms = 1000 + 50 i;
+//         the quality output ends with the worst capture's raw record: u16 n (0 when none), ch1[n], ch2[n]
 
 #include <stdio.h>
 #include <stdint.h>
@@ -100,6 +102,7 @@ int main(int argc, char **argv)
       return 2;
     }
 
+    s.now_ms = 1000 + 50 * i;                     //fw 0.4.19: the event log's clock (the Python helpers use the same)
     eye_add_capture(&s, ch1, ch2, n, ps, lut1, lut2);
   }
 
@@ -119,6 +122,12 @@ int main(int argc, char **argv)
       fwrite(s.q_prev, 1, EYE_QM_N, stdout);
       eye_cfg_pack(&s.cfg, cfg);
       fwrite(cfg, 1, sizeof(cfg), stdout);
+      wr16(s.wr_valid ? s.wr_n : 0);              //fw 0.4.19: the worst capture's raw record: u16 n, ch1[n], ch2[n]
+      if(s.wr_valid)
+      {
+        fwrite(s.wr_ch[0], 1, s.wr_n, stdout);
+        fwrite(s.wr_ch[1], 1, s.wr_n, stdout);
+      }
       return 0;
     }
 

@@ -50,7 +50,8 @@ def _py(cfg, caps, ps, l1, l2, filt: bool) -> E.EyeEngine:
     eng = E.EyeEngine(dataclasses.replace(cfg))
     eng.state = E.ST_RUNNING
     eng.ack_filter = int(filt)
-    for a, b in caps:
+    for i, (a, b) in enumerate(caps):
+        eng.now_ms = 1000 + 50 * i   # the clock eye_cli uses (fw 0.4.19 event log)
         eng.add_capture(a, b, ps, l1, l2)
     return eng
 

@@ -1326,7 +1326,7 @@ void pc_hal_eye_quality_set(uint32_t mask, uint8_t overlay, uint8_t metric, int1
   if(mask & EYE_QS_CRITERION)
     eye_qcrit_set(e, metric, good, warn);
   if(mask & EYE_QS_OVERLAY)
-    e->q_overlay = overlay ? 1 : 0;
+    e->q_overlay = (overlay > 2) ? 2 : overlay;      //1.42: 0 off, 1 page 1, 2 page 2
   if((mask & EYE_QS_FILTER) && ((filter ? 1 : 0) != e->ack_filter))
   {
     e->ack_filter = filter ? 1 : 0;

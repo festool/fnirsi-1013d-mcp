@@ -249,10 +249,103 @@
 #define EYE_QG_RATE        4          //N/A: the bit rate does not match the bus (rate fit failed, or the data rate was not confirmed)
 #define EYE_QG_NODATA      5          //N/A: the data phase was asked for and Auto setup saw too few data edges
 #define EYE_QG_CLIP        6          //N/A: samples outside the display range or at the ADC's end codes
-#define EYE_QG_N           7
+#define EYE_QG_NOSIG       7          //fw 0.4.19, N/A: no signal (EYE_NS_CLOSE captures in a row without edges or below the swing floor); the first reason
+#define EYE_QG_N           8
 #define EYE_Q_GATE_WFM     10         //fewer tested waveforms: COLLECTING (between this and EYE_Q_MIN_WFM: provisional)
 #define EYE_Q_GATE_HOLD    5          //captures a clip warning keeps the gate shut
 #define EYE_Q_GATE_RATE_N  3          //captures in a row with a rate-fit warning before the gate shuts (one odd run is not a mismatch)
+//fw 0.4.19 (protocol 1.42), the no-signal gate (docs/plans/canfd-eye-render.md section 24). A capture "has a signal" when it holds at least 2 edges
+//and its excursion (max - min of the probe's mV, the guard samples left out) reaches the floor: 900 mV on the differential probe (the receiver's
+//dominant threshold, ISO 11898-2:2016 Table 8: a record that never reaches it holds no dominant bit), 400 mV single-ended [fw]. EYE_NS_CLOSE
+//captures without a signal in a row (the count of the "No edges" warning, EYE_NOEDGE_CAPS) shut the gate, the first capture with a signal opens it.
+//Healthy bench sets: at most 1 capture in a row without; the dead bus (noise 0.03 .. 0.14 V) none with. Never touches a counter, the verdict or a value.
+#define EYE_NS_SWING_DIFF_MV 900
+#define EYE_NS_SWING_SE_MV   400
+#define EYE_NS_CLOSE         32
+//fw 0.4.19, CAN_H (CH1) and CAN_L (CH2) levels and the common mode (H + L) / 2, per state of VDiff, INFORMATION ONLY (differential probe only).
+//A sample's state: dominant at or above EYE_LN_DOM_MV, recessive within EYE_LN_REC_LO_MV .. EYE_LN_REC_HI_MV, swapped (CAN_H below CAN_L) at or
+//below EYE_LN_NEG_MV (ISO 11898-2:2016 Table 8 thresholds 0.9 / 0.5 V). Only samples of a run of one state, further than a guard (a quarter of the
+//shown bit, at least EYE_LN_GUARD_MIN samples) from either end of the run, count: the edges and the ringing after them are left out; a sample at an
+//ADC end code (0 / 255) on either channel too. Per state: count, sums of H, L and H + L (mV), extremes and 20 mV histograms (the p5 / p95).
+#define EYE_LN_DOM_MV      900
+#define EYE_LN_REC_HI_MV   500
+#define EYE_LN_REC_LO_MV   (-500)
+#define EYE_LN_NEG_MV      (-900)
+#define EYE_LN_MIN_N       256        //settled samples of a state before its values are shown
+#define EYE_LN_BIN_MV      20
+#define EYE_LN_BINS        256
+#define EYE_LN_GUARD_MIN   2
+#define EYE_LN_REC         0          //state index
+#define EYE_LN_DOM         1
+#define EYE_LN_ST_COLLECT  0          //ln_state
+#define EYE_LN_ST_OK       1
+#define EYE_LN_ST_NA       2
+#define EYE_LN_R_NONE      0          //ln_reason
+#define EYE_LN_R_FEW       1
+#define EYE_LN_R_SINGLE    2
+#define EYE_LN_V_REC       0x01       //ln_valid: the state has EYE_LN_MIN_N settled samples
+#define EYE_LN_V_DOM       0x02
+//The ISO 11898-2:2016 ranges (Table 5: recessive CAN_H and CAN_L 2.0 .. 3.0 V; Table 2 at RL 50 .. 65 ohm: dominant CAN_H 2.75 .. 4.5 V, CAN_L 0.5 ..
+//2.25 V) and the tolerance the instrument's absolute accuracy asks for [fw]: a mean within EYE_LN_TOL_MV of a range counts as inside it
+#define EYE_LN_ISO_REC_LO  2000
+#define EYE_LN_ISO_REC_HI  3000
+#define EYE_LN_ISO_HDOM_LO 2750
+#define EYE_LN_ISO_HDOM_HI 4500
+#define EYE_LN_ISO_LDOM_LO 500
+#define EYE_LN_ISO_LDOM_HI 2250
+#define EYE_LN_TOL_MV      100
+#define EYE_LN_OUT_H_REC   0x01       //ln_out: a mean outside its range by more than the tolerance
+#define EYE_LN_OUT_L_REC   0x02
+#define EYE_LN_OUT_H_DOM   0x04
+#define EYE_LN_OUT_L_DOM   0x08
+//Per state on the wire / in eye_quality.ln[state][]: for H, L and CM (5 each): mean, min, max, p5, p95 (mV); index = 5 x line + EYE_LN_F_*
+#define EYE_LN_F_MEAN      0
+#define EYE_LN_F_MIN       1
+#define EYE_LN_F_MAX       2
+#define EYE_LN_F_P5        3
+#define EYE_LN_F_P95       4
+#define EYE_LN_LINE_H      0
+#define EYE_LN_LINE_L      5
+#define EYE_LN_LINE_CM     10
+#define EYE_LN_FIELDS      15
+//fw 0.4.19, the event log (information only): a capture with mask hits, the no-signal gate shutting after a signal was seen, or an abrupt level
+//change (the dominant differential or a common mode off the reference by EYE_EV_STEP_MV; the reference is everything counted before, needs
+//EYE_EV_REF_N reference and EYE_EV_CAP_N own settled samples) is one event in a ring of EYE_EV_N, newest first; only while the gate is ok or
+//collecting. The worst capture (most hits) keeps its raw record (EYE_MAX_SAMPLES x 2 codes). Times are ms from the first capture after the reset
+//(eye_state.now_ms, the caller's tick). The capture's smallest mask scale starts at EYE_EV_SCALE_START (twice the mask: the margin shows at most +100 %).
+#define EYE_EV_N           16
+#define EYE_EV_HITS        0x01       //eye_event.kind
+#define EYE_EV_NOSIG       0x02
+#define EYE_EV_LEVEL       0x04
+#define EYE_EV_STEP_MV     250
+#define EYE_EV_REF_N       4096
+#define EYE_EV_CAP_N       64
+#define EYE_EV_SCALE_START 2000
+#define EYE_EV_V_MARGIN    0x01       //eye_event.valid
+#define EYE_EV_V_DOM       0x02
+#define EYE_EV_V_REC       0x04
+#define EYE_EV_V_CM        0x08
+//fw 0.4.19, the install-check hints: codes, most severe first (the order of the codes), at most EYE_HINT_MAX; pointers, never a verdict
+//(docs/plans/canfd-eye-render.md section 24: every threshold with its source tag)
+#define EYE_HINT_NONE      0
+#define EYE_HINT_NOSIG     1          //gate: no signal
+#define EYE_HINT_RATE      2          //gate: rate mismatch / no data phase
+#define EYE_HINT_SWAP      3          //CAN_H below CAN_L in the dominant state: probes or lines swapped
+#define EYE_HINT_LEVEL     4          //a line level outside its ISO range (eye_quality.ln_out says which)
+#define EYE_HINT_TERM_HI   5          //dominant differential at or above EYE_HINT_TERM_HI_MV: a termination missing
+#define EYE_HINT_LOAD_LO   6          //dominant differential below EYE_HINT_LOAD_LO_MV: extra termination / heavy load
+#define EYE_HINT_CM        7          //common-mode noise (spread) or an offset between the states
+#define EYE_HINT_REFL      8          //a reflection step (stub or long line)
+#define EYE_HINT_EVENTS    9          //events logged: the fault comes and goes
+#define EYE_HINT_N         10
+#define EYE_HINT_MAX       4
+#define EYE_HINT_TERM_HI_MV 2700      //[meas] midway between 2.38 V (two terminations) and 2.97 V (one removed); ISO 2016 Table 2 upper limit 3.0 V at 50 .. 65 ohm
+#define EYE_HINT_LOAD_LO_MV 2000      //[2016] Table 2 nominal 2.0 V (minimum 1.5 V = EYE_HINT_LOAD_MIN_MV)
+#define EYE_HINT_LOAD_MIN_MV 1500
+#define EYE_HINT_CM_SPREAD_MV 200     //[meas] healthy bench sets 40 .. 100 mV (p5 .. p95), the noisy set 300 mV
+#define EYE_HINT_CM_SHIFT_MV 250      //[meas] healthy sets: the two states' common modes within 60 mV
+#define EYE_HINT_REFL_MIN_PM 100      //[fw] the first step at least a tenth of the swing (a smaller one is the profile's noise)
+#define EYE_HINT_REFL_MIN_DM 30       //[meas] at 2 Mb/s and below the estimated distance at least 3.0 m (the 1.52 m line shows 1.5 m)
 //Acquisition preset (pc_cmds.c pc_eye_ctrl): 200 MS/s (time/div index 28, 500 ns/div), filter off, the longest
 //record, a short pretrigger, Auto trigger mode (records keep coming without traffic or with a wrong level: the eye
 //aligns on its own clock, not on the trigger), the trigger channel's dominant edge, RUN
@@ -359,7 +452,8 @@ typedef struct
   int32_t  t;                       //crossing time, Q16 samples
   uint8_t  pol;                     //1 rising (to the high state), 0 falling
   uint8_t  cls;                     //class of the interval to the next edge (EYE_C_*)
-  uint16_t use;                     //1: on the run's bit grid (fit and fold), 0: skipped (a glitch's edges)
+  uint8_t  use;                     //1: on the run's bit grid (fit and fold), 0: skipped (a glitch's edges)
+  uint8_t  k1;                      //fw 0.4.19: a rising edge one bit after the falling edge before it, both on the grid (the bit recovery's one-bit recessive run)
 } eye_edge;
 
 typedef struct
@@ -406,7 +500,46 @@ typedef struct
   uint32_t rw_min_ps, rw_mean_ps, rw_max_ps;
   uint32_t rw_ui_ps;                //the shown UI the pulses were sorted by
   uint16_t rw_lo_ns, rw_hi_ns;      //the table's range (0 without a table)
+  uint32_t rw_nr;                   //fw 0.4.19 (wire byte 156): single recessive bits whose VDiff never fell below EYE_RW_LO_MV (did not reach recessive)
+  //fw 0.4.19 (protocol 1.42), information only: the CAN_H / CAN_L levels and the common mode (wire bytes 160..235)
+  uint8_t  ln_state;                //EYE_LN_ST_*
+  uint8_t  ln_reason;               //EYE_LN_R_*
+  uint8_t  ln_valid;                //EYE_LN_V_*
+  uint8_t  ln_out;                  //EYE_LN_OUT_*
+  uint32_t ln_n[2];                 //settled samples [recessive, dominant]
+  uint32_t ln_swap;                 //settled samples with CAN_H more than 0.9 V below CAN_L
+  int16_t  ln[2][EYE_LN_FIELDS];    //[state][EYE_LN_LINE_* + EYE_LN_F_*], mV
+  //the hints (wire 236..243) and the event log header (244..279) and the worst record's header
+  uint8_t  hint_n;
+  uint8_t  hint[EYE_HINT_MAX];
+  uint32_t ev_total, ev_first_ms, ev_last_ms, ev_now_ms;
+  uint8_t  ev_count;
+  uint8_t  wr_valid;
+  uint16_t wr_n;
+  uint32_t wr_hits, wr_capture, wr_ps, wr_t_ms;
 } eye_quality;
+
+//One event of the log (wire: 24 bytes, docs/protocol.md row 85)
+typedef struct
+{
+  uint32_t t_ms;                    //since the first capture after the reset
+  uint32_t capture;                 //eye_state.captures at the event
+  uint32_t hits;                    //mask / limit hits in that capture
+  int16_t  margin_pct;              //the capture's smallest mask margin (valid EYE_EV_V_MARGIN), at most +100
+  int16_t  dom_mv, rec_mv;          //the capture's mean dominant / recessive VDiff (valid EYE_EV_V_DOM / V_REC)
+  int16_t  cm_mv;                   //its common mode, the dominant one when that was measured (valid EYE_EV_V_CM)
+  uint8_t  kind;                    //EYE_EV_*
+  uint8_t  valid;                   //EYE_EV_V_*
+} eye_event;
+
+//The statistics of one state of VDiff (see EYE_LN_*)
+typedef struct
+{
+  uint32_t n;
+  int64_t  sh, sl, ss;              //sums of CAN_H, CAN_L, CAN_H + CAN_L (mV)
+  int32_t  hmin, hmax, lmin, lmax, smin, smax;
+  uint32_t hh[EYE_LN_BINS], hl[EYE_LN_BINS], hs[EYE_LN_BINS];   //20 mV bins of H and L, 40 mV bins of H + L
+} eye_ln;
 
 //The edge shape, read from the histograms (eye_refl_read): index 0 = Rec -> Dom, 1 = Dom -> Rec. Information only.
 typedef struct
@@ -514,6 +647,28 @@ typedef struct
   //fw 0.4.17: the recessive bit width accumulator (cleared with the counters): pulses, smallest, largest (ps), sum (ps)
   uint32_t rw_n, rw_min, rw_max;
   uint64_t rw_sum;
+  uint32_t rw_nr;                   //fw 0.4.19: single recessive bits that did not reach recessive
+
+  //fw 0.4.19: the caller's millisecond tick at the capture (eye_view.c: timer0ticks; a host test sets it); the event log's clock
+  uint32_t now_ms;
+  //the no-signal gate (cleared with the counters): captures in a row without a signal, the gate is shut, a signal was seen, this capture shut it
+  uint8_t  ns_run, ns_closed, ns_seen, ns_edge;
+  //this capture's smallest mask scale (permille; EYE_EV_SCALE_START at the start of a capture), the CAN_H / CAN_L statistics per state (EYE_LN_REC /
+  //EYE_LN_DOM), settled samples with CAN_H below CAN_L, and this capture's own sums per state (for the event log)
+  uint16_t cap_scale_pm;
+  eye_ln   ln[2];
+  uint32_t ln_swap;
+  uint32_t ln_cap_n[2];
+  int64_t  ln_cap_sh[2], ln_cap_sl[2], ln_cap_ss[2];
+  //the event log: the zero of its clock, the totals, the ring (newest first) and the worst capture's raw record
+  uint8_t  ev_t0_set;
+  uint32_t ev_t0, ev_total, ev_first_ms, ev_last_ms, ev_now_ms;
+  uint8_t  ev_count;
+  eye_event ev_ring[EYE_EV_N];
+  uint8_t  wr_valid;
+  uint16_t wr_n;
+  uint32_t wr_hits, wr_capture, wr_ps, wr_t_ms;
+  uint8_t  wr_ch[2][EYE_MAX_SAMPLES];
 } eye_state;
 
 typedef struct
@@ -683,7 +838,8 @@ void     eye_result_pack(const eye_result *r, uint8_t *p);
 //table of eye_qcrit_default for the rate shown, or the pair set by hand), each with a hysteresis against its last grade, the
 //grade is the worst of them and the metric that decides is named. Display only: nothing here changes a counter, the verdict or
 //the map. eye_quality_get adds the edge shape read from the histograms; eye_quality_pack is the wire body (160 bytes from 1.41, 128 before).
-#define EYE_QUALITY_LEN    160       //fw 0.4.17 (protocol 1.41): bytes 128..159 are the recessive bit width; 1.38 .. 1.40 answered 128
+#define EYE_QUALITY_LEN    664       //fw 0.4.19 (protocol 1.42): bytes 160..663 the line levels, hints, event log (row 85); 1.41 answered 160 (128..159 the recessive bit width), 1.38 .. 1.40 128
+#define EYE_QUALITY_LEN_141 160
 #define EYE_QSET_LEN       16
 #define EYE_QS_OVERLAY     0x01       //SET_QUALITY mask bits: the overlay on / off, one criterion, all criteria back to the table
 #define EYE_QS_CRITERION   0x02
@@ -700,6 +856,11 @@ void     eye_quality_update(eye_state *s);
 void     eye_refl_read(const eye_state *s, eye_refl *r);
 void     eye_quality_get(const eye_state *s, eye_quality *q, eye_refl *r);
 void     eye_quality_pack(const eye_state *s, uint8_t *p);                                 //EYE_QUALITY_LEN bytes
+//fw 0.4.19: the install-check hints of a quality body (q.gate, the line statistics, ev_total) and its edge shape (Rec -> Dom): codes, most severe first
+uint8_t  eye_hints(const eye_quality *q, const eye_refl *r, uint8_t *out);                 //returns the count (at most EYE_HINT_MAX)
+//The event ring: entry k (0 = newest), 0 when there is none; the worst capture's raw record: the codes of channel ch (0 CH1, 1 CH2), NULL when none is kept
+int      eye_event_get(const eye_state *s, uint32_t k, eye_event *e);
+const uint8_t *eye_worst_record(const eye_state *s, uint32_t ch, uint32_t *n);
 
 //Mask outline for drawing: up to 6 vertices in map coordinates x Q4 (x 0 .. EYE_W x 16, y 0 .. EYE_H x 16), the
 //vertices of the copy centred in the shown UI (0 .. 1 UI). Returns the vertex count (0: no mask).

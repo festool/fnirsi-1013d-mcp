@@ -16,7 +16,7 @@
 #define PC_MAGIC0                 0xA5
 #define PC_MAGIC1                 0x13
 #define PC_PROTO_MAJOR            1
-#define PC_PROTO_MINOR            41   //1.1: GET_STATUS pass times (fw 0.1.1); 1.2: GET_LINK_STATS (fw 0.1.4);
+#define PC_PROTO_MINOR            42   //1.1: GET_STATUS pass times (fw 0.1.1); 1.2: GET_LINK_STATS (fw 0.1.4);
                                         //1.3: shared control, SET_ACQ_STATE, GET_CAPTURE_INFO (fw 0.2.0),
                                         //     SD sector commands (fw 0.2.2); 1.4: EXT trigger (FPGA 0x1533, fw 0.2.9);
                                         //1.5: GET_EVENT_LOG (fw 0.2.12); 1.6: FFT_BENCH (fw 0.2.27);
@@ -102,6 +102,11 @@
                                         //1.41 (canfd-render, fw 0.4.17): EYE_GET_QUALITY / EYE_SET_QUALITY answer 160 bytes (128 before): bytes
                                         //      128..159 the ISO 11898-2 recessive bit width tBit(Bus), information only, never graded (state,
                                         //      reason, table, comparison, pulse count, min / mean / max, UI, range); nothing in a request
+                                        //1.42 (canfd-render, fw 0.4.19): EYE_GET_QUALITY / EYE_SET_QUALITY answer 664 bytes (160 before):
+                                        //      156..159 single recessive bits that did not reach recessive, 160..235 the CAN_H / CAN_L levels and
+                                        //      the common mode per state, 236..243 the install-check hints, 244..279 the event log header and the
+                                        //      worst capture's header, 280..663 the 16 events; gate 7 = no signal; SET_QUALITY overlay 2 = page 2;
+                                        //      EYE_READ_MAP what 2 = the worst capture's raw record (information only, nothing graded)
 
 #define PC_HDR_SIZE               16
 #define PC_CRC_SIZE               4

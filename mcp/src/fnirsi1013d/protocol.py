@@ -92,7 +92,11 @@ PROTO_MAJOR = 1
 #: reflection block (distance valid: the shown bit rate is at most 2 Mb/s)
 #: 1.41 (canfd-render, fw 0.4.17): EYE_GET_QUALITY / EYE_SET_QUALITY answer 160 bytes (128 before): bytes 128..159 are the ISO 11898-2 recessive bit
 #: width tBit(Bus) (``canfd_eye.EyeQuality.rw_*``), information only, never graded; no request field changed
-PROTO_MINOR = 41
+#: 1.42 (canfd-render, fw 0.4.19): EYE_GET_QUALITY / EYE_SET_QUALITY answer 664 bytes (160 before): bytes 156..159 single recessive bits that did not
+#: reach recessive, 160..235 the CAN_H / CAN_L levels and the common mode per state, 236..243 the install-check hints, 244..279 the event log header and
+#: the worst capture's header, 280..663 the 16 events (information only, nothing graded); validity gate 7 = no signal; EYE_SET_QUALITY overlay 2 = page 2
+#: (Install check); EYE_READ_MAP what 2 = the worst capture's raw record
+PROTO_MINOR = 42
 #: 1.38: the first protocol minor with EYE_GET_QUALITY / EYE_SET_QUALITY (the CANFD_EYE bit says the eye is there; this the quality)
 QUALITY_MINOR = 38
 #: 1.39: the first protocol minor with the ACK edge filter and the quality's validity gate
@@ -101,6 +105,8 @@ ACK_FILTER_MINOR = 39
 MASK_MODE_MINOR = 40
 #: 1.41: the first protocol minor with the recessive bit width tBit(Bus) in the quality body (a 1.40 body is 128 bytes)
 RECWIDTH_MINOR = 41
+#: 1.42: the first protocol minor with the install check (line levels, common mode, event log, hints, the no-signal gate, the bit-recovery recessive width)
+INSTALL_CHECK_MINOR = 42
 #: 1.30: the first protocol minor with the kept host capture
 KEPT_MINOR = 30
 #: 1.32: the first protocol minor with GET_MEASURES / SET_MEASURES

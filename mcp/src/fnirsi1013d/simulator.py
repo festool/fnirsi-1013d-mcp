@@ -3246,6 +3246,7 @@ class Device:
               for c in (0, 1)]
         ps = int(self.timebase().sample_period_ps)
         n = max(16, min(int(self.trigger().total_samples), EYE.MAX_SAMPLES - 2))
+        e.now_ms = int((self.now() - self.t_boot) * 1000) & 0xFFFFFFFF   # fw 0.4.19: the event log's clock (eye_view.c: timer0ticks)
         if ps > 2_000_000:
             # slower than 500 kSa/s: no bit has enough samples; an idle bus keeps the model cheap (warns follow)
             luts = [EYE.code_mv_lut(c.uv_q8, c.zero_q8, c.probe_index) for c in sc]
@@ -3346,17 +3347,21 @@ class Device:
         return self._ok(req, self.eye.result().pack())
 
     def _cmd_eye_get_quality(self, req: P.Frame) -> P.Frame:
-        """EYE_GET_QUALITY (1.38, row 81): the signal quality body (160 bytes from 1.41) (the UI loop folds while it runs)."""
+        """EYE_GET_QUALITY (1.38, row 81): the signal quality body (160 bytes from 1.41, 664 from 1.42) (the UI loop folds while it runs)."""
         self.eye_fold(self.cfg.eye_per_poll)
         return self._ok(req, self._quality_body())
 
     def _quality_body(self) -> bytes:
-        """The GET body; a 1.38 firmware (``proto_minor`` 38) has nothing at bytes 116..127, a firmware before 1.41 stops at byte 127."""
+        """The GET body; a 1.38 firmware (``proto_minor`` 38) has nothing at bytes 116..127, a firmware before 1.41 stops at byte 127, one before 1.42 at
+        byte 159."""
         body = self.eye.quality().pack()
-        if self.cfg.proto_minor is not None and self.cfg.proto_minor < P.ACK_FILTER_MINOR:
+        pm = self.cfg.proto_minor
+        if pm is not None and pm < P.ACK_FILTER_MINOR:
             body = body[:116] + bytes(EYE.QUALITY_LEN_OLD - 116)
-        elif self.cfg.proto_minor is not None and self.cfg.proto_minor < P.RECWIDTH_MINOR:
+        elif pm is not None and pm < P.RECWIDTH_MINOR:
             body = body[:EYE.QUALITY_LEN_OLD]
+        elif pm is not None and pm < P.INSTALL_CHECK_MINOR:
+            body = body[:EYE.QUALITY_LEN_141]
         return body
 
     def _cmd_eye_set_quality(self, req: P.Frame) -> P.Frame:
@@ -3368,6 +3373,8 @@ class Device:
         if mask & EYE.QS_FILTER and self.cfg.proto_minor is not None and self.cfg.proto_minor < P.ACK_FILTER_MINOR:
             raise _DevErr(P.Status.E_BAD_ARG, 0, "mask bits 0..2")      # a 1.38 firmware knows no filter bit
         bad = EYE.quality_set_error(mask, overlay, metric, good, warn, filt)
+        if bad is None and mask & EYE.QS_OVERLAY and overlay > 1 and self.cfg.proto_minor is not None and self.cfg.proto_minor < P.INSTALL_CHECK_MINOR:
+            bad = (1, "overlay 0 or 1")                                      # a firmware before 1.42 knows no page 2
         if bad is not None:
             raise _DevErr(P.Status.E_BAD_ARG, bad[0], bad[1])
         self.eye.quality_set(mask, overlay, metric, good, warn, filt)
@@ -3377,8 +3384,11 @@ class Device:
         """EYE_READ_MAP (canfd-p4): what 0 map rows (at most MAP_ROWS_MAX per request; nrows 0 = as many as fit), what 1
         the column statistics."""
         what, _z, first, nrows, _z2 = EYE.MAP_REQ.unpack_from(req.payload)
-        if what > 1:
-            raise _DevErr(P.Status.E_BAD_ARG, 0, "what 0..1")
+        top = 2 if self.cfg.proto_minor is None or self.cfg.proto_minor >= P.INSTALL_CHECK_MINOR else 1   # what 2: 1.42
+        if what > top:
+            raise _DevErr(P.Status.E_BAD_ARG, 0, f"what 0..{top}")
+        if what == 2:
+            return self._ok(req, EYE.pack_worst(self.eye, first, nrows))
         if what == 1:
             return self._ok(req, EYE.pack_col_stats(self.eye))
         if first >= EYE.MAP_H:

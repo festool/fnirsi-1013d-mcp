@@ -5,6 +5,7 @@
 
 #include "eye_core.h"
 
+#include <stdlib.h>
 #include <string.h>
 
 //----------------------------------------------------------------------------------------------------------------------------------
@@ -745,6 +746,13 @@ void eye_clear_map(eye_state *s)
   s->map_max = 0;
 }
 
+static void ln_init(eye_ln *a)
+{
+  memset(a, 0, sizeof(*a));
+  a->hmin = a->lmin = a->smin = 0x7FFFFFFF;
+  a->hmax = a->lmax = a->smax = -0x7FFFFFFF - 1;
+}
+
 void eye_clear_counts(eye_state *s)
 {
   uint32_t i;
@@ -792,6 +800,24 @@ void eye_clear_counts(eye_state *s)
   s->rw_min     = 0xFFFFFFFFu;
   s->rw_max     = 0;
   s->rw_sum     = 0;
+  s->rw_nr      = 0;                              //fw 0.4.19: single recessive bits that did not reach recessive
+  //fw 0.4.19: the no-signal gate, the line statistics and the event log start again (the worst record stays in its buffer, wr_valid = 0)
+  s->ns_run = s->ns_closed = s->ns_seen = s->ns_edge = 0;
+  ln_init(&s->ln[0]);
+  ln_init(&s->ln[1]);
+  s->ln_swap    = 0;
+  memset(s->ln_cap_n, 0, sizeof(s->ln_cap_n));
+  memset(s->ln_cap_sh, 0, sizeof(s->ln_cap_sh));
+  memset(s->ln_cap_sl, 0, sizeof(s->ln_cap_sl));
+  memset(s->ln_cap_ss, 0, sizeof(s->ln_cap_ss));
+  s->ev_t0_set  = 0;
+  s->ev_t0      = 0;
+  s->ev_total = s->ev_first_ms = s->ev_last_ms = s->ev_now_ms = 0;
+  s->ev_count   = 0;
+  memset(s->ev_ring, 0, sizeof(s->ev_ring));
+  s->wr_valid   = 0;
+  s->wr_n       = 0;
+  s->wr_hits = s->wr_capture = s->wr_ps = s->wr_t_ms = 0;
   memset(s->q_prev, 0, sizeof(s->q_prev));
   memset(&s->q, 0, sizeof(s->q));
   s->q.decider  = 0xFF;
@@ -855,6 +881,7 @@ uint32_t eye_edges(const int16_t *v, uint32_t n, int16_t thr, uint16_t hyst, eye
       e[m].pol = (uint8_t)ns;
       e[m].cls = EYE_C_NEITHER;
       e[m].use = 0;
+      e[m].k1  = 0;
       m++;
     }
 
@@ -1021,7 +1048,7 @@ static int sync_ok(uint8_t sync, uint8_t pol)
 static void mask_scale_add(eye_state *s, const mask_geo *g, int32_t dx_q16, int32_t dy_mv)
 {
   int64_t ax = (dx_q16 < 0) ? -(int64_t)dx_q16 : dx_q16, ay = (dy_mv < 0) ? -(int64_t)dy_mv : dy_mv;
-  int64_t h = g->h, w = (g->w < 1) ? 1 : g->w, c = g->c, lim = (int64_t)s->q_scale_pm - 1;
+  int64_t h = g->h, w = (g->w < 1) ? 1 : g->w, c = g->c, lim = (int64_t)((s->q_scale_pm > s->cap_scale_pm) ? s->q_scale_pm : s->cap_scale_pm) - 1;
   int64_t num;
 
   //fw 0.4.16, reference values (never graded). Horizontal: the half width at which this sample is inside the mask at its own height,
@@ -1074,7 +1101,13 @@ static void mask_scale_add(eye_state *s, const mask_geo *g, int32_t dx_q16, int3
   num = ax * h + c * ay;
   lim = (1000 * ay + h - 1) / h;
   ax  = (1000 * num + w * h - 1) / (w * h);
-  s->q_scale_pm = (uint16_t)((ax > lim) ? ax : lim);
+  ax  = (ax > lim) ? ax : lim;
+
+  if(ax < s->q_scale_pm)                          //fw 0.4.19: the capture's own minimum alongside the run's (the event log)
+    s->q_scale_pm = (uint16_t)ax;
+
+  if(ax < s->cap_scale_pm)
+    s->cap_scale_pm = (uint16_t)ax;
 }
 
 //The constant-frequency clock of the grid edges (use = 1) of i0..i1: how many of them the sync setting counts (n, >= 2 or no fit),
@@ -1256,7 +1289,16 @@ static void run_fold(cap_ctx *x, uint32_t i0, uint32_t i1, uint32_t t, int ack)
       continue;
 
     if(i > i0)
-      k += ((int64_t)(e[i].t - e[prev].t) + t / 2) / t;
+    {
+      int64_t kk = ((int64_t)(e[i].t - e[prev].t) + t / 2) / t;
+
+      k += kk;
+
+      //fw 0.4.19: the bit recovery of a recessive run: the falling edge and the rising edge next to it, both on the grid, one bit apart
+      //(the recessive bit width counts only these, whatever width they measure)
+      if((kk == 1) && (prev == i - 1) && (e[prev].pol == 0) && (e[i].pol == 1))
+        e[i].k1 = 1;
+    }
     prev = i;
 
     if(sync_ok(c->sync_edge, e[i].pol))
@@ -2090,6 +2132,9 @@ static void quality_hold(eye_state *s);                                         
 
 static uint32_t shown_bps(const eye_cfg *c);
 static void     recw_add(eye_state *s, const cap_ctx *x, uint32_t g, uint32_t n);
+static void     ns_step(eye_state *s, uint32_t m, uint32_t g, uint32_t n);                          //fw 0.4.19 (below, with the quality)
+static void     lines_add(eye_state *s, const uint8_t *ch1, const uint8_t *ch2, const int16_t *lut1, const int16_t *lut2, uint32_t g, uint32_t n);
+static void     events_step(eye_state *s, const uint8_t *ch1, const uint8_t *ch2, uint32_t g, uint32_t n);
 
 uint32_t eye_add_capture(eye_state *s, const uint8_t *ch1, const uint8_t *ch2, uint32_t n, uint32_t sample_ps,
                          const int16_t *lut1, const int16_t *lut2)
@@ -2107,6 +2152,12 @@ uint32_t eye_add_capture(eye_state *s, const uint8_t *ch1, const uint8_t *ch2, u
 
   if(s->state != EYE_ST_RUNNING)
     return 0;
+
+  if(!s->ev_t0_set)                               //fw 0.4.19: the event log's zero: the first capture after the counters were cleared
+  {
+    s->ev_t0     = s->now_ms;
+    s->ev_t0_set = 1;
+  }
 
   if(n > EYE_MAX_SAMPLES)
     n = EYE_MAX_SAMPLES;
@@ -2168,6 +2219,7 @@ uint32_t eye_add_capture(eye_state *s, const uint8_t *ch1, const uint8_t *ch2, u
   s->t_shown_q16 = x.tshow;
   s->cap_uis     = 0;
   s->cap_hits    = 0;
+  s->cap_scale_pm = EYE_EV_SCALE_START;           //fw 0.4.19: this capture's smallest mask scale
 
   m = eye_edges(s->work + g, n - g, c->threshold_mv, c->hysteresis_mv, e, EYE_MAX_EDGES, &overflow);
   s->nedges = m;
@@ -2242,6 +2294,9 @@ uint32_t eye_add_capture(eye_state *s, const uint8_t *ch1, const uint8_t *ch2, u
   rate_watch(s, m, sample_ps);
   quality_hold(s);
   recw_add(s, &x, g, n);
+  ns_step(s, m, g, n);
+  lines_add(s, ch1, ch2, lut1, lut2, g, n);
+  events_step(s, ch1, ch2, g, n);
   eye_quality_update(s);
   return x.folded;
 }
@@ -2521,6 +2576,9 @@ static uint8_t quality_gate(const eye_state *s)
   const eye_cfg *c = &s->cfg;
   int            data_view = (c->phase == EYE_PHASE_DATA) && (c->data_bps > c->nominal_bps);
 
+  if(s->ns_closed)                                //fw 0.4.19: nothing to judge: first, whatever else the setup says
+    return EYE_QG_NOSIG;
+
   if((c->auto_status & (EYE_AUTO_MEASURING | EYE_AUTO_LEVELS)) == EYE_AUTO_MEASURING)
     return EYE_QG_AUTO;
 
@@ -2542,75 +2600,428 @@ static uint8_t quality_gate(const eye_state *s)
   return EYE_QG_OK;
 }
 
-//fw 0.4.17: the ISO 11898-2:2016 recessive bit width tBit(Bus), information only (eye_core.h EYE_RW_*, plan section 22). One pass over the
-//capture's VDiff (mV, the record guard skipped): after the signal was at or above EYE_RW_HI_MV (armed) a falling crossing of EYE_RW_LO_MV
-//starts a pulse, the next rising crossing of EYE_RW_HI_MV ends it; both crossings are interpolated linearly (Q16 samples, integer only).
-//Width = the time between them. Only a single-bit pulse counts (UI / 2 <= width < 3 UI / 2 of the shown UI; longer runs are multi-bit
-//recessive, not an error), and not one that touches an edge the ACK edge filter dropped in this capture (the receivers' ACK edge is off the
-//data grid by the loop delay). Differential probe only. Every capture adds its pulses; the validity gate (quality_gate) decides what is
-//shown (recw_fill: COLLECTING / N/A while it is shut). Never touches a counter, the map, the verdict or a grade.
+//fw 0.4.19: the no-signal gate (eye_core.h EYE_NS_*, plan section 24). A capture has a signal when it holds at least 2 edges and its
+//excursion (max - min of the probe's mV, the guard samples left out) reaches the swing floor; EYE_NS_CLOSE captures without one in a row shut
+//the gate, the first with one opens it. ns_edge flags the capture that shut it after a signal was seen (an event).
+static void ns_step(eye_state *s, uint32_t m, uint32_t g, uint32_t n)
+{
+  const int16_t *v = s->work;
+  int32_t        floor_mv = (s->cfg.probe == EYE_PROBE_DIFF) ? EYE_NS_SWING_DIFF_MV : EYE_NS_SWING_SE_MV, vmin = 0x7FFFFFFF, vmax = -0x7FFFFFFF - 1;
+  uint32_t       i;
+  int            sig;
+
+  for(i = g; i < n; i++)
+  {
+    if(v[i] < vmin)
+      vmin = v[i];
+
+    if(v[i] > vmax)
+      vmax = v[i];
+  }
+
+  sig = (m >= 2) && (n > g) && (vmax - vmin >= floor_mv);
+  s->ns_edge = 0;
+
+  if(sig)
+  {
+    s->ns_run = 0;
+    s->ns_seen = 1;
+    s->ns_closed = 0;
+    return;
+  }
+
+  if(s->ns_run < 255)
+    s->ns_run++;
+
+  if((s->ns_run >= EYE_NS_CLOSE) && !s->ns_closed)
+  {
+    s->ns_closed = 1;
+    s->ns_edge = s->ns_seen ? 1 : 0;
+  }
+}
+
+//fw 0.4.19: CAN_H (CH1) and CAN_L (CH2) in mV and the common mode, per state of VDiff (differential probe only; eye_core.h EYE_LN_*). A run of
+//samples in one state counts without a guard (a quarter shown bit, at least EYE_LN_GUARD_MIN samples) at either end, which leaves the edges and
+//the ringing after them out; a sample at an ADC end code (0 / 255) on either channel is left out too. This capture's sums per state are kept for
+//the event log.
+static void ln_floor_bin(int32_t v, int32_t den, uint32_t *h)
+{
+  int64_t b = eye_floor_div(v, den);
+
+  if(b < 0)
+    b = 0;
+
+  if(b > EYE_LN_BINS - 1)
+    b = EYE_LN_BINS - 1;
+
+  h[b]++;
+}
+
+static void lines_add(eye_state *s, const uint8_t *ch1, const uint8_t *ch2, const int16_t *lut1, const int16_t *lut2, uint32_t g, uint32_t n)
+{
+  const int16_t *v = s->work;
+  uint32_t       bps = shown_bps(&s->cfg), a, b, i, w;
+  uint64_t       ui_ps;
+
+  memset(s->ln_cap_n, 0, sizeof(s->ln_cap_n));
+  memset(s->ln_cap_sh, 0, sizeof(s->ln_cap_sh));
+  memset(s->ln_cap_sl, 0, sizeof(s->ln_cap_sl));
+  memset(s->ln_cap_ss, 0, sizeof(s->ln_cap_ss));
+
+  if((s->cfg.probe != EYE_PROBE_DIFF) || !bps || !s->sample_ps || (n < g + 2))
+    return;
+
+  ui_ps = (uint64_t)eye_div_round(1000000000000ll, bps);
+  w     = (uint32_t)((ui_ps / 4) / s->sample_ps);
+
+  if(w < EYE_LN_GUARD_MIN)
+    w = EYE_LN_GUARD_MIN;
+
+  a = g;
+  while(a < n)
+  {
+    int32_t  x = v[a];
+    uint8_t  st = (x >= EYE_LN_DOM_MV) ? 1 : ((x <= EYE_LN_REC_HI_MV) && (x >= EYE_LN_REC_LO_MV)) ? 2 : (x <= EYE_LN_NEG_MV) ? 3 : 0;
+    uint32_t cn = 0;
+    int64_t  csh = 0, csl = 0, css = 0;
+    eye_ln  *l = (st == 1) ? &s->ln[EYE_LN_DOM] : &s->ln[EYE_LN_REC];
+
+    b = a + 1;
+    while(b < n)
+    {
+      int32_t y = v[b];
+      uint8_t sy = (y >= EYE_LN_DOM_MV) ? 1 : ((y <= EYE_LN_REC_HI_MV) && (y >= EYE_LN_REC_LO_MV)) ? 2 : (y <= EYE_LN_NEG_MV) ? 3 : 0;
+
+      if(sy != st)
+        break;
+
+      b++;
+    }
+
+    if(st && (b - a > 2 * w))
+    {
+      if(st == 3)
+        s->ln_swap += (b - w) - (a + w);
+      else
+      {
+        for(i = a + w; i < b - w; i++)
+        {
+          uint8_t c1 = ch1[i], c2 = ch2[i];
+          int32_t h, lo, sm;
+
+          if((c1 == 0) || (c1 == 255) || (c2 == 0) || (c2 == 255))
+            continue;
+
+          h  = lut1[c1];
+          lo = lut2[c2];
+          sm = h + lo;
+          l->n++;
+          l->sh += h;
+          l->sl += lo;
+          l->ss += sm;
+          cn++;
+          csh += h;
+          csl += lo;
+          css += sm;
+
+          if(h < l->hmin)  l->hmin = h;
+          if(h > l->hmax)  l->hmax = h;
+          if(lo < l->lmin) l->lmin = lo;
+          if(lo > l->lmax) l->lmax = lo;
+          if(sm < l->smin) l->smin = sm;
+          if(sm > l->smax) l->smax = sm;
+
+          ln_floor_bin(h, EYE_LN_BIN_MV, l->hh);
+          ln_floor_bin(lo, EYE_LN_BIN_MV, l->hl);
+          ln_floor_bin(sm, 2 * EYE_LN_BIN_MV, l->hs);
+        }
+
+        if(cn)
+        {
+          uint32_t k = (st == 1) ? EYE_LN_DOM : EYE_LN_REC;
+
+          s->ln_cap_n[k]  += cn;
+          s->ln_cap_sh[k] += csh;
+          s->ln_cap_sl[k] += csl;
+          s->ln_cap_ss[k] += css;
+        }
+      }
+    }
+
+    a = b;
+  }
+}
+
+//fw 0.4.19: the event log. A capture is logged when it holds mask hits, shut the no-signal gate after a signal was seen, or moved the dominant
+//differential / a common mode by EYE_EV_STEP_MV or more from the reference (everything counted before it; needs EYE_EV_REF_N reference and
+//EYE_EV_CAP_N own settled samples). Only while the gate is ok or still collecting (a hit during Auto setup, a re-measure, a clip or a wrong
+//rate is not a bus event). The ring keeps EYE_EV_N, newest first; the worst capture (most hits) keeps its raw record. Information only.
+static void events_step(eye_state *s, const uint8_t *ch1, const uint8_t *ch2, uint32_t g, uint32_t n)
+{
+  uint8_t  gate, log_ok, kind;
+  uint32_t dn = s->ln_cap_n[EYE_LN_DOM], rn = s->ln_cap_n[EYE_LN_REC];
+  int      dv = (dn >= EYE_EV_CAP_N), rv = (rn >= EYE_EV_CAP_N);
+  int32_t  dd_c = 0, rd_c = 0, dc_c = 0, rc_c = 0;
+
+  (void)g;
+
+  if(!s->ev_t0_set)                               //the capture's own Auto setup may have cleared the counters after the first look
+  {
+    s->ev_t0     = s->now_ms;
+    s->ev_t0_set = 1;
+  }
+
+  gate   = quality_gate(s);
+  log_ok = (gate == EYE_QG_OK) || (gate == EYE_QG_FEW);
+  kind   = (log_ok && s->cap_hits) ? EYE_EV_HITS : 0;
+
+  if(s->ns_edge)
+    kind |= EYE_EV_NOSIG;
+
+  if(dv)
+  {
+    dd_c = (int32_t)eye_div_round(s->ln_cap_sh[EYE_LN_DOM] - s->ln_cap_sl[EYE_LN_DOM], dn);
+    dc_c = (int32_t)eye_div_round(s->ln_cap_ss[EYE_LN_DOM], 2 * (int64_t)dn);
+  }
+
+  if(rv)
+  {
+    rd_c = (int32_t)eye_div_round(s->ln_cap_sh[EYE_LN_REC] - s->ln_cap_sl[EYE_LN_REC], rn);
+    rc_c = (int32_t)eye_div_round(s->ln_cap_ss[EYE_LN_REC], 2 * (int64_t)rn);
+  }
+
+  if(log_ok)
+  {
+    uint32_t k;
+
+    for(k = 0; k < 2; k++)
+    {
+      uint32_t idx = (k == 0) ? EYE_LN_DOM : EYE_LN_REC;
+      const eye_ln *a = &s->ln[idx];
+      uint32_t cn = s->ln_cap_n[idx], ref_n = a->n - cn;
+      int32_t  cd = (k == 0) ? dd_c : rd_c, cc = (k == 0) ? dc_c : rc_c;
+
+      if((cn >= EYE_EV_CAP_N) && (ref_n >= EYE_EV_REF_N))
+      {
+        int32_t rd = (int32_t)eye_div_round((a->sh - s->ln_cap_sh[idx]) - (a->sl - s->ln_cap_sl[idx]), ref_n);
+        int32_t rc = (int32_t)eye_div_round(a->ss - s->ln_cap_ss[idx], 2 * (int64_t)ref_n);
+
+        if((abs(cd - rd) >= EYE_EV_STEP_MV) || (abs(cc - rc) >= EYE_EV_STEP_MV))
+          kind |= EYE_EV_LEVEL;
+      }
+    }
+  }
+
+  if(kind)
+  {
+    eye_event ev;
+
+    memset(&ev, 0, sizeof(ev));
+
+    if((s->cfg.mask_shape != EYE_MASK_OFF) && s->cap_uis)
+    {
+      ev.valid     |= EYE_EV_V_MARGIN;
+      ev.margin_pct = (int16_t)eye_div_round((int32_t)s->cap_scale_pm - 1000, 10);
+    }
+
+    ev.dom_mv = (int16_t)dd_c;
+    ev.rec_mv = (int16_t)rd_c;
+
+    if(dv)
+    {
+      ev.valid |= EYE_EV_V_DOM | EYE_EV_V_CM;
+      ev.cm_mv  = (int16_t)dc_c;
+    }
+
+    if(rv)
+    {
+      ev.valid |= EYE_EV_V_REC;
+
+      if(!dv)
+      {
+        ev.valid |= EYE_EV_V_CM;
+        ev.cm_mv  = (int16_t)rc_c;
+      }
+    }
+
+    s->ev_now_ms = s->now_ms - s->ev_t0;
+    ev.t_ms      = s->ev_now_ms;
+    ev.capture   = s->captures;
+    ev.hits      = s->cap_hits;
+    ev.kind      = kind;
+    memmove(&s->ev_ring[1], &s->ev_ring[0], (EYE_EV_N - 1) * sizeof(eye_event));
+    s->ev_ring[0] = ev;
+
+    if(s->ev_count < EYE_EV_N)
+      s->ev_count++;
+
+    if(!s->ev_total)
+      s->ev_first_ms = s->ev_now_ms;
+
+    s->ev_last_ms = s->ev_now_ms;
+    s->ev_total++;
+  }
+
+  s->ev_now_ms = s->now_ms - s->ev_t0;
+
+  if(log_ok && s->cap_hits && (!s->wr_valid || (s->cap_hits > s->wr_hits)))
+  {
+    s->wr_valid   = 1;
+    s->wr_n       = (uint16_t)n;
+    s->wr_hits    = s->cap_hits;
+    s->wr_capture = s->captures;
+    s->wr_ps      = s->sample_ps;
+    s->wr_t_ms    = s->ev_now_ms;
+    memcpy(s->wr_ch[0], ch1, n);
+    memcpy(s->wr_ch[1], ch2, n);
+  }
+}
+
+int eye_event_get(const eye_state *s, uint32_t k, eye_event *e)
+{
+  if(k >= s->ev_count)
+    return 0;
+
+  *e = s->ev_ring[k];
+  return 1;
+}
+
+const uint8_t *eye_worst_record(const eye_state *s, uint32_t ch, uint32_t *n)
+{
+  if(!s->wr_valid || (ch > 1))
+    return NULL;
+
+  if(n)
+    *n = s->wr_n;
+
+  return s->wr_ch[ch];
+}
+
+//fw 0.4.17, bit recovery since fw 0.4.19: the ISO 11898-2:2016 recessive bit width tBit(Bus), information only (eye_core.h EYE_RW_*, plan sections 22
+//and 24). Which recessive runs are single bits is told by the engine's own bit recovery, not by the measured width: a falling edge and the rising
+//edge next to it, both on the run's bit grid (use), one bit apart (k1, set by run_fold). Around such a pair the width is VDiff from the falling
+//crossing of EYE_RW_LO_MV (after it was at or above EYE_RW_HI_MV: armed) to the next rising crossing of EYE_RW_HI_MV, both interpolated linearly
+//(Q16 samples, integer only), searched from half a shown bit before the falling edge to the rising edge (the falling 0.5 V crossing comes after
+//the edge's threshold crossing on a long line) and the next rising crossing up to half a bit past it. A pulse whose VDiff never fell to
+//EYE_RW_LO_MV between the two edges is counted in rw_nr (did not reach recessive) and has no width. A pulse that touches an edge the ACK
+//edge filter dropped in this capture is not counted (the receivers' ACK edge is off the data grid by the loop delay). Differential probe only.
+//Every capture adds its pulses; the validity gate (quality_gate) decides what is shown (recw_fill). Never touches a counter, the map, the
+//verdict or a grade.
 static void recw_add(eye_state *s, const cap_ctx *x, uint32_t g, uint32_t n)
 {
-  const eye_cfg *c = &s->cfg;
-  const int16_t *v = s->work;
-  uint32_t       bps = shown_bps(c), i, k, ui_ps;
-  uint64_t       margin;
-  uint32_t       f = 0;
-  int            armed, in = 0;
+  const eye_cfg  *c = &s->cfg;
+  const int16_t  *v = s->work;
+  const eye_edge *e = s->edges;
+  uint32_t        bps = shown_bps(c), j;
+  int64_t         margin, half;
+  int32_t         lo = EYE_RW_LO_MV, hi = EYE_RW_HI_MV;
 
   if((c->probe != EYE_PROBE_DIFF) || !bps || !s->sample_ps || (n < g + 2) || x->rw_ack_over)
     return;
 
-  ui_ps  = (uint32_t)eye_div_round(1000000000000ll, bps);
-  margin = (((uint64_t)EYE_RW_ACK_MARGIN_PS) << 16) / s->sample_ps;
-  armed  = (v[g] >= EYE_RW_HI_MV);
+  margin = (int64_t)((((uint64_t)EYE_RW_ACK_MARGIN_PS) << 16) / s->sample_ps);
+  half   = (int64_t)(s->t_shown_q16 >> 1);
 
-  for(i = g + 1; i < n; i++)
+  for(j = 1; j < s->nedges; j++)
   {
-    int32_t a = v[i - 1], b = v[i];
+    int64_t  ts, te, f = 0, r = 0, w, kf, d;
+    int64_t  sa, sb, a0, a1, a2, k;
+    int32_t  a, b, vmin;
+    int      armed, found, touched = 0;
+    uint32_t t;
 
-    if(!in)
+    if(!(e[j].k1 && e[j].use && e[j - 1].use && (e[j].pol == 1) && (e[j - 1].pol == 0)))
+      continue;
+
+    ts = e[j - 1].t;
+    te = e[j].t;
+
+    //not reached: the lowest sample between the two edges stays above EYE_RW_LO_MV
+    sa = (ts + 65535) >> 16;
+    if(sa < (int64_t)g)
+      sa = g;
+    sb = te >> 16;
+    if(sb > (int64_t)n - 1)
+      sb = (int64_t)n - 1;
+
+    if(sa <= sb)
     {
-      if(armed && (a > EYE_RW_LO_MV) && (b <= EYE_RW_LO_MV))
+      vmin = 0x7FFFFFFF;
+      for(k = sa; k <= sb; k++)
+        if(v[k] < vmin)
+          vmin = v[k];
+
+      if(vmin > lo)
       {
-        f     = ((i - 1) << 16) + (uint32_t)((((uint32_t)(a - EYE_RW_LO_MV)) << 16) / (uint32_t)(a - b));
-        in    = 1;
-        armed = 0;
+        s->rw_nr++;
+        continue;
       }
-      else if(b >= EYE_RW_HI_MV)
+    }
+
+    d  = ts - half;
+    a0 = (d < 0) ? 0 : (d >> 16);
+    if(a0 < (int64_t)g)
+      a0 = g;
+    a1 = (te >> 16) + 1;
+    if(a1 > (int64_t)n - 1)
+      a1 = (int64_t)n - 1;
+
+    armed = (v[a0] >= hi);
+    found = 0;
+    for(k = a0 + 1; k <= a1; k++)
+    {
+      if(armed && (v[k - 1] > lo) && (lo >= v[k]))
+      {
+        a = v[k - 1];
+        b = v[k];
+        f = ((k - 1) << 16) + ((((int64_t)(a - lo)) << 16) / (a - b));
+        found = 1;
+        break;
+      }
+
+      if(v[k] >= hi)
         armed = 1;
     }
-    else if((a < EYE_RW_HI_MV) && (b >= EYE_RW_HI_MV))
-    {
-      uint32_t r = ((i - 1) << 16) + (uint32_t)((((uint32_t)(EYE_RW_HI_MV - a)) << 16) / (uint32_t)(b - a));
-      uint64_t w = (((uint64_t)(r - f) * s->sample_ps) + 32768) >> 16;     //ps
 
-      in    = 0;
-      armed = 1;
+    if(!found)
+      continue;
 
-      if((2 * w >= ui_ps) && (2 * w < 3 * (uint64_t)ui_ps))
+    kf = f >> 16;
+    a2 = ((te + half) >> 16) + 1;
+    if(a2 > (int64_t)n - 1)
+      a2 = (int64_t)n - 1;
+
+    found = 0;
+    for(k = kf + 1; k <= a2; k++)
+      if((v[k - 1] < hi) && (hi <= v[k]))
       {
-        int touched = 0;
-
-        for(k = 0; k < x->rw_ack_n; k++)
-          if(((uint64_t)(uint32_t)x->rw_ack_t[k] + margin >= f) && ((uint64_t)(uint32_t)x->rw_ack_t[k] <= (uint64_t)r + margin))
-            touched = 1;
-
-        if(!touched)
-        {
-          uint32_t wp = (uint32_t)w;
-
-          s->rw_n++;
-          s->rw_sum += wp;
-
-          if(wp < s->rw_min)
-            s->rw_min = wp;
-
-          if(wp > s->rw_max)
-            s->rw_max = wp;
-        }
+        a = v[k - 1];
+        b = v[k];
+        r = ((k - 1) << 16) + ((((int64_t)(hi - a)) << 16) / (b - a));
+        found = 1;
+        break;
       }
-    }
+
+    if(!found)
+      continue;
+
+    w = (((r - f) * (int64_t)s->sample_ps) + 32768) >> 16;     //ps
+
+    for(t = 0; t < x->rw_ack_n; t++)
+      if(((int64_t)x->rw_ack_t[t] + margin >= f) && ((int64_t)x->rw_ack_t[t] <= r + margin))
+        touched = 1;
+
+    if(touched)
+      continue;
+
+    s->rw_n++;
+    s->rw_sum += (uint64_t)w;
+
+    if((uint32_t)w < s->rw_min)
+      s->rw_min = (uint32_t)w;
+
+    if((uint32_t)w > s->rw_max)
+      s->rw_max = (uint32_t)w;
   }
 }
 
@@ -2728,6 +3139,180 @@ static void quality_ref_margins(const eye_state *s, eye_quality *q)
     q->rate01_pct = (int8_t)pct;
     q->valid     |= EYE_QV_RATE01;
   }
+}
+
+//The pct-th percentile of a 20 mV histogram: the centre of the first bin where the count reaches pct % of n
+static int16_t ln_pct(const uint32_t *h, uint32_t n, uint32_t pct)
+{
+  uint64_t cum = 0;
+  uint32_t b;
+
+  for(b = 0; b < EYE_LN_BINS; b++)
+  {
+    cum += h[b];
+
+    if(cum * 100 >= (uint64_t)n * pct)
+      break;
+  }
+
+  if(b >= EYE_LN_BINS)
+    b = 0;
+
+  return (int16_t)(b * EYE_LN_BIN_MV + EYE_LN_BIN_MV / 2);
+}
+
+static int16_t clamp16(int64_t v)
+{
+  return (int16_t)((v > 32767) ? 32767 : (v < -32768) ? -32768 : v);
+}
+
+//fw 0.4.19, lines_fill: the quality body's line levels (information only): the state, per state the mean / min / max / p5 / p95 of CAN_H, CAN_L and
+//the common mode, and which means lie outside the ISO 11898-2:2016 ranges (EYE_LN_TOL_MV tolerance)
+static void lines_fill(const eye_state *s, eye_quality *q)
+{
+  uint32_t idx, j;
+  int32_t  t = EYE_LN_TOL_MV;
+
+  q->ln_state  = EYE_LN_ST_COLLECT;
+  q->ln_reason = EYE_LN_R_FEW;
+  q->ln_valid  = 0;
+  q->ln_out    = 0;
+  q->ln_n[0]   = s->ln[EYE_LN_REC].n;
+  q->ln_n[1]   = s->ln[EYE_LN_DOM].n;
+  q->ln_swap   = s->ln_swap;
+  memset(q->ln, 0, sizeof(q->ln));
+
+  if(s->cfg.probe != EYE_PROBE_DIFF)
+  {
+    q->ln_state  = EYE_LN_ST_NA;
+    q->ln_reason = EYE_LN_R_SINGLE;
+    return;
+  }
+
+  for(idx = 0; idx < 2; idx++)
+  {
+    const eye_ln *a = &s->ln[idx];
+    int16_t      *row = q->ln[idx];
+
+    if(a->n < EYE_LN_MIN_N)
+      continue;
+
+    q->ln_valid |= (uint8_t)(1u << idx);
+
+    for(j = 0; j < 3; j++)
+    {
+      int64_t        sm = (j == 0) ? a->sh : (j == 1) ? a->sl : a->ss;
+      int32_t        mn = (j == 0) ? a->hmin : (j == 1) ? a->lmin : a->smin;
+      int32_t        mx = (j == 0) ? a->hmax : (j == 1) ? a->lmax : a->smax;
+      const uint32_t *hist = (j == 0) ? a->hh : (j == 1) ? a->hl : a->hs;
+      int64_t        den = (j == 2) ? 2 : 1;
+
+      row[5 * j + EYE_LN_F_MEAN] = clamp16(eye_div_round(sm, (int64_t)a->n * den));
+      row[5 * j + EYE_LN_F_MIN]  = clamp16(eye_div_round(mn, den));
+      row[5 * j + EYE_LN_F_MAX]  = clamp16(eye_div_round(mx, den));
+      row[5 * j + EYE_LN_F_P5]   = ln_pct(hist, a->n, 5);
+      row[5 * j + EYE_LN_F_P95]  = ln_pct(hist, a->n, 95);
+    }
+  }
+
+  if(q->ln_valid)
+  {
+    q->ln_state  = EYE_LN_ST_OK;
+    q->ln_reason = EYE_LN_R_NONE;
+  }
+
+  if(q->ln_valid & EYE_LN_V_REC)
+  {
+    const int16_t *r = q->ln[EYE_LN_REC];
+
+    if((r[EYE_LN_LINE_H + EYE_LN_F_MEAN] < EYE_LN_ISO_REC_LO - t) || (r[EYE_LN_LINE_H + EYE_LN_F_MEAN] > EYE_LN_ISO_REC_HI + t))
+      q->ln_out |= EYE_LN_OUT_H_REC;
+
+    if((r[EYE_LN_LINE_L + EYE_LN_F_MEAN] < EYE_LN_ISO_REC_LO - t) || (r[EYE_LN_LINE_L + EYE_LN_F_MEAN] > EYE_LN_ISO_REC_HI + t))
+      q->ln_out |= EYE_LN_OUT_L_REC;
+  }
+
+  if(q->ln_valid & EYE_LN_V_DOM)
+  {
+    const int16_t *r = q->ln[EYE_LN_DOM];
+
+    if((r[EYE_LN_LINE_H + EYE_LN_F_MEAN] < EYE_LN_ISO_HDOM_LO - t) || (r[EYE_LN_LINE_H + EYE_LN_F_MEAN] > EYE_LN_ISO_HDOM_HI + t))
+      q->ln_out |= EYE_LN_OUT_H_DOM;
+
+    if((r[EYE_LN_LINE_L + EYE_LN_F_MEAN] < EYE_LN_ISO_LDOM_LO - t) || (r[EYE_LN_LINE_L + EYE_LN_F_MEAN] > EYE_LN_ISO_LDOM_HI + t))
+      q->ln_out |= EYE_LN_OUT_L_DOM;
+  }
+}
+
+static void events_fill(const eye_state *s, eye_quality *q)
+{
+  q->ev_total    = s->ev_total;
+  q->ev_first_ms = s->ev_first_ms;
+  q->ev_last_ms  = s->ev_last_ms;
+  q->ev_now_ms   = s->ev_now_ms;
+  q->ev_count    = s->ev_count;
+  q->wr_valid    = s->wr_valid;
+  q->wr_n        = s->wr_valid ? s->wr_n : 0;
+  q->wr_hits     = s->wr_valid ? s->wr_hits : 0;
+  q->wr_capture  = s->wr_valid ? s->wr_capture : 0;
+  q->wr_ps       = s->wr_valid ? s->wr_ps : 0;
+  q->wr_t_ms     = s->wr_valid ? s->wr_t_ms : 0;
+}
+
+//fw 0.4.19: the install-check hints (eye_core.h EYE_HINT_*, plan section 24): pointers, never a verdict; most severe first (the order of the codes),
+//at most EYE_HINT_MAX. Uses the gate, the line statistics, the edge shape Rec -> Dom and the event count of the quality body.
+uint8_t eye_hints(const eye_quality *q, const eye_refl *r, uint8_t *out)
+{
+  uint8_t  fired[EYE_HINT_N] = { 0 };
+  uint32_t k, cnt = 0;
+
+  if(q->gate == EYE_QG_NOSIG)
+    fired[EYE_HINT_NOSIG] = 1;
+
+  if((q->gate == EYE_QG_RATE) || (q->gate == EYE_QG_NODATA))
+    fired[EYE_HINT_RATE] = 1;
+
+  if(q->ln_state == EYE_LN_ST_OK)
+  {
+    uint32_t i;
+
+    if((q->ln_swap >= EYE_LN_MIN_N) && (q->ln_swap > q->ln_n[EYE_LN_DOM]))
+      fired[EYE_HINT_SWAP] = 1;
+
+    if(q->ln_out)
+      fired[EYE_HINT_LEVEL] = 1;
+
+    if(q->ln_valid & EYE_LN_V_DOM)
+    {
+      int32_t dd = (int32_t)q->ln[EYE_LN_DOM][EYE_LN_LINE_H + EYE_LN_F_MEAN] - q->ln[EYE_LN_DOM][EYE_LN_LINE_L + EYE_LN_F_MEAN];
+
+      if(dd >= EYE_HINT_TERM_HI_MV)
+        fired[EYE_HINT_TERM_HI] = 1;
+      else if(dd < EYE_HINT_LOAD_LO_MV)
+        fired[EYE_HINT_LOAD_LO] = 1;
+    }
+
+    for(i = 0; i < 2; i++)
+      if((q->ln_valid >> i) & 1)
+        if((int32_t)q->ln[i][EYE_LN_LINE_CM + EYE_LN_F_P95] - q->ln[i][EYE_LN_LINE_CM + EYE_LN_F_P5] >= EYE_HINT_CM_SPREAD_MV)
+          fired[EYE_HINT_CM] = 1;
+
+    if((q->ln_valid == (EYE_LN_V_REC | EYE_LN_V_DOM)) &&
+       (abs((int32_t)q->ln[EYE_LN_DOM][EYE_LN_LINE_CM + EYE_LN_F_MEAN] - q->ln[EYE_LN_REC][EYE_LN_LINE_CM + EYE_LN_F_MEAN]) >= EYE_HINT_CM_SHIFT_MV))
+      fired[EYE_HINT_CM] = 1;
+  }
+
+  if(r && r->ok[0] && r->step[0] && (r->step_pm[0] >= EYE_HINT_REFL_MIN_PM) && r->dist_ok && (r->dist_dm[0] >= EYE_HINT_REFL_MIN_DM))  //only where a step is detected (shown rate <= 2 Mb/s): above it the first step is the edge itself (healthy 6.3 m bus at 5 Mb/s: 80 %)
+    fired[EYE_HINT_REFL] = 1;
+
+  if(q->ev_total)
+    fired[EYE_HINT_EVENTS] = 1;
+
+  for(k = 1; (k < EYE_HINT_N) && (cnt < EYE_HINT_MAX); k++)
+    if(fired[k])
+      out[cnt++] = (uint8_t)k;
+
+  return (uint8_t)cnt;
 }
 
 void eye_quality_update(eye_state *s)
@@ -3071,7 +3656,11 @@ void eye_quality_get(const eye_state *s, eye_quality *q, eye_refl *r)
     eye_qcrit_get(s, m, &q->good[m], &q->warn[m]);
 
   recw_fill(s, q);                                 //fw 0.4.17: live as well (the probe or the rate may have changed since the last capture)
+  q->rw_nr = s->rw_nr;
+  lines_fill(s, q);                                //fw 0.4.19: the line levels, the event log and the hints (the hints read the edge shape)
+  events_fill(s, q);
   eye_refl_read(s, r);
+  q->hint_n = eye_hints(q, r, q->hint);
 }
 
 void eye_quality_pack(const eye_state *s, uint8_t *p)
@@ -3150,6 +3739,51 @@ void eye_quality_pack(const eye_state *s, uint8_t *p)
   put32(p + 148, q.rw_ui_ps);
   put16(p + 152, q.rw_lo_ns);
   put16(p + 154, q.rw_hi_ns);
+  put32(p + 156, q.rw_nr);                        //fw 0.4.19 (protocol 1.42)
+
+  p[160] = q.ln_state;                            //the line levels and the common mode, information only
+  p[161] = q.ln_reason;
+  p[162] = q.ln_valid;
+  p[163] = q.ln_out;
+  put32(p + 164, q.ln_n[0]);
+  put32(p + 168, q.ln_n[1]);
+  put32(p + 172, q.ln_swap);
+
+  for(k = 0; k < 2; k++)
+    for(i = 0; i < EYE_LN_FIELDS; i++)
+      put16(p + 176 + 30 * k + 2 * i, (uint16_t)q.ln[k][i]);
+
+  p[236] = q.hint_n;                              //the install-check hints
+  for(i = 0; i < EYE_HINT_MAX; i++)
+    p[237 + i] = q.hint[i];
+
+  put32(p + 244, q.ev_total);                     //the event log
+  put32(p + 248, q.ev_first_ms);
+  put32(p + 252, q.ev_last_ms);
+  put32(p + 256, q.ev_now_ms);
+  p[260] = q.ev_count;
+  p[261] = q.wr_valid;
+  put16(p + 262, q.wr_n);
+  put32(p + 264, q.wr_hits);
+  put32(p + 268, q.wr_capture);
+  put32(p + 272, q.wr_ps);
+  put32(p + 276, q.wr_t_ms);
+
+  for(k = 0; k < q.ev_count; k++)
+  {
+    const eye_event *ev = &s->ev_ring[k];
+    uint8_t         *b = p + 280 + 24 * k;
+
+    put32(b + 0, ev->t_ms);
+    put32(b + 4, ev->capture);
+    put32(b + 8, ev->hits);
+    put16(b + 12, (uint16_t)ev->margin_pct);
+    put16(b + 14, (uint16_t)ev->dom_mv);
+    put16(b + 16, (uint16_t)ev->rec_mv);
+    put16(b + 18, (uint16_t)ev->cm_mv);
+    b[20] = ev->kind;
+    b[21] = ev->valid;
+  }
 }
 
 //----------------------------------------------------------------------------------------------------------------------------------

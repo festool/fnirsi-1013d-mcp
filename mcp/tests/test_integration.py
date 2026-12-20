@@ -31,7 +31,7 @@ def fw_text(name: str) -> str:
 
 
 def test_numbering_constants():
-    assert P.REBOOT_MINOR == 36 and P.PROTO_MINOR == P.RECWIDTH_MINOR == 41 and P.MASK_MODE_MINOR == 40 and P.ACK_FILTER_MINOR == 39 and P.QUALITY_MINOR == 38 and P.SAVE_PICTURE_MINOR == 37 and P.DISPLAY_MINOR == 34 and P.VIEW_MINOR == 33
+    assert P.REBOOT_MINOR == 36 and P.PROTO_MINOR == P.INSTALL_CHECK_MINOR == 42 and P.RECWIDTH_MINOR == 41 and P.MASK_MODE_MINOR == 40 and P.ACK_FILTER_MINOR == 39 and P.QUALITY_MINOR == 38 and P.SAVE_PICTURE_MINOR == 37 and P.DISPLAY_MINOR == 34 and P.VIEW_MINOR == 33
     for bit, cap in CAP_BITS.items():
         assert cap == 1 << bit
     assert P.Caps.CANFD_EYE == 1 << 30 and P.EYE_FIRST_MINOR == 36  # canfd-p4: detected by the bit only
@@ -58,7 +58,7 @@ def test_firmware_sources_agree():
     ts, td = fw_text("host_tests/test_session.c"), fw_text("host_tests/test_diag.c")
     assert set(re.findall(r"proto=1\.(\d+)", ts)) == {str(P.PROTO_MINOR)}
     assert set(re.findall(r"protocol 1\.(\d+), git", td)) == {str(P.PROTO_MINOR)}
-    minors = {int(n) for n in re.findall(r"T_EQ\(r\.p\[1\], (\d+)\)", ts) if 30 <= int(n) <= 41}  # GET_INFO byte 1
+    minors = {int(n) for n in re.findall(r"T_EQ\(r\.p\[1\], (\d+)\)", ts) if 30 <= int(n) <= 42}  # GET_INFO byte 1
     assert minors == {P.PROTO_MINOR}
 
 
@@ -163,3 +163,29 @@ def test_vectors_1_34_and_1_36_together():
         text = path.read_text(encoding="utf-8")
         for name in names_34 | names_36:
             assert f'"{name}"' in text
+
+
+def test_install_check_constants_agree_with_the_firmware():
+    """fw 0.4.19: every threshold of the install check is one number in eye_core.h and in canfd_eye.py (the two engines are bit-exact)."""
+    from fnirsi1013d import canfd_eye as E
+    h = fw_text("eye_core.h")
+
+    def define(name: str) -> int:
+        m = re.search(rf"#define {name}\s+\(?(-?\d+)\)?", h)
+        assert m, name
+        return int(m.group(1))
+
+    for c, py in (("EYE_NS_SWING_DIFF_MV", E.NS_SWING_DIFF_MV), ("EYE_NS_SWING_SE_MV", E.NS_SWING_SE_MV), ("EYE_NS_CLOSE", E.NS_CLOSE),
+                  ("EYE_QG_NOSIG", E.QG_NOSIG), ("EYE_LN_DOM_MV", E.LN_DOM_MV), ("EYE_LN_REC_HI_MV", E.LN_REC_HI_MV),
+                  ("EYE_LN_REC_LO_MV", E.LN_REC_LO_MV), ("EYE_LN_NEG_MV", E.LN_NEG_MV), ("EYE_LN_MIN_N", E.LN_MIN_N),
+                  ("EYE_LN_BIN_MV", E.LN_BIN_MV), ("EYE_LN_GUARD_MIN", E.LN_GUARD_MIN), ("EYE_LN_ISO_REC_LO", E.LN_ISO_REC[0]),
+                  ("EYE_LN_ISO_REC_HI", E.LN_ISO_REC[1]), ("EYE_LN_ISO_HDOM_LO", E.LN_ISO_HDOM[0]), ("EYE_LN_ISO_HDOM_HI", E.LN_ISO_HDOM[1]),
+                  ("EYE_LN_ISO_LDOM_LO", E.LN_ISO_LDOM[0]), ("EYE_LN_ISO_LDOM_HI", E.LN_ISO_LDOM[1]), ("EYE_LN_TOL_MV", E.LN_TOL_MV),
+                  ("EYE_EV_N", 16), ("EYE_EV_STEP_MV", E.EV_STEP_MV), ("EYE_EV_REF_N", E.EV_REF_N), ("EYE_EV_CAP_N", E.EV_CAP_N),
+                  ("EYE_HINT_MAX", E.HINT_MAX), ("EYE_HINT_TERM_HI_MV", E.HINT_TERM_HI_MV), ("EYE_HINT_LOAD_LO_MV", E.HINT_LOAD_LO_MV),
+                  ("EYE_HINT_LOAD_MIN_MV", E.HINT_LOAD_MIN_MV), ("EYE_HINT_CM_SPREAD_MV", E.HINT_CM_SPREAD_MV),
+                  ("EYE_HINT_CM_SHIFT_MV", E.HINT_CM_SHIFT_MV), ("EYE_HINT_REFL_MIN_PM", E.HINT_REFL_MIN_PM),
+                  ("EYE_HINT_REFL_MIN_DM", E.HINT_REFL_MIN_DM), ("EYE_QUALITY_LEN", E.QUALITY_LEN), ("EYE_QUALITY_LEN_141", E.QUALITY_LEN_141)):
+        assert define(c) == py, c
+    for i, name in enumerate(("NONE", "NOSIG", "RATE", "SWAP", "LEVEL", "TERM_HI", "LOAD_LO", "CM", "REFL", "EVENTS")):
+        assert define(f"EYE_HINT_{name}") == i == getattr(E, f"HINT_{name}")

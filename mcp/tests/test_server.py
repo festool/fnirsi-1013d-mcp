@@ -28,7 +28,7 @@ ALL_TOOLS = {
     "scope_dvm", "scope_counter", "scope_sweep", "scope_log", "scope_log_status", "scope_log_stop", "scope_wait_for_event",
     "scope_auto_set", "scope_measures", "scope_view", "scope_spectrum_settings", "scope_display", "scope_cursors",
     "scope_ref_math", "scope_cards", "scope_reboot",
-    "scope_canfd_eye_config", "scope_canfd_eye_control", "scope_canfd_eye_result", "scope_canfd_eye_image",
+    "scope_canfd_eye_config", "scope_canfd_eye_control", "scope_canfd_eye_result", "scope_canfd_eye_image", "scope_canfd_eye_worst_capture",
 }
 
 

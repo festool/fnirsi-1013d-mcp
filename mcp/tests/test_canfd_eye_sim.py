@@ -206,7 +206,7 @@ def test_read_map_requests(scope):
     hdr, rows = E.unpack_map_rows(raw(0, 150, 0))
     assert (hdr["first_row"], hdr["nrows"], rows.shape) == (150, 50, (50, 364))
     assert E.unpack_map_rows(raw(0, 0, 200))[0]["nrows"] == E.MAP_ROWS_MAX
-    for what, first, detail in ((2, 0, 0), (0, 200, 2)):
+    for what, first, detail in ((3, 0, 0), (0, 200, 2)):
         with pytest.raises(DeviceError) as e:
             raw(what, first, 1)
         assert (e.value.status, e.value.detail) == (P.Status.E_BAD_ARG, detail)

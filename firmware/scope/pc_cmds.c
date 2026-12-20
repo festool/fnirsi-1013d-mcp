@@ -2399,12 +2399,13 @@ static int h_eye_get_result(pc_session *s, const uint8_t *req, uint32_t len, uin
   return PC_OK;
 }
 
-//1.38 (fw 0.4.13, docs/protocol.md row 81): the signal quality. GET: the body of eye_quality_pack (128 bytes, 160 from 1.41; the request is empty,
+//1.38 (fw 0.4.13, docs/protocol.md row 81): the signal quality. GET: the body of eye_quality_pack (128 bytes, 160 from 1.41, 664 from 1.42; the request is empty,
 //extra bytes are ignored as GET_RESULT's). SET (16 bytes: u8 mask EYE_QS_*, u8 overlay 0 / 1, u8 metric EYE_QM_*, u8 filter 0 / 1
-//(1.39), i16 good, i16 warn, 8 bytes 0): the criteria back to the table first (DEFAULTS), then one criterion by hand (CRITERION), the
+//(1.39), i16 good, i16 warn, 8 bytes 0; overlay 0 off, 1 page 1, 2 page 2 (1.42)): the criteria back to the table first (DEFAULTS), then one criterion by hand (CRITERION), the
 //overlay (OVERLAY), the ACK edge filter (FILTER, 1.39: a change clears the map and the counters); every field is checked before
 //anything changes. E_BAD_ARG detail: 0 unknown mask bit, 1 overlay, 2 metric, 3 filter, 4 good, 6 warn (eye_qcrit_check). Answers
-//the GET body (1.39: bytes 116..127 carry the gate, the filter, ack_edges and ack_hits; 1.41: bytes 128..159 the recessive bit width).
+//the GET body (1.39: bytes 116..127 carry the gate, the filter, ack_edges and ack_hits; 1.41: bytes 128..159 the recessive bit width; 1.42: bytes
+//156..159 the single recessive bits that did not reach recessive, 160..663 the line levels and common mode, the install-check hints, the event log).
 static int h_eye_get_quality(pc_session *s, const uint8_t *req, uint32_t len, uint8_t *resp, uint32_t *rl)
 {
   (void)s; (void)req; (void)len;
@@ -2428,8 +2429,8 @@ static int h_eye_set_quality(pc_session *s, const uint8_t *req, uint32_t len, ui
 
   if(mask & ~(uint32_t)EYE_QS_ALL)
     return pc_error(s, PC_E_BAD_ARG, 0, "mask bits 0..3");
-  if((mask & EYE_QS_OVERLAY) && (req[1] > 1))
-    return pc_error(s, PC_E_BAD_ARG, 1, "overlay 0 or 1");
+  if((mask & EYE_QS_OVERLAY) && (req[1] > 2))
+    return pc_error(s, PC_E_BAD_ARG, 1, "overlay 0 (off), 1 (page 1) or 2 (page 2)");
   if((mask & EYE_QS_FILTER) && (req[3] > 1))
     return pc_error(s, PC_E_BAD_ARG, 3, "filter 0 or 1");
 
@@ -2444,9 +2445,11 @@ static int h_eye_set_quality(pc_session *s, const uint8_t *req, uint32_t len, ui
   return PC_OK;
 }
 
-//8-byte request: what (0 map rows, 1 column statistics), 0, u16 first_row, u16 nrows (0: as many as fit), u16 0. A 16-byte
-//header {u16 width, u16 height, u16 first_row, u16 nrows, u32 largest cell, u32 seq}, then the rows (row 0 = v_max) or
-//182 x {i16 min_high, i16 max_low, u32 band, u32 total}
+//8-byte request: what (0 map rows, 1 column statistics, 2 the worst capture's raw record: 1.42), 0, u16 first_row, u16 nrows (0: as many as fit),
+//u16 0. A 16-byte header {u16 width, u16 height, u16 first_row, u16 nrows, u32 largest cell, u32 seq}, then the rows (row 0 = v_max) or
+//182 x {i16 min_high, i16 max_low, u32 band, u32 total}. What 2 (fw 0.4.19, the event log's worst capture, quality body bytes 261..279): first_row =
+//the first sample, nrows = how many (0: all), header {u16 samples in the record (0 when none is kept), u16 0, u16 first, u16 count, u32 sample
+//period ps, u32 capture number}, then count CH1 codes and count CH2 codes
 #define PC_EYE_MAP_HDR   16
 #define PC_EYE_ROWS_MAX  ((PC_MAX_RESPONSE_PAYLOAD - PC_EYE_MAP_HDR) / (EYE_W * 2))
 
@@ -2458,11 +2461,42 @@ static int h_eye_read_map(pc_session *s, const uint8_t *req, uint32_t len, uint8
   if(len < 8)
     return pc_error(s, PC_E_BAD_LEN, 0, "8 bytes");
 
-  if(req[0] > 1)
-    return pc_error(s, PC_E_BAD_ARG, 0, "what 0..1");
+  if(req[0] > 2)
+    return pc_error(s, PC_E_BAD_ARG, 0, "what 0..2");
 
   first = pc_get_u16(req + 2);
   n     = pc_get_u16(req + 4);
+
+  if(req[0] == 2)                                //1.42: the worst capture's raw record (information only)
+  {
+    uint32_t        total = 0;
+    const uint8_t  *c1 = eye_worst_record(e, 0, &total), *c2 = eye_worst_record(e, 1, &total);
+
+    if(!c1 || !c2)
+      total = 0;
+
+    if(first > total)
+      first = total;
+
+    if(!n || (n > total - first))
+      n = total - first;
+
+    pc_put_u16(resp,      (uint16_t)total);
+    pc_put_u16(resp + 2,  0);
+    pc_put_u16(resp + 4,  (uint16_t)first);
+    pc_put_u16(resp + 6,  (uint16_t)n);
+    pc_put_u32(resp + 8,  total ? e->wr_ps : 0);
+    pc_put_u32(resp + 12, total ? e->wr_capture : 0);
+
+    for(i = 0; i < n; i++)
+    {
+      resp[PC_EYE_MAP_HDR + i]     = c1[first + i];
+      resp[PC_EYE_MAP_HDR + n + i] = c2[first + i];
+    }
+
+    *rl = PC_EYE_MAP_HDR + 2 * n;
+    return PC_OK;
+  }
 
   if(req[0] == 0)
   {
