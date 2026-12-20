@@ -3287,7 +3287,11 @@ class Device:
         anything changes; the map / the counters cleared as the bits say."""
         if self._req_len != EYE.CFG_LEN:
             raise _DevErr(P.Status.E_BAD_LEN, 0, "64 bytes")
-        new, eff, bad = EYE.merge_cfg(self.eye.cfg, EYE.EyeConfig.unpack(req.payload))
+        want = EYE.EyeConfig.unpack(req.payload)
+        if self.cfg.proto_minor is not None and self.cfg.proto_minor < P.MASK_MODE_MINOR and \
+                want.mask & (EYE.M_PERSIST | EYE.M_CRITERION) and want.flags & EYE.FLAG_MASK_REL:
+            raise _DevErr(P.Status.E_BAD_ARG, 53, EYE.cfg_error_text(53))   # a firmware before 1.40 knows no mask mode
+        new, eff, bad = EYE.merge_cfg(self.eye.cfg, want)
         if new is None:
             raise _DevErr(P.Status.E_BAD_ARG, bad or 0, EYE.cfg_error_text(bad or 0))
         self.eye.set_cfg(new)

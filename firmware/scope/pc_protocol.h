@@ -16,7 +16,7 @@
 #define PC_MAGIC0                 0xA5
 #define PC_MAGIC1                 0x13
 #define PC_PROTO_MAJOR            1
-#define PC_PROTO_MINOR            39   //1.1: GET_STATUS pass times (fw 0.1.1); 1.2: GET_LINK_STATS (fw 0.1.4);
+#define PC_PROTO_MINOR            40   //1.1: GET_STATUS pass times (fw 0.1.1); 1.2: GET_LINK_STATS (fw 0.1.4);
                                         //1.3: shared control, SET_ACQ_STATE, GET_CAPTURE_INFO (fw 0.2.0),
                                         //     SD sector commands (fw 0.2.2); 1.4: EXT trigger (FPGA 0x1533, fw 0.2.9);
                                         //1.5: GET_EVENT_LOG (fw 0.2.12); 1.6: FFT_BENCH (fw 0.2.27);
@@ -94,6 +94,11 @@
                                         //1.39 (canfd-render, fw 0.4.14): the ACK edge filter: EYE_GET_QUALITY bytes 116..127 (the
                                         //      validity gate, the filter, ack_edges, ack_hits), EYE_SET_QUALITY mask bit 3 +
                                         //      byte 3 (the filter on / off; a change clears the map and the counters)
+                                        //1.40 (canfd-render, fw 0.4.16): the CAN FD eye's mask mode: EYE_GET_CFG / EYE_SET_CFG flags bit 5
+                                        //      (0x20, set under the PERSIST mask bit: 0 ISO Fixed, 1 Auto-Track reference mask;
+                                        //      a firmware before 1.40 refuses it with E_BAD_ARG detail 53), EYE_GET_QUALITY bytes
+                                        //      12 (mode), 13 (0.1 % margin), 14..15 (vertical margin), 118..119 (horizontal margin),
+                                        //      valid bits 5..7, refl block byte 22 (distance valid)
 
 #define PC_HDR_SIZE               16
 #define PC_CRC_SIZE               4

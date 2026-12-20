@@ -315,9 +315,15 @@ int ui_eye_value(int row, const eye_cfg *c, char *buf)
 
     case UI_EYE_R_MASK:
       p = put(p, (c->mask_shape == EYE_MASK_RECT) ? "Rectangle" : (c->mask_shape == EYE_MASK_HEX) ? "Hexagon" : "Off");
+      //fw 0.4.16: the mask mode after the shape (ISO Fixed: the worst-case receive thresholds, an absolute keep-out zone; REL: the
+      //Auto-Track reference mask, moved by Auto setup, not a standard check)
+      if(c->mask_shape != EYE_MASK_OFF)
+        p = put(p, (c->flags & EYE_FLAG_MASK_REL) ? " REL" : " ISO");
       if((c->mask_shape != EYE_MASK_OFF) && ((c->flags & EYE_FLAG_MASK_HAND) ||
                                              (eye_preset_hand(c) & (EYE_PRE_MASK_HW | EYE_PRE_MASK_CORNER))))
         put(p, " (hand)");
+      else if((c->mask_shape != EYE_MASK_OFF) && (c->flags & EYE_FLAG_MASK_REL))
+        put(p, " (ref)");
       return (c->mask_shape == EYE_MASK_OFF) ? UI_SET_T_OFF : UI_SET_T_ON;
 
     case UI_EYE_R_DISPLAY:
@@ -431,6 +437,7 @@ int ui_eye_step(const eye_cfg *cur, int row, int dir, eye_cfg *req, uint32_t *ma
       eye_cfg d;
 
       eye_cfg_defaults(&d, (uint8)((cur->probe + 1) % 3));
+      eye_cfg_mask_defaults(&d, (cur->flags & EYE_FLAG_MASK_REL) ? 1 : 0);      //fw 0.4.16: the mask mode's own values
       req->probe         = d.probe;
       req->threshold_mv  = d.threshold_mv;
       req->hysteresis_mv = d.hysteresis_mv;
@@ -473,9 +480,31 @@ int ui_eye_step(const eye_cfg *cur, int row, int dir, eye_cfg *req, uint32_t *ma
     }
 
     case UI_EYE_R_MASK:
-      req->mask_shape = (uint8)((cur->mask_shape + 1) % 3);
-      *mask = EYE_M_MASK;
+    {
+      //fw 0.4.16: Hexagon ISO -> Rectangle ISO -> Hexagon REL -> Rectangle REL -> Off -> Hexagon ISO. The mode goes with the shape
+      //(PERSIST carries it, the engine resets the mask's centre / half height and clears the eye on a change)
+      uint8 rel = (uint8)((cur->flags & EYE_FLAG_MASK_REL) ? 1 : 0), shape = cur->mask_shape;
+
+      if(shape == EYE_MASK_OFF)
+      {
+        shape = EYE_MASK_HEX;
+        rel   = 0;
+      }
+      else if(shape == EYE_MASK_HEX)
+        shape = EYE_MASK_RECT;
+      else if(!rel)
+      {
+        shape = EYE_MASK_HEX;
+        rel   = 1;
+      }
+      else
+        shape = EYE_MASK_OFF;
+
+      req->mask_shape = shape;
+      req->flags      = (uint8)((cur->flags & ~EYE_FLAG_MASK_REL) | (rel ? EYE_FLAG_MASK_REL : 0));
+      *mask = EYE_M_MASK | EYE_M_PERSIST;
       break;
+    }
 
     case UI_EYE_R_MARGIN:
       t = (int32)cur->mask_margin_pct;
@@ -706,9 +735,10 @@ int ui_eye_auto_text(const eye_cfg *c, uint8 why, char *buf)
           p = put(p, ", phase data");
       }
 
-      //fw 0.4.7: the mask Auto setup centred on the levels
+      //fw 0.4.7: the mask Auto setup centred on the levels (fw 0.4.16: only in Auto-Track, ", mask REL"; ISO Fixed names it ", mask ISO":
+      //Auto setup measured the levels and left the mask where the standard puts it)
       if((c->mask_shape != EYE_MASK_OFF) && !(c->flags & EYE_FLAG_MASK_HAND) && !(st & EYE_AUTO_MASK_WARN))
-        p = put(p, ", mask auto");
+        p = put(p, (c->flags & EYE_FLAG_MASK_REL) ? ", mask REL" : ", mask ISO");
     }
 
     if(st & EYE_AUTO_MASK_WARN)
@@ -825,7 +855,10 @@ int ui_eye_guide(int which, const eye_cfg *c, int32 *v, int32 *v2, char *buf)
       *v2 = c->mask_vc_mv + h;
       p = put_volts(put(p, "Mask "), *v, 0);
       *p++ = '-';
-      put_volts(p, *v2, 1);
+      p = put_volts(p, *v2, 1);
+      //fw 0.4.16: the mode after the extent: ISO (absolute, 0.5 .. 0.9 V), hand (moved by hand), REL (Auto-Track reference mask)
+      put(p, (c->flags & EYE_FLAG_MASK_REL) ? ((c->flags & EYE_FLAG_MASK_HAND) ? " REL hand" : " REL") :
+             ((c->flags & EYE_FLAG_MASK_HAND) ? " hand" : " ISO"));
       return 1;
 
     case UI_EYE_G_SP:
@@ -838,6 +871,89 @@ int ui_eye_guide(int which, const eye_cfg *c, int32 *v, int32 *v2, char *buf)
     default:
       return 0;
   }
+}
+
+//fw 0.4.16: the vertical scale (ui_eye.h)
+int ui_eye_vticks(const eye_cfg *c, int32 *first_mv, int32 *step_mv)
+{
+  static const int32 ladder[8] = { 100, 200, 500, 1000, 2000, 5000, 10000, 20000 };
+  int32 span = (int32)c->v_max_mv - c->v_min_mv, st = ladder[7], f, n = 0;
+  int   i;
+
+  for(i = 0; i < 8; i++)
+    if(span <= 10 * ladder[i])
+    {
+      st = ladder[i];
+      break;
+    }
+
+  f = (c->v_min_mv >= 0) ? ((c->v_min_mv + st - 1) / st) * st : -(((-(int32)c->v_min_mv) / st) * st);
+
+  for(i = 0; f + i * st <= c->v_max_mv; i++)
+    n++;
+
+  *first_mv = f;
+  *step_mv  = st;
+  return (n > UI_EYE_VT_MAX) ? UI_EYE_VT_MAX : n;
+}
+
+char *ui_eye_vtick_label(char *buf, int32 mv)
+{
+  char  *p = buf;
+  uint32 a = (uint32)((mv < 0) ? -mv : mv), f = a % 1000;
+
+  if(!a)
+  {
+    *p++ = '0';
+    *p = 0;
+    return p;
+  }
+
+  if(mv < 0)
+    *p++ = '-';
+
+  p = putu(p, a / 1000);
+
+  if(f)
+  {
+    *p++ = '.';
+    *p++ = (char)('0' + f / 100);
+
+    if(f % 100)
+    {
+      *p++ = (char)('0' + (f / 10) % 10);
+
+      if(f % 10)
+        *p++ = (char)('0' + f % 10);
+    }
+  }
+
+  *p++ = 'V';
+  *p = 0;
+  return p;
+}
+
+void ui_eye_scale_text(const eye_cfg *c, char *buf)
+{
+  int32  f, st;
+  uint32 a, fr;
+  char  *p = put(buf, (c->probe == EYE_PROBE_CH1) ? "CH1 " : (c->probe == EYE_PROBE_CH2) ? "CH2 " : "diff ");
+
+  (void)ui_eye_vticks(c, &f, &st);
+  a  = (uint32)st / 1000;
+  fr = (uint32)st % 1000;
+  p = putu(p, a);
+
+  if(fr)
+  {
+    *p++ = '.';
+    *p++ = (char)('0' + fr / 100);
+
+    if(fr % 100)
+      *p++ = (char)('0' + (fr / 10) % 10);
+  }
+
+  put(p, " V/div");
 }
 
 void ui_eye_label_ys(const uint32 line_y[3], int mask, uint32 y_top, uint32 y_bot, uint32 out[4])
@@ -951,6 +1067,22 @@ int ui_eye_q_badge(const eye_quality *q, char *buf)
     default: break;
   }
 
+  //fw 0.4.16: the Auto-Track mask is a reference, not a standard check: no grade colour, "REF - Margin +35%" in the neutral tone
+  if(q->ref)
+  {
+    p = put(buf, q->provisional ? "Prov. REF" : "REF");
+
+    if(q->valid & EYE_QV_MARGIN)
+    {
+      p = put(p, " - Margin ");
+      put_margin(p, q->margin_pct);
+    }
+    else if(q->grade == EYE_Q_NONE)
+      put(p, " --");
+
+    return EYE_Q_REF;
+  }
+
   if(q->grade == EYE_Q_NONE)
   {
     put(buf, "Quality --");
@@ -987,8 +1119,8 @@ void ui_eye_q_row(int m, const eye_quality *q, ui_eye_qrow *o)
   int32 v = 0;
 
   o->name[0] = o->value[0] = o->crit[0] = 0;
-  o->tone     = ((m >= 0) && (m < EYE_QM_N)) ? q->mgrade[m] : EYE_Q_NONE;
-  o->deciding = (uint8)((q->grade != EYE_Q_NONE) && (q->decider == m));
+  o->tone     = ((m >= 0) && (m < EYE_QM_N) && !q->ref) ? q->mgrade[m] : EYE_Q_NONE;      //fw 0.4.16: REF: no grade colours or words
+  o->deciding = (uint8)((q->grade != EYE_Q_NONE) && (q->decider == m) && !q->ref);
   o->fill_pm  = o->warn_pm = o->good_pm = -1;
 
   if((m < 0) || (m >= EYE_QM_N))
@@ -1096,6 +1228,12 @@ int ui_eye_q_title(const eye_quality *q, char *buf)
     default: break;
   }
 
+  if(q->ref)
+  {
+    put(p, "REF, Auto-Track mask: a reference, not a standard grade");
+    return EYE_Q_REF;
+  }
+
   if(q->grade == EYE_Q_NONE)
   {
     put(p, "no data yet");
@@ -1191,7 +1329,8 @@ int ui_eye_q_excluded(const eye_quality *q, char *buf)
 
 int ui_eye_q_refl(const eye_refl *r, int k, char *buf)
 {
-  char *p = put(buf, k ? "Dom>Rec  " : "Rec>Dom  ");
+  //fw 0.4.16: Rec>Dom is the representative edge; Dom>Rec (aux) carries the transceiver's active-to-passive release knee and overestimates
+  char *p = put(buf, k ? "Dom>Rec aux  " : "Rec>Dom  ");
 
   if(!r->ok[k])
   {
@@ -1222,6 +1361,13 @@ int ui_eye_q_refl(const eye_refl *r, int k, char *buf)
   else
     p = put(p, "RT over the window  ");
 
+  //fw 0.4.16: above 2 Mb/s no step is detected (the edge takes a quarter of the UI): "Clean" would say more than was measured
+  if(!r->dist_ok)
+  {
+    put(p, "Step n/a (2M only)");
+    return EYE_Q_NONE;
+  }
+
   if(r->step[k])
   {
     p = put(p, "Step ");
@@ -1239,27 +1385,22 @@ int ui_eye_q_refl(const eye_refl *r, int k, char *buf)
 int ui_eye_q_refl_note(const eye_refl *r, char *buf)
 {
   char *p;
-  int   a = r->ok[0] && r->step[0], b = r->ok[1] && r->step[1];
 
   buf[0] = 0;
 
-  if(!a && !b)
+  if(!r->dist_ok)
+  {
+    put(buf, "Reflection distance: n/a (2M only)");
+    return EYE_Q_NONE;
+  }
+
+  //fw 0.4.16: the distance comes from the Rec>Dom edge alone (Dom>Rec is auxiliary and reads long)
+  if(!(r->ok[0] && r->step[0]))
     return EYE_Q_NONE;
 
   p = put(buf, "Est. reflection ~");
-
-  if(a)
-    p = put_fix(p, r->dist_dm[0], 10);
-
-  if(a && b)
-    p = put(p, " m / ~");
-
-  if(b)
-    p = put_fix(p, r->dist_dm[1], 10);
-
-  p = put(p, " m (");
-  p = put(p, (a && b) ? "" : a ? "Rec>Dom; " : "Dom>Rec; ");
-  put(p, "5 ns/m round trip), not the bus length");
+  p = put_fix(p, r->dist_dm[0], 10);
+  put(p, " m (Rec>Dom; 5 ns/m round trip), not the bus length");
   return EYE_Q_NONE;
 }
 

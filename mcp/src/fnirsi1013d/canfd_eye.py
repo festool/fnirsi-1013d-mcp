@@ -67,7 +67,13 @@ FLAG_MASK_HAND = 0x04
 FLAG_PHASE_HAND = 0x08
 #: fw 0.4.11, read only: bit 4 = the display range was set by hand (moved away from the probe's defaults); Auto setup keeps it
 FLAG_RANGE_HAND = 0x10
-FLAGS_ALL = FLAG_STOP_ON_FAIL | FLAG_AUTO_OFF | FLAG_MASK_HAND | FLAG_PHASE_HAND | FLAG_RANGE_HAND
+#: fw 0.4.16 (protocol 1.40): bit 5 = the mask mode, set under M_PERSIST. 0 = ISO Fixed (the default, always at boot): the keep-out
+#: zone is the absolute receive-threshold window 0.5 .. 0.9 V of the differential probe, which nothing moves. 1 = Auto-Track (a
+#: reference): the 0.4.7 .. 0.4.15 mask, centred on the measured threshold, moved by Auto setup and the level watch. Not saved.
+FLAG_MASK_REL = 0x20
+FLAGS_ALL = (FLAG_STOP_ON_FAIL | FLAG_AUTO_OFF | FLAG_MASK_HAND | FLAG_PHASE_HAND | FLAG_RANGE_HAND | FLAG_MASK_REL)
+#: ISO Fixed mask, differential probe: centre 700 mV, half height 200 mV (0.5 .. 0.9 V); single-ended: half of it around 2.5 V
+ISO_VC_MV, ISO_HH_MV = 700, 200
 AUTO_RANGE_MIN_MARGIN_MV = 300   # fw 0.4.11: Auto setup's display range keeps at least this far from either level
 AUTO_MASK_HH_PCT = 15    # Auto setup's mask half height, % of the measured swing
 #: CFG byte 63 (was reserved 0): the auto setup's status, read only (EYE_AUTO_*)
@@ -101,10 +107,14 @@ QM_N = 4
 QM_NAMES = ("mask_margin", "eye_width", "eye_height", "tie")
 QM_SHORT = ("Margin", "Width", "Height", "TIE")   # the badge's names
 Q_NONE, Q_GOOD, Q_WARN, Q_BAD = 0, 1, 2, 3
+Q_REF = 4   # fw 0.4.16: a tone only (the Auto-Track reference mask's badge), never a grade
 Q_NAMES = ("none", "GOOD", "WARN", "BAD")
 Q_MIN_WFM, Q_MIN_TIE_N, Q_SCALE_MAX, Q_SHOW_MAX_PCT, Q_RELAX_BPS = 100, 20, 4000, 100, 8_000_000
 Q_DOM_LO_MV, Q_DOM_HI_MV = 1500, 3000
 QV_MARGIN, QV_WIDTH, QV_HEIGHT, QV_TIE, QV_LEVELS = 0x01, 0x02, 0x04, 0x08, 0x10
+#: fw 0.4.16, reference values (never graded): horizontal margin, vertical margin, the margin at the 0.1 % hit-rate point
+QV_HMARGIN, QV_VMARGIN, QV_RATE01 = 0x20, 0x40, 0x80
+Q_HIST_BINS, Q_HIST_BIN_PM, Q_RATE01_MIN_N = 200, 10, 1000
 QD_UNKNOWN, QD_INSIDE, QD_BELOW, QD_ABOVE = 0, 1, 2, 3
 QD_NAMES = ("unknown", "inside", "below", "above")
 #: the criteria: (good, warn, good at Q_RELAX_BPS and above, hysteresis) per metric, in the metric's unit (margin %, width and
@@ -136,6 +146,8 @@ REFL_W, REFL_BINS, REFL_BIN_PM, REFL_LO_BINS = 80, 64, 25, 12
 REFL_AHEAD_PS, REFL_BEHIND_PS, REFL_MIN_N = 150_000, 50_000, 20
 REFL_FLAT, REFL_FAST, REFL_RISE, REFL_MAX_STEP, REFL_MIN_W_PS = 40, 100, 150, 900, 15_000
 REFL_RT_GOOD, REFL_RT_BAD = 150, 300
+#: fw 0.4.16: the step is only detected at a shown bit rate up to 2 Mb/s (no distance above); round trip 10 ns per metre of line
+REFL_DIST_MAX_BPS, REFL_NS_PER_M_RT = 2_000_000, 10
 AUTO_BINS, AUTO_LO_MV, AUTO_MIN_SEP_MV, AUTO_MIN_SEP_CODES, AUTO_MIN_SAMPLES = 512, -2048, 300, 8, 64
 #: the acquisition preset a start from off applies (pc_eye_auto_preset): time/div index 28 (500 ns/div, 200 MS/s),
 #: 16382 samples, pretrigger preset_pretrigger(nominal_bps) (fw 0.4.9; 1500 before), Auto trigger mode, filter off, RUN
@@ -267,7 +279,7 @@ class EyeConfig:
     mask_hw_pm: int = 150
     mask_corner_pm: int = 50
     mask_vc_mv: int = 700
-    mask_hh_mv: int = 300
+    mask_hh_mv: int = ISO_HH_MV
     mask_margin_pct: int = 0
     limit_hi_mv: int = LIMIT_HI_OFF
     limit_lo_mv: int = LIMIT_LO_OFF
@@ -293,9 +305,18 @@ class EyeConfig:
             c.band_hi_mv = 2500 + (450 if sgn > 0 else -250)
             c.v_min_mv = 1500 if sgn > 0 else 500
             c.v_max_mv = 4500 if sgn > 0 else 3500
-            c.mask_vc_mv = c.threshold_mv
-            c.mask_hh_mv = 150
+        c.mask_defaults(False)   # fw 0.4.16: ISO Fixed
         return c
+
+    def mask_defaults(self, rel: bool) -> None:
+        """eye_cfg_mask_defaults: the mask centre / half height of a mask mode for this probe and threshold. ISO Fixed: 700 / 200 mV
+        differential, 2850 / 100 (CH1), 2150 / 100 (CH2); Auto-Track (rel): the pre-0.4.16 defaults (700 / 300, the threshold / 150)."""
+        if self.probe == PROBE_DIFF:
+            self.mask_vc_mv, self.mask_hh_mv = (700, 300) if rel else (ISO_VC_MV, ISO_HH_MV)
+        else:
+            sgn = 1 if self.probe == PROBE_CH1 else -1
+            self.mask_vc_mv = self.threshold_mv if rel else 2500 + sgn * (ISO_VC_MV // 2)
+            self.mask_hh_mv = 150 if rel else ISO_HH_MV // 2
 
     def sp_pm(self) -> int:
         return self.sp_data_pm if self.phase == PHASE_DATA else self.sp_nominal_pm
@@ -378,10 +399,15 @@ class EyeConfig:
             "hysteresis_mv": self.hysteresis_mv, "band_mv": [self.band_lo_mv, self.band_hi_mv],
             "range_mv": [self.v_min_mv, self.v_max_mv],
             "sample_point_pct": {"nominal": self.sp_nominal_pm / 10, "data": self.sp_data_pm / 10},
-            "mask": {"shape": pick(MASK_NAMES, self.mask_shape), "half_width_ui": self.mask_hw_pm / 1000,
+            "mask": {"mode": "auto_track" if self.flags & FLAG_MASK_REL else "iso_fixed",
+                     "shape": pick(MASK_NAMES, self.mask_shape), "half_width_ui": self.mask_hw_pm / 1000,
                      "corner_ui": self.mask_corner_pm / 1000, "centre_mv": self.mask_vc_mv,
                      "half_height_mv": self.mask_hh_mv, "margin_pct": self.mask_margin_pct,
-                     "kind": "user keep-out mask (not a standard compliance mask)"},
+                     "by_hand": bool(self.flags & FLAG_MASK_HAND),
+                     "kind": ("Auto-Track REFERENCE mask: centred on the measured threshold, 15 % of the swing, moved by Auto setup "
+                              "(not an absolute criterion)" if self.flags & FLAG_MASK_REL else
+                              "ISO Fixed keep-out mask: absolute 0.5 .. 0.9 V receive-threshold window, centred on the sample point "
+                              "(instrument-vendor practice, not a standard template)")},
             "limits_mv": {"upper": None if self.limit_hi_mv == LIMIT_HI_OFF else self.limit_hi_mv,
                           "lower": None if self.limit_lo_mv == LIMIT_LO_OFF else self.limit_lo_mv},
             "persistence": pick(PERSIST_NAMES, self.persist), "criterion": pick(CRITERION_NAMES, self.criterion),
@@ -418,7 +444,7 @@ CFG_ERRORS: dict[int, str] = {
     38: "mask half width must be 1 .. 45 % of the UI and, with the margin, stay inside the UI around the sample point",
     40: "the hexagon's corner must not exceed the half width", 44: "mask half height must be 10 .. 5000 mV",
     46: "mask margin must be -50 .. 100 %", 48: "the upper limit must be above the lower limit",
-    52: "criterion must be hits or waveforms", 53: "flags: only stop_on_fail (bit 0) and auto_setup off (bit 1)",
+    52: "criterion must be hits or waveforms", 53: "flags: only stop_on_fail (bit 0), auto_setup off (bit 1) and the mask mode (bit 5)",
     60: "the sample-point tolerance must be 0 .. 50,000 ppm",
     62: "display: palette heat / green / teal, intensity log / linear, render graded / classic",
 }
@@ -572,12 +598,22 @@ def merge_cfg(cur: EyeConfig, req: EyeConfig) -> tuple[EyeConfig | None, int, in
         preset_apply(n)                                             # and what depends on them goes to their preset
         n.auto_status = cur.auto_status   # the status is the engine's, not a setting
     rate_hand = False
+    mode_sw = False
     for bit, names in MASK_FIELDS.items():
+        if bit == M_MASK and mask & M_PERSIST and (req.flags ^ n.flags) & FLAG_MASK_REL:
+            # fw 0.4.16: the mask mode. A change puts the mask centre / half height at the new mode's values and ends "by hand"; a MASK
+            # in the same request that still carries the old values (a client that sends the mask it read) is ignored for them
+            mode_sw = True
+            n.flags = (n.flags & ~FLAG_MASK_REL) | (req.flags & FLAG_MASK_REL)
+            n.flags &= ~FLAG_MASK_HAND
+            n.mask_defaults(bool(n.flags & FLAG_MASK_REL))
         if mask & bit:
             if bit == M_PHASE and req.phase != n.phase and not mask & M_RATES:
                 n.flags |= FLAG_PHASE_HAND   # fw 0.4.7: a phase chosen on its own (with a rate change it is a consequence)
-            if bit == M_MASK and (req.mask_vc_mv != n.mask_vc_mv or req.mask_hh_mv != n.mask_hh_mv):
-                d = EyeConfig.defaults(n.probe)   # fw 0.4.7: moved off the probe's defaults = by hand; back = Auto's again
+            keep = (bit == M_MASK and mode_sw and req.mask_vc_mv == cur.mask_vc_mv and req.mask_hh_mv == cur.mask_hh_mv)
+            if bit == M_MASK and not keep and (req.mask_vc_mv != n.mask_vc_mv or req.mask_hh_mv != n.mask_hh_mv):
+                d = EyeConfig.defaults(n.probe)   # fw 0.4.7: moved off the mode's defaults = by hand; back = the mode's again
+                d.mask_defaults(bool(n.flags & FLAG_MASK_REL))
                 if req.mask_vc_mv == d.mask_vc_mv and req.mask_hh_mv == d.mask_hh_mv:
                     n.flags &= ~FLAG_MASK_HAND
                 else:
@@ -596,6 +632,8 @@ def merge_cfg(cur: EyeConfig, req: EyeConfig) -> tuple[EyeConfig | None, int, in
                     n.rate_hand = 1
                 old_nom, old_data = n.nominal_bps, n.data_bps
             for k in names:
+                if keep and k in ("mask_vc_mv", "mask_hh_mv"):
+                    continue
                 setattr(n, k, getattr(req, k))
             if bit == M_RATES:
                 preset_follow(n, old_nom, old_data)   # the settings still at the old rates' preset move to the new one
@@ -622,6 +660,8 @@ def merge_cfg(cur: EyeConfig, req: EyeConfig) -> tuple[EyeConfig | None, int, in
     eff = (E_MAP_CLEARED if mask & M_CLEARS_MAP else 0) | (E_COUNTS_CLEARED if mask & M_CLEARS_COUNTS else 0)
     if fold_lines(n.display) != fold_lines(cur.display):
         eff |= E_MAP_CLEARED   # canfd-render: dots and lines do not mix in one map
+    if mode_sw:
+        eff |= E_MAP_CLEARED | E_COUNTS_CLEARED   # fw 0.4.16: another mask: the old verdict and margin are not its
     return n, eff, None
 
 
@@ -672,17 +712,31 @@ def auto_levels(cur: EyeConfig, lo_mv: int, hi_mv: int) -> tuple[int, EyeConfig 
                             band_lo_mv=max(thr - d, -32768), band_hi_mv=min(thr + d, 32767))
     if not cur.flags & FLAG_RANGE_HAND:
         n.v_min_mv, n.v_max_mv = max(vmin, -32700), min(vmax, 32700)
-    if not cur.flags & FLAG_MASK_HAND:
-        # fw 0.4.7: a mask nobody set by hand follows the levels: centred on the threshold, half height 15 % of the swing
-        n.mask_vc_mv = thr
-        n.mask_hh_mv = min(max(div_round(a * AUTO_MASK_HH_PCT, 100), 10), 5000)
+    if cur.flags & FLAG_MASK_REL and not cur.flags & FLAG_MASK_HAND:
+        # fw 0.4.7 / 0.4.16: in Auto-Track a mask nobody set by hand follows the levels: centred on the threshold, half height
+        # 15 % of the swing. ISO Fixed (the default) never moves it
+        _auto_mask(n, lo_mv, hi_mv)
     if n.check() is not None:
         return 0, None
     st = AUTO_LEVELS
-    h = div_round(n.mask_hh_mv * (100 + n.mask_margin_pct), 100)   # mask_geo's half height
-    if n.mask_shape != MASK_OFF and (n.mask_vc_mv - h < lo_mv + d or n.mask_vc_mv + h > hi_mv - d):
+    if _mask_misfit(n, lo_mv, hi_mv):
         st |= AUTO_MASK_WARN
     return st, n
+
+
+def _auto_mask(n: EyeConfig, lo_mv: int, hi_mv: int) -> None:
+    """auto_mask: the Auto-Track mask for levels lo .. hi (mV): centre on the threshold, half height 15 % of the swing."""
+    n.mask_vc_mv = div_round(lo_mv + hi_mv, 2)
+    n.mask_hh_mv = min(max(div_round((hi_mv - lo_mv) * AUTO_MASK_HH_PCT, 100), 10), 5000)
+
+
+def _mask_misfit(n: EyeConfig, lo_mv: int, hi_mv: int) -> bool:
+    """mask_misfit: the mask (with its margin, as mask_geo) must stay a tenth of the swing clear of both levels."""
+    d = div_round(hi_mv - lo_mv, 10)
+    if n.mask_shape == MASK_OFF:
+        return False
+    h = div_round(n.mask_hh_mv * (100 + n.mask_margin_pct), 100)
+    return n.mask_vc_mv - h < lo_mv + d or n.mask_vc_mv + h > hi_mv - d
 
 
 # --- result -------------------------------------------------------------------------------------------------------------
@@ -793,9 +847,9 @@ def qcrit_check(metric: int, good: int, warn: int) -> int | None:
     return None
 
 
-_Q_HEAD = struct.Struct("<8B4B4x hHhhIHH hhIIhhhhhhhh")   # offsets 0..59 (the reflection blocks follow at 60)
-_Q_REFL = struct.Struct("<4BIIHHIH6x")
-_Q_TAIL = struct.Struct("<BB2xII")                      # offset 116: gate, filter, ack_edges, ack_hits (fw 0.4.14, protocol 1.39)
+_Q_HEAD = struct.Struct("<8B4B Bbh hHhhIHH hhIIhhhhhhhh")   # offsets 0..59 (the reflection blocks follow at 60)
+_Q_REFL = struct.Struct("<4BIIHHIHB5x")
+_Q_TAIL = struct.Struct("<BBhII")                      # offset 116: gate, filter, hmargin_pm (fw 0.4.16), ack_edges, ack_hits (fw 0.4.14, protocol 1.39)
 assert _Q_HEAD.size == 60 and _Q_REFL.size == 28 and 60 + 2 * 28 == 116 and 116 + _Q_TAIL.size == QUALITY_LEN
 
 
@@ -813,6 +867,7 @@ class EyeRefl:
     step_pm: int = 0
     width_ps: int = 0
     dist_dm: int = 0
+    dist_ok: int = 0   # fw 0.4.16 (0 on the wire before 1.40: the host client sets 1 there): the shown bit rate is at most REFL_DIST_MAX_BPS (a step is only detected there)
 
     def describe(self) -> dict[str, Any]:
         out: dict[str, Any] = {"edges": self.n, "profile": bool(self.ok)}
@@ -824,7 +879,10 @@ class EyeRefl:
         out["reflection_step"] = bool(self.step)
         out["first_step_pct"] = self.step_pm / 10 if self.width_ps else None
         out["flat_width_ns"] = self.width_ps / 1000 if self.width_ps else None
-        out["estimated_reflection_distance_m"] = self.dist_dm / 10 if self.step else None
+        out["estimated_reflection_distance_m"] = self.dist_dm / 10 if self.step and self.dist_ok else None
+        out["distance_available"] = bool(self.dist_ok)
+        if self.step and not self.dist_ok:
+            out["estimated_reflection_distance_text"] = "n/a (2M only)"
         return out
 
 
@@ -860,33 +918,57 @@ class EyeQuality:
     ack_edges: int = 0         # fw 0.4.14: left out by the filter since the counters were cleared (not in any grade)
     ack_hits: int = 0
     ack_known: int = 1         # not on the wire: 0 for a 1.38 firmware (bytes 116.. mean nothing there); the host client sets it
+    ref: int = 0               # fw 0.4.16 (protocol 1.40): the mask is the Auto-Track reference one (no standard grade)
+    hmargin_pm: int = 0        # fw 0.4.16 reference values (valid QV_HMARGIN / QV_VMARGIN / QV_RATE01): never graded
+    vmargin_mv: int = 0
+    rate01_pct: int = 0
+    mask_known: int = 1        # not on the wire: 0 for a firmware before 1.40 (bytes 12..15 and 118..119 mean nothing there)
 
     def pack(self) -> bytes:
         out = bytearray(QUALITY_LEN)
         _Q_HEAD.pack_into(out, 0, self.grade, self.provisional, self.decider, self.valid, self.overlay, self.hand,
-                          self.dom_range, self.dom_low, *self.mgrade, self.margin_pct, self.width_pm, self.height_mv,
+                          self.dom_range, self.dom_low, *self.mgrade, self.ref, self.rate01_pct, self.vmargin_mv, self.margin_pct, self.width_pm, self.height_mv,
                           self.height_pm, self.tie_pp_ps, self.tie_pp_pm, self.scale_pm, self.dom_mv, self.rec_mv,
                           self.wfm_tested, self.wfm_failed, *self.good, *self.warn)
         for k, r in enumerate(self.refl):
             _Q_REFL.pack_into(out, 60 + 28 * k, r.ok, r.rt_ok, r.step, r.rt_label, r.n, r.rt_ps, r.rt_ui_pm, r.step_pm,
-                              r.width_ps, r.dist_dm)
-        _Q_TAIL.pack_into(out, 116, self.gate, self.filter, self.ack_edges, self.ack_hits)
+                              r.width_ps, r.dist_dm, r.dist_ok)
+        _Q_TAIL.pack_into(out, 116, self.gate, self.filter, self.hmargin_pm, self.ack_edges, self.ack_hits)
         return bytes(out)
 
     @classmethod
     def unpack(cls, data: bytes) -> EyeQuality:
         data = bytes(data) + b"\0" * max(0, QUALITY_LEN - len(data))
         v = _Q_HEAD.unpack_from(data)
-        q = cls(*v[:8], mgrade=list(v[8:12]), margin_pct=v[12], width_pm=v[13], height_mv=v[14], height_pm=v[15],
-                tie_pp_ps=v[16], tie_pp_pm=v[17], scale_pm=v[18], dom_mv=v[19], rec_mv=v[20], wfm_tested=v[21],
-                wfm_failed=v[22], good=list(v[23:27]), warn=list(v[27:31]))
+        q = cls(*v[:8], mgrade=list(v[8:12]), ref=v[12], rate01_pct=v[13], vmargin_mv=v[14], margin_pct=v[15], width_pm=v[16],
+                height_mv=v[17], height_pm=v[18], tie_pp_ps=v[19], tie_pp_pm=v[20], scale_pm=v[21], dom_mv=v[22], rec_mv=v[23],
+                wfm_tested=v[24], wfm_failed=v[25], good=list(v[26:30]), warn=list(v[30:34]))
         q.refl = [EyeRefl(*_Q_REFL.unpack_from(data, 60 + 28 * k)) for k in range(2)]
-        q.gate, q.filter, q.ack_edges, q.ack_hits = _Q_TAIL.unpack_from(data, 116)
+        q.gate, q.filter, q.hmargin_pm, q.ack_edges, q.ack_hits = _Q_TAIL.unpack_from(data, 116)
         return q
 
     @property
     def deciding_metric(self) -> str | None:
         return QM_NAMES[self.decider] if self.decider < QM_N else None
+
+    def mask_describe(self) -> dict[str, Any]:
+        """The mask mode of the grade: ISO Fixed (absolute, graded) or Auto-Track (a reference: REF, never a standard grade)."""
+        return {"mode": "auto_track" if self.ref else "iso_fixed", "reference": bool(self.ref),
+                "label": ("REL: Auto-Track reference mask, centred on the measured threshold; not a standard check (REF PASS / REF FAIL)"
+                          if self.ref else "ISO: absolute keep-out 0.5 .. 0.9 V centred on the sample point")}
+
+    def reference_describe(self) -> dict[str, Any]:
+        """Reference values of the mask (fw 0.4.16, never graded): the margins in the other two directions and the scale at the
+        0.1 % hit-rate point. None where the firmware does not report them (before 1.40, no mask, too few samples)."""
+        v = self.valid if self.mask_known else 0
+        return {"horizontal_margin_ui": self.hmargin_pm / 1000 if v & QV_HMARGIN else None,
+                "vertical_margin_mv": self.vmargin_mv if v & QV_VMARGIN else None,
+                "margin_at_0_1pct_hit_rate_pct": (f"+{Q_SHOW_MAX_PCT}%+" if self.rate01_pct >= Q_SHOW_MAX_PCT else self.rate01_pct)
+                if v & QV_RATE01 else None,
+                "note": ("not graded. horizontal: the mask's half width can grow by this much (UI) before a sample hits, at its "
+                         "own height; vertical: the half height by this much (mV) at its own width; negative = hits. "
+                         "margin_at_0_1pct_hit_rate: the mask scale (as mask_margin_pct, 1 % steps, needs 1,000 folded samples) at "
+                         "which 0.1 % of the samples hit")}
 
     def excluded_describe(self, edges_kept: int) -> dict[str, Any] | None:
         """The ``excluded`` object of ``scope_canfd_eye_result`` (fw 0.4.14): what the ACK edge filter left out since the counters
@@ -917,7 +999,8 @@ class EyeQuality:
             val, unit = vals[m]
             d = divs[m]
             metrics[QM_NAMES[m]] = {
-                "value": val, "unit": unit, "grade": Q_NAMES[self.mgrade[m]] if self.mgrade[m] else None,
+                "value": val, "unit": unit,
+                "grade": Q_NAMES[self.mgrade[m]] if self.mgrade[m] and not self.ref else None,
                 "good": self.good[m] / d, "warn": self.warn[m] / d, "criterion": "hand" if self.hand >> m & 1 else "default",
                 "direction": "lower is better" if m == QM_TIE else "higher is better"}
         metrics[QM_NAMES[QM_MARGIN]]["shown"] = (None if not v & QV_MARGIN else
@@ -938,6 +1021,8 @@ class EyeQuality:
                                                "not judged: only the differential probe is compared with 1.5 .. 3.0 V")})
         rate = (self.wfm_failed / self.wfm_tested) if self.wfm_tested else None
         grade = Q_NAMES[self.grade] if self.grade else None
+        if self.ref and grade:
+            grade = "REF"   # fw 0.4.16: the Auto-Track mask is a reference; the GOOD / WARN / BAD it would give is only listed apart
         gate = None
         if self.ack_known:
             if self.gate:
@@ -946,7 +1031,13 @@ class EyeQuality:
                     "reason": QG_NAMES[self.gate] if self.gate < len(QG_NAMES) else self.gate,
                     "note": QG_NOTES[self.gate] if self.gate < len(QG_NOTES) else None}
         names = ("rec_to_dom", "dom_to_rec")
+        mode = self.mask_describe()
+        if self.ref:
+            for m in range(QM_N):
+                metrics[QM_NAMES[m]]["reference_grade"] = Q_NAMES[self.mgrade[m]] if self.mgrade[m] else None
         return {
+            "mask": mode,
+            "reference_grade": Q_NAMES[self.grade] if self.ref and self.grade else None,
             "grade": grade, "provisional": bool(self.provisional and self.grade),
             "gate": gate,
             "label": quality_label(self) if self.ack_known or not self.gate else "Quality --", "deciding_metric": self.deciding_metric,
@@ -955,9 +1046,18 @@ class EyeQuality:
             "waveforms": {"tested": self.wfm_tested, "failed": self.wfm_failed,
                           "mask_fail_rate": None if rate is None else round(rate, 4),
                           "provisional_below": Q_MIN_WFM},
-            "reflection_info": {"note": "information only: not part of the grade; the estimated reflection distance is not "
-                                        "the bus length (assumes 5 ns/m, round trip)",
+            "reflection_info": {"note": ("information only: not part of the grade; the estimated reflection distance is not "
+                                         "the bus length. rec_to_dom is the representative edge (its distance is the one to read); "
+                                         "dom_to_rec is auxiliary: it carries the transceiver's release knee and over-estimates "
+                                         "(measured +30 % on 1.52 m and +11 % on 6.30 m against -1 % / -5 % for rec_to_dom). "
+                                         "A step is only detected at a shown bit rate up to 2 Mb/s: above it the distance is n/a"),
+                                "assumptions": {"velocity_factor": 0.66, "round_trip_ns_per_m": REFL_NS_PER_M_RT,
+                                                "note": "v = 0.66 c gives 5.05 ns/m one way, taken as 5 ns/m: distance = flat width / "
+                                                        "(2 x 5 ns/m); the width is the plateau of the first step, not the bus length",
+                                                "detected_up_to_bps": REFL_DIST_MAX_BPS},
+                                "representative_edge": "rec_to_dom",
                                 **{names[k]: self.refl[k].describe() for k in range(2)}},
+            "reference_values": self.reference_describe(),
             "overlay": bool(self.overlay),
             "criteria_by_hand": [QM_NAMES[m] for m in range(QM_N) if self.hand >> m & 1]}
 
@@ -1004,6 +1104,11 @@ def quality_label(q: EyeQuality) -> str:
     shut (fw 0.4.14)."""
     if 0 < q.gate < len(QG_NAMES):
         return quality_gate_text(q)
+    if q.ref:   # fw 0.4.16: the Auto-Track mask is a reference: neutral, no grade word
+        text = "Prov. REF" if q.provisional else "REF"
+        if q.valid & QV_MARGIN:
+            return f"{text} - Margin {_q_margin_text(q.margin_pct)}"
+        return text + " --" if not q.grade else text
     if not q.grade:
         return "Quality --"
     text = ("Prov. " if q.provisional else "") + Q_NAMES[q.grade]
@@ -1236,10 +1341,21 @@ class EyeEngine:
     def set_cfg(self, cfg: EyeConfig) -> None:
         """eye_set_cfg: no clearing (the caller decides). The bus levels Auto setup measured stay valid for their probe until Auto
         setup measures again (a start with it on: MEASURING without LEVELS) or is off."""
+        mode_changed = (self.cfg.flags ^ cfg.flags) & FLAG_MASK_REL
         self.cfg = cfg
         if (cfg.probe != self.lvl_probe or cfg.flags & FLAG_AUTO_OFF
                 or cfg.auto_status & (AUTO_MEASURING | AUTO_LEVELS) == AUTO_MEASURING):
             self.lvl_ok = 0
+        # fw 0.4.16: another mask mode with the bus levels known: Auto-Track puts the mask on them at once (as a start would), and the
+        # "mask does not fit" warning is judged again for the mask in force
+        if mode_changed and self.lvl_ok and self.lvl_probe == cfg.probe and cfg.auto_status & AUTO_LEVELS:
+            self.cfg = cfg = dataclasses.replace(cfg)   # (the caller's copy stays as it was)
+            if cfg.flags & FLAG_MASK_REL and not cfg.flags & FLAG_MASK_HAND:
+                _auto_mask(self.cfg, self.lvl_lo, self.lvl_hi)
+            if _mask_misfit(self.cfg, self.lvl_lo, self.lvl_hi):
+                self.cfg.auto_status |= AUTO_MASK_WARN
+            else:
+                self.cfg.auto_status &= ~AUTO_MASK_WARN
 
     def clear_map(self) -> None:
         self.map[:] = 0
@@ -1273,6 +1389,9 @@ class EyeEngine:
         self.ack_edges = self.ack_hits = 0   # fw 0.4.14: what the ACK edge filter left out since the counters were cleared
         self.q_hold = [0, 0]                 # fw 0.4.14: captures a clip / rate-fit warning still holds the quality gate
         self.q_scale_pm = Q_SCALE_MAX        # fw 0.4.13: the signal quality starts again
+        self.q_hw_q16 = self.q_hh_mv = 0x7FFFFFFF   # fw 0.4.16: the reference margins too (smallest half width Q16 / half height mV)
+        self.q_hist = np.zeros(Q_HIST_BINS, np.int64)
+        self.q_hist_n = 0
         self.q_prev = [0] * QM_N
         self.q = EyeQuality()
         self.refl_sw = self.refl_lo = self.refl_k = 0
@@ -1636,6 +1755,7 @@ class EyeEngine:
         against each one's last grade, the worst of them, the metric that decides."""
         c, r = self.cfg, self.result()
         q = EyeQuality(scale_pm=self.q_scale_pm)
+        q.ref = int(bool(c.flags & FLAG_MASK_REL))
         q.hand = self.q_hand
         q.dom_low = int(c.probe == PROBE_CH2)
         q.wfm_tested, q.wfm_failed = self.wfm_tested, self.wfm_failed
@@ -1653,6 +1773,7 @@ class EyeEngine:
                 q.valid |= QV_MARGIN
                 q.margin_pct = div_round(self.q_scale_pm - 1000, 10)
                 val[QM_MARGIN] = q.margin_pct
+                self._ref_values(q, mask_geo(c))
             q.valid |= QV_WIDTH
             q.width_pm = r.eye_width_pm if r.sp_lo_pm != PM_NONE else 0
             val[QM_WIDTH] = q.width_pm
@@ -1736,6 +1857,8 @@ class EyeEngine:
         out = [EyeRefl(), EyeRefl()]
         bps = self._shown_bps()
         ui_ps = div_round(10 ** 12, bps) if bps else 0
+        for r in out:
+            r.dist_ok = int(bps <= REFL_DIST_MAX_BPS)   # fw 0.4.16: no step is detected above 2 Mb/s
         if not self.refl_sw or not self.sample_ps:
             return out
         for k in range(2):
@@ -1757,6 +1880,7 @@ class EyeEngine:
         q.hand = self.q_hand
         q.overlay = self.q_overlay
         q.filter, q.ack_edges, q.ack_hits = self.ack_filter, self.ack_edges, self.ack_hits   # live, also right after a switch
+        q.ref = int(bool(self.cfg.flags & FLAG_MASK_REL))
         for m in range(QM_N):
             q.good[m], q.warn[m] = self.qcrit(m)
         q.refl = self.refl()
@@ -1987,6 +2111,7 @@ class EyeEngine:
             ka = -((-1000 * ay) // g.h)
             kb = -((-1000 * (ax * g.h + g.c * ay)) // (gw * g.h))
             self.q_scale_pm = min(self.q_scale_pm, int(np.maximum(ka, kb).min()))
+            self._ref_margins(ax, ay, g)
         lim = np.zeros(cnt, bool)
         if c.limit_hi_mv != LIMIT_HI_OFF:
             lim |= v > c.limit_hi_mv
@@ -2018,6 +2143,48 @@ class EyeEngine:
                 if c.limit_lo_mv != LIMIT_LO_OFF:
                     hx |= vx < c.limit_lo_mv
                 self.ack_hits += int(hx.sum())
+
+    def _ref_margins(self, ax: np.ndarray, ay: np.ndarray, g: _Geo) -> None:
+        """mask_scale_add's reference part (fw 0.4.16, never graded): the smallest half width (Q16 UI) at which a sample is inside the
+        mask at its own height, ax + ceil(c ay / h) (only samples within the mask's height), the smallest half height (mV) at the mask's
+        width, max(ay, ceil(c ay / (w - ax))) (only samples within its width), and the histogram of the mask scale of every folded
+        sample (10 permille per bin up to twice the mask, reciprocals and multiplications only: as the firmware)."""
+        h, w, c = g.h, max(g.w, 1), g.c
+        self.q_hist_n += len(ax)
+        m = ay <= h
+        if m.any():
+            wq = ax[m] + (-((-c * ay[m]) // h) if c else 0)
+            self.q_hw_q16 = min(self.q_hw_q16, int(wq.min()))
+        m = ax < w
+        if m.any():
+            kv = ay[m]
+            if c:
+                kv = np.maximum(kv, -((-c * ay[m]) // (w - ax[m])))
+            self.q_hh_mv = min(self.q_hh_mv, int(kv.min()))
+        rh = (1000 << 24) // h
+        rw = (1000 << 24) // w
+        cw = (c * rw) >> 24
+        m = 1000 * ay < Q_HIST_BINS * Q_HIST_BIN_PM * h
+        u = (ay[m] * rh) >> 24
+        xk = (ax[m] * rw) >> 24
+        xk = xk + (cw * u) // 1000
+        k = np.maximum(xk, u)
+        k = k[k < Q_HIST_BINS * Q_HIST_BIN_PM]
+        self.q_hist += np.bincount(k // Q_HIST_BIN_PM, minlength=Q_HIST_BINS)
+
+    def _ref_values(self, q: EyeQuality, g: _Geo) -> None:
+        """quality_ref_margins: the margins less the mask's, the scale at the 0.1 % hit rate point (needs Q_RATE01_MIN_N samples)."""
+        if self.q_hw_q16 != 0x7FFFFFFF:
+            q.hmargin_pm = int(min(max(div_round((self.q_hw_q16 - g.w) * 1000, 65536), -32768), 32767))
+            q.valid |= QV_HMARGIN
+        if self.q_hh_mv != 0x7FFFFFFF:
+            q.vmargin_mv = int(min(max(self.q_hh_mv - g.h, -32768), 32767))
+            q.valid |= QV_VMARGIN
+        if self.q_hist_n >= Q_RATE01_MIN_N:
+            cum = np.cumsum(self.q_hist)
+            hit = np.nonzero(cum * 1000 >= self.q_hist_n)[0]
+            q.rate01_pct = int((hit[0] + 1) * Q_HIST_BIN_PM // 10 - 100) if len(hit) else 100
+            q.valid |= QV_RATE01
 
     def _add_cells(self, flat: np.ndarray) -> None:
         if not len(flat):
@@ -2574,7 +2741,10 @@ def guide_labels(cfg: EyeConfig) -> list[tuple[str, int, str]]:
            ("rec", rec, "Rec " + volts(rec))]
     if cfg.mask_shape != MASK_OFF:
         h = (cfg.mask_hh_mv * (100 + cfg.mask_margin_pct) + 50) // 100
-        out.append(("mask", cfg.mask_vc_mv - h, f"Mask {volts(cfg.mask_vc_mv - h, False)}-{volts(cfg.mask_vc_mv + h)}"))
+        hand = bool(cfg.flags & FLAG_MASK_HAND)
+        mode = (" REL hand" if hand else " REL") if cfg.flags & FLAG_MASK_REL else (" hand" if hand else " ISO")
+        out.append(("mask", cfg.mask_vc_mv - h,
+                    f"Mask {volts(cfg.mask_vc_mv - h, False)}-{volts(cfg.mask_vc_mv + h)}{mode}"))
     sp = cfg.sp_pm()
     out.append(("sp", sp, f"SP {sp // 10}" + (f".{sp % 10}" if sp % 10 else "") + "%"))
     return out
@@ -2597,6 +2767,62 @@ def label_ys(line_y: list[int], mask: bool, y_top: int, y_bot: int) -> list[int]
         last = out[k]
     if mask:
         out.append(last + LABEL_H if last + 2 * LABEL_H <= y_bot or first < y_top + LABEL_H else first - LABEL_H)
+    return out
+
+
+#: fw 0.4.16, the vertical scale of the Graded eye (ui_eye_vticks / ui_eye_vtick_label / ui_eye_scale_text; eye_view.c ev_draw_vscale)
+VT_LADDER = (100, 200, 500, 1000, 2000, 5000, 10000, 20000)
+VT_MAX = 24
+VT_TEXT, VT_LINE = 0x808080, 0x303030
+VT_TOP_END, NUMBERS_Y_SCREEN, PANEL_X0, PANEL_Y0 = 68, 412, 2, 49   # in panel pixels / on the screen
+
+
+def vticks(cfg: EyeConfig) -> tuple[int, int, int]:
+    """ui_eye_vticks: (first tick mV, step mV, count) of the vertical scale: the smallest step of 0.1 / 0.2 / 0.5 / 1 / 2 / 5 / 10 / 20 V
+    that gives at most 10 ticks over the display range, the ticks at its multiples inside the range (at most VT_MAX)."""
+    span = cfg.v_max_mv - cfg.v_min_mv
+    st = next((x for x in VT_LADDER if span <= 10 * x), VT_LADDER[-1])
+    first = -(-cfg.v_min_mv // st) * st
+    n = 0
+    while first + n * st <= cfg.v_max_mv:
+        n += 1
+    return first, st, min(n, VT_MAX)
+
+
+def vtick_label(mv: int) -> str:
+    """ui_eye_vtick_label: ``0``, ``0.5V``, ``-0.25V``, ``2V`` (the shortest exact form)."""
+    if mv == 0:
+        return "0"
+    a = abs(mv)
+    f = a % 1000
+    return ("-" if mv < 0 else "") + str(a // 1000) + (("." + f"{f:03d}".rstrip("0")) if f else "") + "V"
+
+
+def scale_text(cfg: EyeConfig) -> str:
+    """ui_eye_scale_text: ``diff 0.5 V/div`` (CH1 / CH2 for a single-ended probe): the eye's scale, not the channel's."""
+    st = vticks(cfg)[1]
+    f = st % 1000
+    return ("CH1 " if cfg.probe == PROBE_CH1 else "CH2 " if cfg.probe == PROBE_CH2 else "diff ") + str(st // 1000) + \
+        (("." + f"{f:03d}".rstrip("0")) if f else "") + " V/div"
+
+
+def vscale_labels(cfg: EyeConfig) -> list[tuple[int, int, str]]:
+    """ev_draw_vscale's tick labels: (tick row, label top, text) in panel pixels, the labels that would meet the counter lines at the
+    top left (above panel y VT_TOP_END) or the numbers line at the bottom left left out (their lines stay)."""
+    first, st, n = vticks(cfg)
+    out = []
+    for i in range(n):
+        v = first + i * st
+        y = _px_y(cfg, v)
+        y0 = y - 14
+        if y0 < 0:
+            y0 = y + 2
+        if y0 < VT_TOP_END:
+            continue
+        sy = y0 + PANEL_Y0
+        if sy + 14 > NUMBERS_Y_SCREEN and sy < NUMBERS_Y_SCREEN + 14:
+            continue
+        out.append((y, y0, vtick_label(v)))
     return out
 
 
@@ -2631,6 +2857,15 @@ def panel_rgb(m: np.ndarray, cfg: EyeConfig, res: EyeResult | None = None,
         hdots(_px_y(cfg, cfg.band_hi_mv), 0x508CC8, 3)
     else:
         grid(0x484848, 0x282828)
+        # fw 0.4.16: the vertical scale, under the map and the guides, whatever Guides says
+        first, st, nt = vticks(cfg)
+        for i in range(nt):
+            y = _px_y(cfg, first + i * st)
+            hdots(y, VT_LINE, 8)
+            img[y, :6] = _c24(0x484848)
+        for _, y0, lab in vscale_labels(cfg):
+            texts.append((8, y0, "#808080", lab))
+        texts.append((6, PANEL_H + 8, "#808080", scale_text(cfg)))
         guides = [] if cfg.display & DISP_NOGUIDES else guide_labels(cfg)
         level_labels = []
         mask_label = None
@@ -2679,7 +2914,7 @@ def panel_rgb(m: np.ndarray, cfg: EyeConfig, res: EyeResult | None = None,
         texts.append((lx + 132, ly - 4, "#609c9c", f"{hits_top if top else 1} hits"))
     poly = mask_polygon(cfg)
     if poly:
-        col = _c24(0xFF3030 if hits else (0xFFFF00 if classic else 0xFFB000))
+        col = _c24(0xFF3030 if hits else 0x80B0FF if cfg.flags & FLAG_MASK_REL else (0xFFFF00 if classic else 0xFFB000))
         pts = [((ph + 0.5) * PANEL_W / 2, _px_y(cfg, int(round(mv)))) for ph, mv in poly]
         for i in range(len(pts)):
             _line(img, *pts[i], *pts[(i + 1) % len(pts)], col)
@@ -2754,7 +2989,7 @@ def _draw_eye(ax, m: np.ndarray, cfg: EyeConfig, res: EyeResult | None, title: s
     poly = mask_polygon(cfg)
     if poly:
         ax.add_patch(Polygon(poly, closed=True, fill=False, lw=1.2, zorder=4,
-                             ec="#ff3030" if hits else ("#ffff00" if classic else "#ffb000")))
+                             ec="#ff3030" if hits else "#80b0ff" if cfg.flags & FLAG_MASK_REL else ("#ffff00" if classic else "#ffb000")))
         if not classic:
             lab = [lab for kind, _, lab in guide_labels(cfg) if kind == "mask"][0]
             ax.text(max(p[0] for p in poly) + 0.01, max(p[1] for p in poly), lab, color="#609c9c", fontsize=7,
@@ -2791,14 +3026,19 @@ def _draw_eye(ax, m: np.ndarray, cfg: EyeConfig, res: EyeResult | None, title: s
         ins.tick_params(colors="white", length=2)
     if res is not None:
         verdict = VERDICT_NAMES[res.verdict].upper() if res.verdict < 3 else str(res.verdict)
+        rel = bool(cfg.flags & FLAG_MASK_REL)
+        if rel and res.verdict in (V_PASS, V_FAIL):
+            verdict = "REF " + verdict   # fw 0.4.16: the Auto-Track mask is a reference
         lines = [(f"Wfm {res.wfm_tested} / {res.wfm_failed} fail   Bits {res.uis_tested} / {res.uis_failed} fail   "
                  f"Hits {res.mask_hits + res.limit_hits}   {verdict}")]
         h = "-" if res.eye_height_mv == HEIGHT_NONE else f"{res.eye_height_mv / 1000:.2f} V"
         sp = ("SP usable -" if res.sp_lo_pm == PM_NONE else
               f"SP usable {res.sp_lo_pm / 10:.1f}-{res.sp_hi_pm / 10:.1f} %  rec. {res.sp_rec_pm / 10:.1f} %")
         lines.append(f"Eye H {h}  W {res.eye_width_pm / 1000:.2f} UI  {sp}  TIE {res.tie_rms_ps / 1000:.2f} ns rms  "
-                     f"{res.spu_x10 / 10:g} samples/UI  user mask")
-        col = {V_PASS: "#30ff30", V_FAIL: "#ff4040"}.get(res.verdict, "#c0c0c0")
+                     f"{res.spu_x10 / 10:g} samples/UI  "
+                     + ("no mask" if cfg.mask_shape == MASK_OFF else "REL mask (ref)" if rel else
+                        "ISO mask (hand)" if cfg.flags & FLAG_MASK_HAND else "ISO mask"))
+        col = "#80b0ff" if rel and res.verdict in (V_PASS, V_FAIL) else {V_PASS: "#30ff30", V_FAIL: "#ff4040"}.get(res.verdict, "#c0c0c0")
         ax.text(0.01, 0.99, lines[0], transform=ax.transAxes, va="top", ha="left", color=col, fontsize=9,
                 family="monospace", zorder=5)
         ax.text(0.01, 0.01, lines[1], transform=ax.transAxes, va="bottom", ha="left", color="white", fontsize=8,

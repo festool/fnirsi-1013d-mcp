@@ -179,7 +179,7 @@ def test_quality_matches_c_real_8m_bench(eye_cli):
     cfg.nominal_bps, cfg.data_bps, cfg.phase = 500_000, 8_000_000, E.PHASE_DATA
     eng, _ = _same(eye_cli, cfg, caps, 5000, lut, lut)
     q = eng.quality()
-    assert q.valid == (E.QV_MARGIN | E.QV_WIDTH | E.QV_HEIGHT | E.QV_TIE | E.QV_LEVELS)
+    assert q.valid == (E.QV_MARGIN | E.QV_WIDTH | E.QV_HEIGHT | E.QV_TIE | E.QV_LEVELS | E.QV_HMARGIN | E.QV_VMARGIN | E.QV_RATE01)
     assert q.grade == E.Q_GOOD and q.provisional
     r = q.refl[0]
     assert r.ok and r.step and 780 <= r.step_pm <= 880 and 50_000 <= r.width_ps <= 70_000
@@ -292,7 +292,7 @@ def test_describe_object():
 def test_constants_and_tables():
     C = P.Cmd
     assert (int(C.EYE_GET_QUALITY), int(C.EYE_SET_QUALITY)) == (0x0605, 0x0606)
-    assert P.QUALITY_MINOR == 38 and P.ACK_FILTER_MINOR == P.PROTO_MINOR == 39
+    assert P.QUALITY_MINOR == 38 and P.ACK_FILTER_MINOR == 39 and P.MASK_MODE_MINOR == P.PROTO_MINOR == 40
     for c in (C.EYE_GET_QUALITY, C.EYE_SET_QUALITY):
         assert P.CMD_CAP[c] == P.Caps.CANFD_EYE
     assert P.REQUEST_SIZES[C.EYE_GET_QUALITY] == 0 and P.REQUEST_SIZES[C.EYE_SET_QUALITY] == 16 == E.QSET.size

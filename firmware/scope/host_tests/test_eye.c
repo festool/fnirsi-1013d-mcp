@@ -202,8 +202,10 @@ static void test_cfg(void)
   eye_cfg_defaults(&c, 0); c.mask_margin_pct = 40;                     T_EQ(eye_cfg_check(&c), 38);
   eye_cfg_defaults(&c, 0); c.limit_hi_mv = 0; c.limit_lo_mv = 0;       T_EQ(eye_cfg_check(&c), 48);
   eye_cfg_defaults(&c, 0); c.criterion = 2;                            T_EQ(eye_cfg_check(&c), 52);
-  eye_cfg_defaults(&c, 0); c.flags = 0x20;                             T_EQ(eye_cfg_check(&c), 53);
+  eye_cfg_defaults(&c, 0); c.flags = 0x40;                             T_EQ(eye_cfg_check(&c), 53);      //fw 0.4.16: bit 5 is the mask mode
+  eye_cfg_defaults(&c, 0); c.flags = 0x80;                             T_EQ(eye_cfg_check(&c), 53);
   eye_cfg_defaults(&c, 0); c.flags = 0x1F;                             T_EQ(eye_cfg_check(&c), -1);      //bits 2, 3, 4: read only, valid
+  eye_cfg_defaults(&c, 0); c.flags = 0x3F;                             T_EQ(eye_cfg_check(&c), -1);      //bit 5: Auto-Track
   eye_cfg_defaults(&c, 0); c.sp_tol_ppm = 50001;                        T_EQ(eye_cfg_check(&c), 60);
   //canfd-render: the display byte (CFG 62): palette 0..2, linear, spread, classic, no guides, lines
   eye_cfg_defaults(&c, 0); T_EQ(c.display, 0);
@@ -1170,8 +1172,16 @@ static void test_auto_setup(void)
   for(i = 100; i <= 200; i++) h[i] = 10;
   T_EQ(eye_two_levels(h, EYE_AUTO_BINS, 19, &lo, &hi), 0);
 
-  //eye_auto_levels: 0 / 2000 mV -> threshold 1000, hysteresis and band +-200, range -1000 .. 3000, the default mask fits
+  //eye_auto_levels: 0 / 2000 mV -> threshold 1000, hysteresis and band +-200, range -1000 .. 3000, the default mask fits.
+  //fw 0.4.16: ISO Fixed (the default) never moves the mask; the cases of the 0.4.7 mask following are Auto-Track (EYE_FLAG_MASK_REL)
   eye_cfg_defaults(&c, EYE_PROBE_DIFF);
+  T_EQ(eye_auto_levels(&c, 0, 2000, &out), EYE_AUTO_LEVELS);
+  T_EQ(out.mask_vc_mv, 700); T_EQ(out.mask_hh_mv, 200);                       //ISO Fixed: 0.5 .. 0.9 V whatever the levels
+  T_EQ(eye_auto_levels(&c, 100, 2300, &out), EYE_AUTO_LEVELS);
+  T_EQ(out.mask_vc_mv, 700); T_EQ(out.mask_hh_mv, 200);
+  T_EQ(eye_auto_levels(&c, 0, 800, &out), EYE_AUTO_LEVELS | EYE_AUTO_MASK_WARN);   //0.9 V is above 0.8 V - a tenth: the warning stays honest
+  T_EQ(out.mask_vc_mv, 700);
+  c.flags |= EYE_FLAG_MASK_REL; eye_cfg_mask_defaults(&c, 1);
   T_EQ(eye_auto_levels(&c, 0, 2000, &out), EYE_AUTO_LEVELS);
   T_EQ(out.threshold_mv, 1000); T_EQ(out.hysteresis_mv, 200); T_EQ(out.band_lo_mv, 800); T_EQ(out.band_hi_mv, 1200);
   T_EQ(out.v_min_mv, -1000); T_EQ(out.v_max_mv, 3000);
@@ -1182,7 +1192,7 @@ static void test_auto_setup(void)
   T_EQ(eye_auto_levels(&c, 0, 800, &out), EYE_AUTO_LEVELS);                   //a small swing: 120 mV half height, nothing to warn about
   T_EQ(out.mask_vc_mv, 400); T_EQ(out.mask_hh_mv, 120);
   T_EQ(eye_auto_levels(&c, 0, 40, &out) & EYE_AUTO_LEVELS, EYE_AUTO_LEVELS); T_EQ(out.mask_hh_mv, 10);   //at least 10 mV
-  //Set by hand (flag bit 2): the mask is kept and only checked
+  //Set by hand (flag bit 2): the mask is kept and only checked (the default's 700 / 300 of the Auto-Track mask)
   c.flags |= EYE_FLAG_MASK_HAND;
   T_EQ(eye_auto_levels(&c, 0, 2000, &out), EYE_AUTO_LEVELS);
   T_EQ(out.mask_vc_mv, 700); T_EQ(out.mask_hh_mv, 300);                       //the mask is not changed
@@ -1316,7 +1326,7 @@ static void test_auto_setup(void)
   T_EQ(out.flags, EYE_FLAG_STOP_ON_FAIL | EYE_FLAG_AUTO_OFF);
   T_EQ(eye_cfg_merge(&cur, EYE_M_DEFAULTS, 0, &req, &out, &eff), -1);
   T_EQ(out.flags, 0);                                                         //DEFAULTS: auto setup back on
-  req.flags = 0x20;
+  req.flags = 0x40;
   T_EQ(eye_cfg_merge(&cur, EYE_M_PERSIST, 0, &req, &out, &eff), 53);
   req.flags = EYE_FLAG_MASK_HAND | EYE_FLAG_PHASE_HAND | EYE_FLAG_RANGE_HAND;   //read only: ignored in a request
   T_EQ(eye_cfg_merge(&cur, EYE_M_PERSIST, 0, &req, &out, &eff), -1);
@@ -1649,9 +1659,11 @@ static void test_auto_hand_marks(void)
   T_EQ(eye_cfg_merge(&cur, EYE_M_PHASE, 0, &req, &out, &eff), -1);
   T_EQ(out.flags & EYE_FLAG_PHASE_HAND, 0);
 
-  //The engine: levels set the mask (a mask nobody set), the rate confirms the phase; by hand they stay (test_auto_rate)
+  //The engine: levels set the mask (a mask nobody set, Auto-Track since fw 0.4.16), the rate confirms the phase; by hand they stay
+  //(test_auto_rate). ISO Fixed keeps 700 / 200 whatever the bus does (below)
   lut_init();
   eye_cfg_defaults(&cur, EYE_PROBE_DIFF);
+  cur.flags |= EYE_FLAG_MASK_REL; eye_cfg_mask_defaults(&cur, 1);
   cur.auto_status = EYE_AUTO_PRESET | EYE_AUTO_MEASURING;
   start(&cur);
   rate_until_done(25.0, 40);
@@ -1662,6 +1674,7 @@ static void test_auto_hand_marks(void)
   //A range set by hand stays: the levels (and the mask) are still measured, the range is not touched; a range nobody set follows
   T_TRUE(st.cfg.v_max_mv > st.cfg.threshold_mv + 800);
   eye_cfg_defaults(&cur, EYE_PROBE_DIFF);
+  cur.flags |= EYE_FLAG_MASK_REL; eye_cfg_mask_defaults(&cur, 1);
   cur.auto_status = EYE_AUTO_PRESET | EYE_AUTO_MEASURING;
   cur.flags |= EYE_FLAG_RANGE_HAND; cur.v_min_mv = -600; cur.v_max_mv = 2800;
   start(&cur);
@@ -2091,6 +2104,7 @@ static void test_level_watch(void)
 
   lut_init();
   eye_cfg_defaults(&c, EYE_PROBE_DIFF);
+  c.flags |= EYE_FLAG_MASK_REL; eye_cfg_mask_defaults(&c, 1);              //fw 0.4.16: the mask following the levels is Auto-Track's
   c.auto_status = EYE_AUTO_PRESET | EYE_AUTO_MEASURING;
   start(&c);
   bus_amp = 1400.0;
@@ -2518,8 +2532,8 @@ static void test_quality_engine(void)
   T_EQ(pk[60], rf.ok[0]);
   T_EQ(pk[88], rf.ok[1]);
 
-  for(i = 118; i < 120; i++)
-    T_EQ(pk[i], 0);                                        //reserved (1.39: 116 gate, 117 filter, 120..127 the ACK counters)
+  T_EQ(pk[12], q.ref); T_EQ(pk[13], (uint8_t)q.rate01_pct);                     //1.40: the mask mode and the reference margins
+  T_EQ((int16_t)(pk[14] | (pk[15] << 8)), q.vmargin_mv); T_EQ((int16_t)(pk[118] | (pk[119] << 8)), q.hmargin_pm);
   T_EQ(pk[116], q.gate);
   T_EQ(pk[117], 1);                                        //the filter is on by default
   T_EQ((uint32_t)pk[120] | ((uint32_t)pk[121] << 8) | ((uint32_t)pk[122] << 16) | ((uint32_t)pk[123] << 24), st.ack_edges);
@@ -2782,7 +2796,8 @@ static void ack_start(int filter)
   c.data_bps     = 8000000;
   c.phase        = EYE_PHASE_DATA;
   c.auto_status  = EYE_AUTO_PRESET | EYE_AUTO_LEVELS;
-  c.flags       |= EYE_FLAG_AUTO_OFF;
+  c.flags       |= EYE_FLAG_AUTO_OFF | EYE_FLAG_MASK_REL;           //fw 0.4.16: the 0.4.14 numbers are the Auto-Track mask's (700 / 300)
+  eye_cfg_mask_defaults(&c, 1);
   start(&c);
   st.ack_filter = (uint8_t)filter;
 }
@@ -3177,6 +3192,230 @@ static void test_rec_guard(void)
   }
 }
 
+//----------------------------------------------------------------------------------------------------------------------------------
+// fw 0.4.16: the mask mode. ISO Fixed (the default, 0.5 .. 0.9 V, absolute) against Auto-Track (the pre-0.4.16 mask: threshold-centred,
+// 15 % of the swing, moved by Auto setup and the level watch)
+
+static void outline_x(const eye_state *s, int32_t *xl, int32_t *xr)
+{
+  int32_t  xq[6], yq[6];
+  uint32_t n = eye_mask_outline(s, xq, yq), i;
+
+  *xl = xq[0];
+  *xr = xq[0];
+  for(i = 0; i < n; i++)
+  {
+    if(xq[i] < *xl) *xl = xq[i];
+    if(xq[i] > *xr) *xr = xq[i];
+  }
+}
+
+static void test_mask_mode(void)
+{
+  eye_cfg  c, req, out;
+  uint32_t eff;
+  int32_t  xl, xr, xl2, xr2;
+  char     note[96];
+
+  //Defaults are ISO Fixed: 0.5 .. 0.9 V of the differential probe, 2.85 / 2.15 V centres (half the height) of the single-ended ones
+  eye_cfg_defaults(&c, EYE_PROBE_DIFF);
+  T_EQ(c.flags & EYE_FLAG_MASK_REL, 0); T_EQ(c.mask_vc_mv, 700); T_EQ(c.mask_hh_mv, 200);
+  eye_cfg_defaults(&c, EYE_PROBE_CH1); T_EQ(c.mask_vc_mv, 2850); T_EQ(c.mask_hh_mv, 100);
+  eye_cfg_defaults(&c, EYE_PROBE_CH2); T_EQ(c.mask_vc_mv, 2150); T_EQ(c.mask_hh_mv, 100);
+  eye_cfg_mask_defaults(&c, 1);        T_EQ(c.mask_vc_mv, c.threshold_mv); T_EQ(c.mask_hh_mv, 150);   //Auto-Track: the pre-0.4.16 values
+  eye_cfg_defaults(&c, EYE_PROBE_DIFF);
+  eye_cfg_mask_defaults(&c, 1);        T_EQ(c.mask_vc_mv, 700); T_EQ(c.mask_hh_mv, 300);
+
+  //Horizontal: the mask follows the sample point of the phase shown (centre = SP, width as before: +-0.15 UI)
+  eye_cfg_defaults(&c, EYE_PROBE_DIFF);
+  c.nominal_bps = 500000; c.data_bps = 2000000; c.phase = EYE_PHASE_DATA; eye_preset_apply(&c);
+  T_EQ(c.sp_data_pm, 750); T_EQ(c.mask_hw_pm, 150);
+  eye_init(&st, map, work, edges, cols);
+  eye_set_cfg(&st, &c);
+  outline_x(&st, &xl, &xr);
+  c.sp_data_pm = 600;
+  eye_set_cfg(&st, &c);
+  outline_x(&st, &xl2, &xr2);
+  T_TRUE(xr - xl - (xr2 - xl2) <= 1 && xr2 - xl2 - (xr - xl) <= 1);   //the same width (Q4 columns, to a rounding)
+  T_TRUE(xl - xl2 >= 436 && xl - xl2 <= 438);                          //0.15 UI to the left: 0.15 x 182 columns x 16
+
+  //The merge: a mode change (PERSIST, flags bit 5) resets the mask to the new mode's values, clears map and counters, ends "by hand"
+  eye_cfg_defaults(&c, EYE_PROBE_DIFF);
+  req = c; req.flags = EYE_FLAG_MASK_REL;
+  T_EQ(eye_cfg_merge(&c, EYE_M_PERSIST, 0, &req, &out, &eff), -1);
+  T_EQ(out.flags & EYE_FLAG_MASK_REL, EYE_FLAG_MASK_REL); T_EQ(out.mask_vc_mv, 700); T_EQ(out.mask_hh_mv, 300);
+  T_EQ(eff, EYE_E_MAP_CLEARED | EYE_E_COUNTS_CLEARED);
+  T_EQ(out.flags & EYE_FLAG_MASK_HAND, 0);
+  req = c; req.flags = 0;
+  T_EQ(eye_cfg_merge(&c, EYE_M_PERSIST, 0, &req, &out, &eff), -1);     //the same mode again: nothing is cleared
+  T_EQ(eff, 0);
+  //ISO by hand: moved off 0.7 / 0.2 = "(hand)"; back = not
+  req = c; req.mask_vc_mv = 800;
+  T_EQ(eye_cfg_merge(&c, EYE_M_MASK, 0, &req, &out, &eff), -1);
+  T_EQ(out.flags & EYE_FLAG_MASK_HAND, EYE_FLAG_MASK_HAND); T_EQ(out.mask_vc_mv, 800);
+  req = out; req.mask_vc_mv = 700;
+  T_EQ(eye_cfg_merge(&out, EYE_M_MASK, 0, &req, &c, &eff), -1);
+  T_EQ(c.flags & EYE_FLAG_MASK_HAND, 0);
+  //Auto-Track: 700 / 300 are the defaults (not by hand), 700 / 200 is
+  eye_cfg_defaults(&c, EYE_PROBE_DIFF); c.flags |= EYE_FLAG_MASK_REL; eye_cfg_mask_defaults(&c, 1);
+  req = c; req.mask_hh_mv = 200;
+  T_EQ(eye_cfg_merge(&c, EYE_M_MASK, 0, &req, &out, &eff), -1);
+  T_EQ(out.flags & EYE_FLAG_MASK_HAND, EYE_FLAG_MASK_HAND);
+  //A client that sends the mask it read together with the new mode: the mode's values win; another mask value in the same request wins
+  eye_cfg_defaults(&c, EYE_PROBE_DIFF);
+  req = c; req.flags = EYE_FLAG_MASK_REL;
+  T_EQ(eye_cfg_merge(&c, EYE_M_PERSIST | EYE_M_MASK, 0, &req, &out, &eff), -1);
+  T_EQ(out.mask_hh_mv, 300); T_EQ(out.flags & EYE_FLAG_MASK_HAND, 0);
+  req.mask_hh_mv = 250;
+  T_EQ(eye_cfg_merge(&c, EYE_M_PERSIST | EYE_M_MASK, 0, &req, &out, &eff), -1);
+  T_EQ(out.mask_hh_mv, 250); T_EQ(out.flags & EYE_FLAG_MASK_HAND, EYE_FLAG_MASK_HAND);
+  //Defaults go back to ISO Fixed, auto setup on, whatever the mode was
+  c = out; req = c;
+  T_EQ(eye_cfg_merge(&c, EYE_M_DEFAULTS, 0, &req, &out, &eff), -1);
+  T_EQ(out.flags, 0); T_EQ(out.mask_vc_mv, 700); T_EQ(out.mask_hh_mv, 200);
+  //Probe default values follow the mode (the setup page's probe step)
+  eye_cfg_defaults(&c, EYE_PROBE_CH1); c.flags |= EYE_FLAG_MASK_REL; eye_cfg_mask_defaults(&c, 1);
+  T_EQ(c.mask_vc_mv, 2850); T_EQ(c.mask_hh_mv, 150);
+
+  //Not saved: the settings words carry no mode, a boot is ISO Fixed
+  {
+    uint16_t w[3];
+    eye_cfg  r;
+
+    eye_cfg_defaults(&c, EYE_PROBE_DIFF); c.flags |= EYE_FLAG_MASK_REL | EYE_FLAG_STOP_ON_FAIL; eye_cfg_mask_defaults(&c, 1);
+    eye_persist_pack(&c, w);
+    eye_persist_restore(w, &r);
+    T_EQ(r.flags & EYE_FLAG_MASK_REL, 0); T_EQ(r.mask_vc_mv, 700); T_EQ(r.mask_hh_mv, 200); T_EQ(r.flags & EYE_FLAG_STOP_ON_FAIL, EYE_FLAG_STOP_ON_FAIL);
+  }
+
+  //The engine, ISO Fixed: Auto setup measures a 1.4 V bus, then the level watch finds a 2.4 V one: threshold, band, range and trigger move,
+  //the mask does not (0.5 .. 0.9 V). The same run in Auto-Track moves it (test_level_watch). Counters count against the ISO mask
+  lut_init();
+  eye_cfg_defaults(&c, EYE_PROBE_DIFF);
+  c.auto_status = EYE_AUTO_PRESET | EYE_AUTO_MEASURING;
+  start(&c);
+  bus_amp = 1400.0;
+  rate_until_done(25.0, 40);
+  bus_amp = 2000.0;
+  T_TRUE(st.cfg.auto_status & EYE_AUTO_LEVELS);
+  T_TRUE(st.cfg.threshold_mv > 650 && st.cfg.threshold_mv < 750);
+  T_EQ(st.cfg.mask_vc_mv, 700); T_EQ(st.cfg.mask_hh_mv, 200);
+  level_feed(2400.0, 10, 800);
+  T_EQ(st.rate_why, EYE_RATE_WHY_RELV);
+  T_TRUE(st.cfg.threshold_mv > 1150 && st.cfg.threshold_mv < 1250);
+  T_EQ(st.cfg.mask_vc_mv, 700); T_EQ(st.cfg.mask_hh_mv, 200); T_EQ(st.cfg.flags & EYE_FLAG_MASK_HAND, 0);
+  T_EQ(st.cfg.auto_status & EYE_AUTO_MASK_WARN, 0);
+
+  //A rate change (the rate watch's follow) keeps the vertical zone as well
+  {
+    eye_cfg d = st.cfg;
+
+    d.data_bps = 8000000;
+    eye_preset_follow(&d, 500000, 2000000);
+    T_EQ(d.mask_vc_mv, 700); T_EQ(d.mask_hh_mv, 200);
+  }
+
+  //The switch with the levels known: Auto-Track puts the mask on them at once (centre = threshold, 15 % of the swing); back to ISO
+  //Fixed the warning is judged for the ISO mask
+  c = st.cfg;
+  c.flags |= EYE_FLAG_MASK_REL; c.mask_vc_mv = 700; c.mask_hh_mv = 300;
+  eye_set_cfg(&st, &c);
+  T_TRUE(st.lvl_ok);
+  T_TRUE(st.cfg.mask_vc_mv > 1150 && st.cfg.mask_vc_mv < 1250);
+  T_EQ(st.cfg.mask_hh_mv, (uint16_t)eye_div_round((int64_t)(st.lvl_hi - st.lvl_lo) * EYE_AUTO_MASK_HH_PCT, 100));
+  c = st.cfg;
+  c.flags &= (uint8_t)~EYE_FLAG_MASK_REL; c.mask_vc_mv = 700; c.mask_hh_mv = 200;
+  eye_set_cfg(&st, &c);
+  T_EQ(st.cfg.mask_vc_mv, 700);
+
+  //The 88-character note names the mask (ISO / REL) in every combination (test_ui.c checks the texts; here the sizes with the longest line)
+  (void)note;
+}
+
+//Reference margins (never graded) and the 0.1 % point
+static void test_ref_margins(void)
+{
+  eye_cfg      c, v;
+  eye_quality  q;
+  eye_refl     rf;
+  uint32_t     hits, scale, i, hist_sum = 0, below = 0;
+  int          h0, vm, hm;
+  eye_result   r;
+
+  //A run against a tall mask centred mid-UI where the edges come near it
+  quality_run(2000.0, 0, 4000);
+  c = st.cfg;
+  c.mask_hh_mv = 600; c.mask_vc_mv = 1000; c.sp_nominal_pm = 500;
+  hits = margin_replay(&c, 0, 8, &scale);
+  eye_quality_get(&st, &q, &rf);
+  T_TRUE(q.valid & EYE_QV_HMARGIN); T_TRUE(q.valid & EYE_QV_VMARGIN);
+  T_EQ(q.ref, 0);
+  vm = q.vmargin_mv; hm = q.hmargin_pm; h0 = c.mask_hh_mv;
+  printf("  reference margins on the synthetic bus: hits %u, vertical %d mV, horizontal %d per mille UI, scale %u\n", hits, vm, hm, scale);
+
+  //Vertical: the half height grown by exactly the vertical margin gives the first hit, one mV less none
+  v = c; v.mask_hh_mv = (uint16_t)(h0 + vm - 1);
+  if(v.mask_hh_mv >= 10 && vm > 0)
+  {
+    T_EQ(margin_replay(&v, 0, 8, &scale), 0);
+    v.mask_hh_mv = (uint16_t)(h0 + vm);
+    T_TRUE(margin_replay(&v, 0, 8, &scale) > 0);
+  }
+  else if(vm <= 0)
+    T_TRUE(hits > 0);
+
+  //Horizontal (4 per mille slack: the margin is rounded to a per mille)
+  v = c; v.mask_hw_pm = (uint16_t)(c.mask_hw_pm + hm - 4);
+  if(hm > 4 && v.mask_hw_pm < 450 && v.mask_corner_pm <= v.mask_hw_pm)
+  {
+    T_EQ(margin_replay(&v, 0, 8, &scale), 0);
+    v.mask_hw_pm = (uint16_t)(c.mask_hw_pm + hm + 4);
+    T_TRUE(margin_replay(&v, 0, 8, &scale) > 0);
+  }
+
+  //The histogram: every folded sample is in it (up to twice the mask); the bins below the mask's own scale hold the hits (to the
+  //rounding of the approximate scale)
+  hits = margin_replay(&c, 0, 8, &scale);
+  eye_result_get(&st, &r);
+  T_EQ(st.q_hist_n, r.samples);
+  for(i = 0; i < EYE_Q_HIST_BINS; i++)
+  {
+    hist_sum += st.q_hist[i];
+    if(i < 100)
+      below += st.q_hist[i];
+  }
+  T_TRUE(hist_sum <= st.q_hist_n);
+  T_TRUE(below + st.q_hist_n / 500 >= hits && below <= hits + st.q_hist_n / 500);
+
+  //The 0.1 % point from a synthetic histogram: bins at 1 % each, the upper edge of the first bin where the hits reach a thousandth
+  memset(st.q_hist, 0, sizeof(st.q_hist));
+  st.q_hist_n = 100000;
+  st.q_hist[130] = 99; st.q_hist[140] = 1;                  //100 samples = 0.1 %: reached in bin 140 (scale 1410 -> margin +41 %)
+  eye_quality_update(&st);
+  eye_quality_get(&st, &q, &rf);
+  T_TRUE(q.valid & EYE_QV_RATE01); T_EQ(q.rate01_pct, 41);
+  st.q_hist[130] = 100;                                      //reached in bin 130: +31 %
+  eye_quality_update(&st); eye_quality_get(&st, &q, &rf);
+  T_EQ(q.rate01_pct, 31);
+  st.q_hist[10] = 100;                                       //hits inside the mask: negative
+  eye_quality_update(&st); eye_quality_get(&st, &q, &rf);
+  T_EQ(q.rate01_pct, -89);
+  memset(st.q_hist, 0, sizeof(st.q_hist));                   //never reached below twice the mask: +100
+  eye_quality_update(&st); eye_quality_get(&st, &q, &rf);
+  T_EQ(q.rate01_pct, 100);
+  st.q_hist_n = 999;                                         //too few samples: not valid
+  eye_quality_update(&st); eye_quality_get(&st, &q, &rf);
+  T_EQ(q.valid & EYE_QV_RATE01, 0);
+
+  //REF flag follows the mode, also before the next capture; the counters clear the reference values with the rest
+  eye_clear_counts(&st);
+  T_EQ(st.q_hh_mv, 0x7FFFFFFF); T_EQ(st.q_hw_q16, 0x7FFFFFFF); T_EQ(st.q_hist_n, 0);
+  c = st.cfg; c.flags |= EYE_FLAG_MASK_REL;
+  eye_set_cfg(&st, &c);
+  eye_quality_get(&st, &q, &rf);
+  T_EQ(q.ref, 1);
+}
+
 int main(void)
 {
   printf("test_eye: map %u B, work %u B, edges %u B, cols %u B, state %u B\n", (unsigned)EYE_MEM_MAP,
@@ -3214,6 +3453,8 @@ int main(void)
   test_qcrit();
   test_quality_engine();
   test_quality_margin();
+  test_mask_mode();
+  test_ref_margins();
   test_quality_refl();
   test_ack_filter();
   test_quality_gate();

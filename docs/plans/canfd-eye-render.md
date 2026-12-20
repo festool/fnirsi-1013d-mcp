@@ -254,6 +254,8 @@ refused, not rounded.
 
 ## 12. Auto setup centres the mask and shows the data phase (owner request after the fw 0.4.6 bench, fw 0.4.7; not benched)
 
+> **fw 0.4.16 (section 21): the default mask is now ISO Fixed, an absolute 0.5 .. 0.9 V window that Auto setup does not move. The behaviour described in this section is kept as the `Auto-Track` reference mode (`mask_mode` auto_track, shown REL / REF), no longer the default.**
+
 **Bench finding** (fw 0.4.6 on the real scope, 8 Mb/s BRS bus, rails 0.1 / 0.8 / 1.9 / 2.3 V): Auto set data 8M and a threshold of
 1.20 V, the eye was wide open, yet 293 of 294 waveforms FAILED (5282 mask hits): the mask stayed at the default centre 700 mV /
 half height 300 mV (0.4 .. 1.0 V), on the bus's 0.8 V middle rail. And the nominal-phase eye stayed empty (0 / 0 after 389
@@ -854,3 +856,112 @@ and texts unchanged, so the map, mask and guide text no longer show through the 
 (read, not promised); (3) the grade returns to GOOD if nothing else is wrong; (4) with an MCP capture of the same bus the first two samples still differ
 from the rest (the guard is in the eye only; a record shorter than 16380 samples would not show it); (5) the overlay's panel: texts readable, the map no longer
 visible through it, frame kept; (6) a capture with a total of 16380 or less at the same rate shows no first-word jump (tests the cause: expected, not shown).
+
+## 21. Mask modes: ISO Fixed (default) and Auto-Track (reference); reference margins; reflection wording; vertical scale (fw 0.4.16, protocol 1.40; not benched)
+
+**Why** (decision of the owner, muse and pickle, 2026-12-20): the mask of 0.4.7 .. 0.4.15 follows the measured threshold (section 12), so it adapts to the bus
+instead of checking it: a bus whose middle rail sits at 0.8 V moved the keep-out zone to that rail and the bus passed. 0.4.16 makes the default a mask that
+nothing moves, and keeps the old behaviour as a labelled reference.
+
+**What the sources say** (read here before writing; the 2016 text is a third-party PDF copy at `/tmp/iso2016/iso.pdf`, not in the repository; the 2024 edition and the
+Keysight CAN FD application note 5992-0437 were not read):
+- ISO 11898-2:2016(E), 5.4 Receiver characteristics, **Table 8** (PDF p.14, bus biasing active, -12 V <= VCAN_L, VCAN_H <= +12 V): recessive state differential
+  input voltage range VDiff **-3,0 .. +0,5 V**, dominant state **+0,9 .. +8,0 V**. So a receiver may read a level between 0.5 and 0.9 V either way: that is the
+  keep-out band. 5.3, **Table 2** (PDF p.11): dominant differential output on a normal bus load (RL 50 .. 65 Ohm) +1,5 / +2,0 / +3,0 V (min / nom / max); during
+  arbitration (RL 2 240 Ohm) min +1,5, **max +5,0 V**. The dominant 1.5 .. 3.0 V label on the eye screen is therefore the normal-load output specification, not a
+  limit a lightly loaded bus must meet; it is a label only (unchanged, not graded).
+- The same text has **no eye mask and no sample point**: searching the extracted text for "eye" and "sample point" gives no match. Keysight (Hancock, "Characterizing the
+  physical layer of CAN FD", CiA iCC 2020, p.40): "the ISO 11898-2 specification has not yet specified a defined shape nor boundaries for CAN FD eye-diagram mask testing"
+  (quoted from the earlier reading of the paper, `fnirsi-test/can-physical-layer-reference_2026-12-20.md`, not re-read here); the scope vendors use a six-point polygon whose top and bottom boundaries
+  are the worst-case receive thresholds 0.5 / 0.9 V (+0.5 / +0.9 for a dominant-high probe, which is ours), the time axis in UI.
+- 5 ns/m is the "specific line delay" of the 1999 committee draft ISO/CD 11898-2 (Table 9), not of the 2016 text; **0.66 c is in no document read** (5 ns/m one way
+  equals about 0.66 c, which is the only link).
+- **Unverified, recorded as such**: the mask's **horizontal coordinates** (+-0.15 UI around the configured sample point, corner 0.05 UI: our choice, no source);
+  whether the 2024 edition of ISO 11898-2 changes any value above; the vendor mask geometry for CAN FD (Keysight 5992-0437); 0.66 c; the single-ended probes' mask
+  (half of the differential keep-out around the 2.5 V common mode: derived, not a standard value); the 5 ns/m for current cables. The mask is **instrument-vendor practice, not a
+  standard template**; "ISO" in the labels names the source of the 0.5 / 0.9 V, not a compliance claim.
+
+**Design.**
+- `EYE_FLAG_MASK_REL` (CFG flags bit 5, 0x20, set under mask bit `EYE_M_PERSIST` together with display and Auto setup; boot: always 0 = ISO Fixed; never saved, SD 709 unchanged;
+  `defaults` restores ISO). `eye_cfg_mask_defaults(c, rel)`: differential ISO centre 700 / half height 200 mV (0.5 .. 0.9 V), CH1 2850 / 100, CH2 2150 / 100;
+  Auto-Track the old defaults (differential 700 / 300, single-ended threshold / 150) and, with levels measured, centre = threshold, half height 15 % of the swing.
+- Horizontal: half width 0.15 UI, corner 0.05 UI, centred on the configured sample point, in both modes' hexagon / rectangle shapes.
+- `eye_cfg_merge`: the mode is switched before the mask block; the mask values of the same request are kept (`keep` rule), otherwise the mask takes the new mode's centre / half
+  height; a mask that differs from its mode's defaults is hand-set (`EYE_FLAG_MASK_HAND`, shown `(hand)`); a switch has the effects MAP | COUNTS (map and counters cleared). Setting the
+  levels with a known swing in Auto-Track re-places the mask and re-judges the Auto-mask warning; in ISO Fixed Auto setup, the level watch, rate and level changes never touch the mask
+  (the 0.4.7 mask-follows-levels rule and its warning belong to Auto-Track only).
+- Setup page: no free row, so the mode is folded into the **Mask row**: Hexagon ISO -> Rectangle ISO -> Hexagon REL -> Rectangle REL -> Off -> Hexagon ISO. The note line (88 characters, tested for every shape x
+  mode x hand x levels combination) names the mode.
+- Eye screen: ISO `Mask 0.50-0.90V ISO` (right margin), Auto-Track `Mask REL ...`; verdict `PASS` / `FAIL` in ISO, `REF PASS` / `REF FAIL` in Auto-Track; badge `GOOD - Margin +N%` etc. in ISO, a neutral
+  `REF - Margin +N%` outline (`EV_REF` 0x0080B0FF) in Auto-Track, no grade colour; the quality overlay title and rows lose their grade words and colours in Auto-Track (the title reads REF).
+- MCP: `scope_canfd_eye_config(mask_mode="iso_fixed" | "auto_track")` (refused with a message on a firmware before 1.40: the device itself answers E_BAD_ARG detail 53); result and
+  config carry `mask_mode`; `result.verdict` `REF PASS` / `REF FAIL`; `quality.mask` (`mode`, `reference`), quality label `REF - Margin ...`, grade `REF`, `quality.reference_grade` keeps what the
+  criteria would give; `quality.reference_values`. Wire 1.40: flags bit 5; EYE_GET_QUALITY byte 12 (REF tone), 13 (0.1 % point, int8), 14..15 (vertical margin), 118..119 (horizontal margin), valid bits
+  0x20 / 0x40 / 0x80 (`EYE_QV_HMARGIN`, `EYE_QV_VMARGIN`, `EYE_QV_RATE01`), reflection block byte 22 (distance valid). docs/protocol.md row 83.
+
+**Margin and grade (requirement R2).** The margin percentage keeps its definition (mask scale at which the first sample hits, `mask_margin_pct`) and the grade criteria are unchanged (GOOD >= +20 %, WARN >= +0 %,
+eye width 0.80 / 0.60 UI, eye height 70 / 50 %, TIE 20 / 35 % UI). In Auto-Track the badge is a reference and never coloured as a grade. Added, **reference only, never graded**:
+- horizontal margin `hmargin = min over samples of (ax + ceil(c * ay / h))` (UI per mille; samples with |dy| <= h; ax = |dx|, ay = |dy|, c = corner, h = half height),
+- vertical margin `vmargin = min over samples with ax < w of max(ay, ceil(c * ay / (w - ax)))` (mV; w = half width),
+- the margin at the 0.1 % hit-rate point: a histogram of 200 bins x 10 permille of the mask scale of every folded sample (reciprocal multiplication, no division in the hot loop); the point is the
+  upper edge of the first bin where cumulative * 1000 >= n (+100 % if never), valid from 1000 folded samples.
+  The dominant label 1.5 .. 3.0 V is unchanged (see Table 2 above).
+
+**Reflection (R3).** The representative edge for the distance is Rec > Dom; Dom > Rec is auxiliary: it carries the transceiver's release knee and over-estimates (+30 % on 1.52 m, +11 % on 6.30 m, against
+-1 % and -5 % for Rec > Dom, measured offline). A step is only detected at a shown bit rate up to 2 Mb/s: at 5 and 8 Mb/s the screen reads `n/a (2M only)` (`dist_ok`, decided by the shown data rate, not by
+whether a step was found; `EYE_REFL_DIST_MAX_BPS`). The assumptions are in `quality.reflection_info.assumptions`: velocity factor 0.66, 5 ns/m one way, 10 ns/m round trip (`EYE_REFL_NS_PER_M_RT`).
+The distance is the flat width / 10 ns per metre, a property of the first step, not the bus length. (The older header comment "5.05 ns/m" was the 0.66 c value; the code always used 10 ns/m.)
+
+**Vertical scale on the eye screen (display only, Graded view).** `ev_draw_vscale`: tick labels at the left edge, a tick line each (like the grid, painted after the grid and before the guides, so the traffic is drawn
+over them and a trace at the left edge can hide part of a label, e.g. the `2V` at 8M 6.30 m); the step is the smallest of 0.1 / 0.2 / 0.5 / 1 / 2 / 5 / 10 / 20 V that gives at most 10 ticks over the display range (at most 24),
+ticks at its multiples; labels `0`, `0.5V`, `-0.5V`, `2V`; labels that would meet the counter lines at the top (panel y < 68) or the numbers line (screen y 412 .. 426) are left out, their lines stay. The scale note
+(`diff 0.5 V/div`, `CH1` / `CH2` for single-ended probes) is at panel (6, PANEL_H + 8), under the plot, left of the button row. Not in Classic. Host render (`eye_shot`, RGB565 800 x 480) and the Python renderer follow the
+same rule and are pixel-compared in `test_vertical_scale_pixels_match_the_screen`; `test_scale_does_not_touch_overlay_badge_buttons_or_mask_label` checks the label boxes against the overlay panel, the badge, the buttons and
+the mask label (the mask label's 133 px touch at most 14 columns of the falling edge's glow tail in the right margin at 8M: documented, the test allows it). Pictures, 0.4.15 before / 0.4.16 after, real captures
+(2M 1.52 m, 8M 6.30 m, 2M one termination; ISO, ISO with the overlay, Auto-Track): `docs/plans/quality-shots/vscale_0.4.15_before_*.png`, `vscale_0.4.16_after_*.png`. Checked by eye: the scale does not meet the overlay
+panel, the badge or the button row; map, verdict, counters and the Classic golden hash 0x3B7C80A1 (a fixed map) are unchanged by it.
+
+**Offline validation (R4).** The Python engine (bit-exact with C; Auto setup levels, nominal 500 kb/s, ACK filter and record guard on, 2026-12-20 captures; `grade` = what the criteria give; in Auto-Track it is shown as `REF`).
+ISO = ISO Fixed, REF = Auto-Track. Margin: `mask_margin_pct`; h / v = reference margins (UI / mV); 0.1 % = margin at the 0.1 % hit-rate point.
+
+| set (records, tested waveforms) | mode | mask hits | failed waveforms | verdict | margin | grade | h margin | v margin | 0.1 % |
+|---|---|---|---|---|---|---|---|---|---|
+| short 1 m 2M (120, 114) | ISO | 0 | 0 | PASS | +67 % | GOOD | 0.101 UI | 283 mV | +73 % |
+| | REF | 0 | 0 | REF PASS | +62 % | GOOD (REF) | 0.093 UI | 215 mV | +76 % |
+| short 1 m 5M (120, 120) | ISO | 0 | 0 | PASS | +100 %+ (148) | GOOD | 0.178 UI | 319 mV | +100 % |
+| | REF | 0 | 0 | REF PASS | +85 % | GOOD (REF) | 0.159 UI | 215 mV | +100 % |
+| short 1 m 8M (120, 120) | ISO | 0 | 0 | PASS | +100 %+ (159) | GOOD | 0.242 UI | 318 mV | +100 % |
+| | REF | 0 | 0 | REF PASS | +85 % | GOOD (REF) | 0.215 UI | 215 mV | +100 % |
+| pillar bus 6.30 m 2M (120, 120) | ISO | 0 | 0 | PASS | +68 % | GOOD | 0.103 UI | 319 mV | +90 % |
+| | REF | 0 | 0 | REF PASS | +61 % | GOOD (REF) | 0.092 UI | 213 mV | +75 % |
+| 2M one termination (40, 39) | ISO | 0 | 0 | PASS | +16 % | WARN (prov.) | 0.023 UI | 319 mV | +47 % |
+| | REF | 0 | 0 | REF PASS | +16 % | WARN (REF, prov.) | 0.025 UI | 118 mV | +31 % |
+| **8M long wire 6.30 m (300, 293)** | ISO | **54** | **44** | **FAIL** | **-12 %** | BAD | -0.013 UI | -49 mV | +17 % |
+| | REF | 32 | 1 | REF FAIL | -9 % | BAD (REF) | -0.009 UI | -114 mV | +78 % |
+
+(Sets: `glowdata/short1m_2026-12-20/{2M,5M,8M}/raw`, `.../8M_longwire_2026-12-20`, `.../2M_oneterm_2026-12-20`, `/tmp/pillar/cap_*.npz`. The "5M +100 %+" is a display cap, the real values 148 / 159. The vertical margin in ISO
+is limited by the fixed window around 0.7 V, in REF by the 15 % half height; the two modes' numbers are not comparable as quality, only as "how close to the keep-out").
+- **Termination**: the one-termination bus (dominant 2.99 V, threshold 1.52 V) has ISO margin +16 %, the same as REF (+16 %): its closest approach is horizontal (h margin 0.023 UI, TIE pk-pk 14.5 % UI), not the
+  vertical window (v margin 319 mV). Expected on the bench: removing a termination moves the dominant level and the ISO margin, and a bus with a worse recessive tail FAILs ISO even when REF passes. Not checked on hardware.
+- **Auto-Track's first waveform**: on the 8M long wire the REF run's 32 hits are 1 failed waveform: the first waveform is folded before the levels are measured, with the default threshold; ISO Fixed has no such dependence.
+- **Where the 8M long-wire hits sit** (54 hits in 44 of 300 records; every hit: `/tmp/val/hits.py` records the sample, its dx, level and its distance to the threshold crossings): all at **507 .. 616 mV
+  (median 508)**, **0.059 .. 0.087 UI before the sample point** (dx -59 .. -87 per mille, the window's left side), **75 .. 80 ns after the falling threshold crossing** (the bit time is 125 ns; the sample point at 65 % is 81 ns),
+  50 .. 555 ns before the next crossing. In the record around the hit (5 ns / sample): after the falling edge the diff voltage stops at a plateau of about **0.76 .. 0.95 V for 60 .. 70 ns** (the first
+  reflection step: the estimator reads 82.8 / 69.0 % of the swing, 60 / 70 ns wide, 6.0 / 7.0 m for the 6.30 m line), then slides through 0.7 .. 0.25 V within about 20 ns: the sample that lands in the window is the
+  **end of the plateau at 0.5 .. 0.6 V**, at the sampling point of an 8 Mb/s bit. **No hit is above 616 mV (2 of 54 are at 600 mV or more)**: the 0.8 V plateau itself produced no hit in the 300 records (it ends 0.48 .. 0.56 UI after the
+  edge, at the window's left side); what is inside the window is its release. 36 of 54 hits are 508 mV or less, i.e. within 8 mV of the 0.5 V boundary, and one 8-bit differential step is about 36 mV, so these hits are quantisation-sensitive
+  (a mask half height 8 mV smaller would drop 36 of the 54). Reading: on this line the level near the sampling point is 0.5 .. 0.6 V, the undefined band of Table 8, in 44 of 293 waveforms (15 %); that is a property of the line at 8 Mb/s, not an artefact of the mask.
+- **Not changed, proposed with the evidence above only** (defaults stay): (1) the `n/a (2M only)` rule hides a correct estimate on the 8M 6.30 m line (6.0 / 7.0 m); a rule by "a step was detected with the flat part
+  >= N samples" instead of by the shown rate would show it, but 5 / 8 Mb/s steps are shorter and have not been validated on other lines (one 8M line, no ground truth besides the tape measure); (2) a sample point
+  later than about 80 % would move the window's left side past the plateau's release on this line, but not past a slower one: not a default change, the setup row already lets the owner move it.
+
+**Tests.** C: `test_eye.c` `test_mask_mode` (defaults per probe, merge, hand marks, switch effects, ISO immune to Auto levels / watch / rate, Auto-Track as 0.4.15), `test_ref_margins` (the reference margins and the 0.1 % point on constructed samples); `test_ui.c` (Mask row cycle and values, mask label strings ISO / REL / hand, badge `REF - Margin`, overlay title and rows without grade words, edge lines `n/a (2M only)` and the auxiliary Dom>Rec line, the note line's 88 characters over all combinations, the vertical scale rule and labels); `test_session.c` / `test_diag.c` (flags over the wire, version 0.4.16).
+Python: `mcp/tests/test_canfd_eye_mask_mode.py` (50 cases: defaults, merge like C, C = Python on synthetic and on the real-capture fixture `fixtures/eye_iso_bench_caps.npz` (bit for bit through
+`eye_cli`), the reference numbers above, quality object, `n/a` above 2M, wire round trip, 1.39 firmware refusal, simulator switch, scale rule, label zones, pixel match with `eye_shot`, no overlap), the
+five new `docs/protocol-vectors.json` vectors. **Existing Auto-mask tests now set Auto-Track** (`test_canfd_eye.py`, `test_canfd_eye_sim.py`, `test_canfd_eye_quality.py`, C `test_auto_*`): their subject is
+the mask that follows the levels, which now only exists in that mode; run under the new ISO default the same assertions would assert the opposite. The tests that check the default mask now assert ISO.
+**Classic golden hash 0x3B7C80A1 is unchanged** (it hashes a fixed map; neither the mode nor the scale touches it). The simulator scenarios keep their names; their verdicts under ISO are in `test_canfd_eye_sim.py`.
+
+**Not benched / honest limits.** Horizontal mask coordinates and the 0.66 c are unverified (above); the mask is vendor practice, not a standard; ISO 11898-2:2024 and Keysight 5992-0437 were not read.
+Not checked on hardware: that removing a termination moves the verdict / margin the way the offline numbers say; the 8M margin; the wording of the overlay and the badge; the Mask row cycle and its note line; the scale's
+readability and the label positions on the panel (fonts, touch layer). One 8M long-wire line is the only FAIL case; no ground truth for "bad" besides the tape measure.

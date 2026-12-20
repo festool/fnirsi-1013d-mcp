@@ -862,9 +862,19 @@ class Scope:
         return self.has_eye and self.info.proto_minor >= P.ACK_FILTER_MINOR
 
     def _ack_known(self, q: EYE.EyeQuality) -> EYE.EyeQuality:
-        """A 1.38 firmware has neither the filter nor the gate: bytes 116.. of its body are zero and mean nothing."""
+        """A 1.38 firmware has neither the filter nor the gate: bytes 116.. of its body are zero and mean nothing (nor does a firmware
+        before 1.40 have the mask mode or the reference margins)."""
         q.ack_known = int(self.has_eye_ack_filter)
+        q.mask_known = int(self.has_eye_mask_mode)
+        if not q.mask_known:   # before 1.40: byte 22 of the reflection blocks is 0 and means nothing; the distance is always read
+            for r in q.refl:
+                r.dist_ok = 1
         return q
+
+    @property
+    def has_eye_mask_mode(self) -> bool:
+        """Protocol 1.40 (fw 0.4.16): the mask mode (ISO Fixed / Auto-Track), the reference margins, the distance-valid byte."""
+        return self.has_eye and self.info.proto_minor >= P.MASK_MODE_MINOR
 
     def eye_set_quality(self, overlay: bool | None = None, metric: int | None = None, good: int | None = None,
                         warn: int | None = None, defaults: bool = False, ack_filter: bool | None = None) -> EYE.EyeQuality:

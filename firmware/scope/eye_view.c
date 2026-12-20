@@ -307,6 +307,7 @@ static char *ev_pct(char *p, uint32 pm)
 #define EV_GUIDE        0x00285A5A      //the decision-criteria guides (dotted, teal)
 #define EV_GUIDE_TEXT   0x00609C9C
 #define EV_THRESHOLD    0x00505050      //grey, dotted
+#define EV_REF          0x0080B0FF      //fw 0.4.16: the Auto-Track reference mask and its badge: a neutral blue, no grade colour
 
 static void ev_draw_grid(void)
 {
@@ -328,6 +329,45 @@ static void ev_draw_grid(void)
       display_draw_vert_dots(x, EV_Y0, EV_Y0 + EV_PH - 1, 4);
     }
   }
+}
+
+//fw 0.4.16: the vertical voltage scale (ui_eye_vticks): a dim dotted line and a short stub at the left edge at every tick, its label above
+//the stub in small text, and the spacing as "diff 0.5 V/div" under the plot's bottom left corner (the CH1 1V/div of the screen's top
+//bar is the channel's scale, not the eye's). A label is left out where it would meet a text line (the three counters / note lines at
+//the top, the eye's numbers line at the bottom); the lines stay. Drawn under the map, before the guides, whatever Guides says.
+#define EV_SCALE_TEXT    0x00808080
+#define EV_SCALE_LINE    0x00303030
+#define EV_SCALE_Y       (EV_Y0 + EV_PH + 8)
+#define EV_SCALE_TOP_END (EV_Y0 + 68)           //the text lines of the top left end here (4 lines of 16 px from y 53)
+
+static void ev_draw_vscale(void)
+{
+  int32 first, step, i, n = ui_eye_vticks(&ev.cfg, &first, &step);
+  char  t[24];
+
+  for(i = 0; i < n; i++)
+  {
+    int32  v = first + i * step;
+    uint32 y = ev_y(v);
+    int32  y0 = (int32)y - 14;
+
+    display_set_fg_color(EV_SCALE_LINE);
+    display_draw_horz_dots(y, EV_X0, EV_X0 + EV_PW - 1, 8);
+    display_set_fg_color(EV_GRID_BIT);
+    display_draw_horz_line(y, EV_X0, EV_X0 + 5);
+
+    if(y0 < (int32)EV_Y0)
+      y0 = (int32)y + 2;
+
+    if((y0 < (int32)EV_SCALE_TOP_END) || ((y0 + 14 > (int32)UI_EYE_NUMBERS_Y) && (y0 < (int32)UI_EYE_NUMBERS_Y + 14)))
+      continue;
+
+    ui_eye_vtick_label(t, v);
+    ev_text(EV_X0 + 8, (uint32)y0, EV_SCALE_TEXT, t);
+  }
+
+  ui_eye_scale_text(&ev.cfg, t);
+  ev_text(EV_X0 + 6, EV_SCALE_Y, EV_SCALE_TEXT, t);
 }
 
 //Classic: the grid, threshold and band over the map, as before canfd-render
@@ -357,7 +397,7 @@ static void ev_draw_grid_classic(void)
 //point as a dotted vertical line labelled above the numbers line, the usable sample-point window as a bracket there
 static void ev_draw_guides(const eye_result *r)
 {
-  char  t[24];
+  char  t[32];
   int32 v, v2;
   int   g;
 
@@ -464,8 +504,10 @@ static void ev_draw_mask(const eye_result *r)
   if(!n)
     return;
 
-  //Graded: amber (red only for hits); Classic: yellow, as before
-  display_set_fg_color(r->mask_hits ? RED_COLOR : (ev.cfg.display & EYE_DISP_CLASSIC) ? YELLOW_COLOR : 0x00FFB000);
+  //Graded: amber (red only for hits); Classic: yellow, as before; fw 0.4.16: the Auto-Track reference mask in the reference blue
+  //(EV_REF), red for hits all the same
+  display_set_fg_color(r->mask_hits ? RED_COLOR : (ev.cfg.flags & EYE_FLAG_MASK_REL) ? EV_REF :
+                       (ev.cfg.display & EYE_DISP_CLASSIC) ? YELLOW_COLOR : 0x00FFB000);
 
   for(i = 0; i < n; i++)
   {
@@ -502,7 +544,8 @@ static void ev_draw_text(const eye_result *r)
   p = ev_fixed(p, bps / 1000, 3);
   p = fmt_str(p, " Mb/s  SP ");
   p = ev_pct(p, r->sp_cfg_pm);
-  fmt_str(p, (ev.cfg.mask_shape == EYE_MASK_OFF) ? "  no mask" : "  user mask");
+  fmt_str(p, (ev.cfg.mask_shape == EYE_MASK_OFF) ? "  no mask" :
+             (ev.cfg.flags & EYE_FLAG_MASK_REL) ? "  REL mask (ref)" : (ev.cfg.flags & EYE_FLAG_MASK_HAND) ? "  ISO mask (hand)" : "  ISO mask");
   ev_text(EV_X0 + 6, EV_Y0 + 4, WHITE_COLOR, t);
 
   //Top line 2: the live counters and the verdict
@@ -517,8 +560,12 @@ static void ev_draw_text(const eye_result *r)
   p = fmt_str(p, "  Hits ");
   p = fmt_uint(p, r->mask_hits + r->limit_hits);
   p = fmt_str(p, "  ");
+  //fw 0.4.16: with the Auto-Track mask the verdict is a reference ("REF PASS"), in the neutral blue, never the green of a PASS
+  if(ev.cfg.flags & EYE_FLAG_MASK_REL)
+    p = fmt_str(p, ((r->verdict == EYE_V_PASS) || (r->verdict == EYE_V_FAIL)) ? "REF " : "");
   fmt_str(p, (r->verdict == EYE_V_PASS) ? "PASS" : (r->verdict == EYE_V_FAIL) ? "FAIL" : "no data");
-  color = (r->verdict == EYE_V_PASS) ? GREEN_COLOR : (r->verdict == EYE_V_FAIL) ? RED_COLOR : 0x00909090;
+  color = (ev.cfg.flags & EYE_FLAG_MASK_REL) && ((r->verdict == EYE_V_PASS) || (r->verdict == EYE_V_FAIL)) ? EV_REF :
+          (r->verdict == EYE_V_PASS) ? GREEN_COLOR : (r->verdict == EYE_V_FAIL) ? RED_COLOR : 0x00909090;
   ev_text(EV_X0 + 6, EV_Y0 + 20, color, t);
 
   if(ev.state == EYE_ST_PAUSED)
@@ -584,7 +631,8 @@ static void ev_draw_text(const eye_result *r)
 
 static uint32_t ev_q_color(uint8_t tone)
 {
-  return (tone == EYE_Q_GOOD) ? EV_Q_GOOD : (tone == EYE_Q_WARN) ? EV_Q_WARN : (tone == EYE_Q_BAD) ? EV_Q_BAD : EV_Q_NONE;
+  return (tone == EYE_Q_GOOD) ? EV_Q_GOOD : (tone == EYE_Q_WARN) ? EV_Q_WARN : (tone == EYE_Q_BAD) ? EV_Q_BAD :
+         (tone == EYE_Q_REF) ? EV_REF : EV_Q_NONE;
 }
 
 static void ev_draw_q_badge(const eye_quality *q)
@@ -777,6 +825,7 @@ int eye_view_display(void)
   else
   {
     ev_draw_grid();
+    ev_draw_vscale();
     if(!(ev.cfg.display & EYE_DISP_NOGUIDES))
       ev_draw_guides(&r);
     eye_render(&ev, &displaybuffertmp[EV_Y0 * 800 + EV_X0], 800, ev_pal[ev.cfg.display & EYE_DISP_PAL]);

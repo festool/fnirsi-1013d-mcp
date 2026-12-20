@@ -698,9 +698,16 @@ EYE_WARN_TEXT = {
     "edge_overflow": "more than 2048 edges in a capture: the rest of the record was not folded (shorter record or "
                      "slower time base)",
 }
-EYE_DEFAULTS_NOTE = ("levels, band, mask and sample-point defaults are user-configurable starting points whose source "
-                     "is unverified (no ISO 11898 text checked); the mask is a keep-out region, not a standard "
-                     "compliance mask")
+EYE_DEFAULTS_NOTE = ("levels, band and sample-point defaults are user-configurable starting points whose source "
+                     "is unverified (not taken from ISO 11898). The default mask (mask_mode iso_fixed, firmware 0.4.16 and later) "
+                     "is the absolute 0.5 .. 0.9 V receive-threshold window centred on the sample point (half width 0.15 UI, "
+                     "corner 0.05 UI): instrument-vendor practice (Hancock / Keysight, CiA iCC 2020), not a standard "
+                     "template; the horizontal geometry is unverified; the 0.5 / 0.9 V receive thresholds are ISO 11898-2:2016 Table 8 "
+                     "(clause 5.4), read in a third-party copy, the 2024 edition not read")
+EYE_MASK_MODE_NOTE = ("mask_mode auto_track is a REFERENCE: the mask is centred on the measured threshold (half height 15 % of the "
+                      "swing) and moved by Auto setup and the level watch, so it adapts to the bus instead of checking it; its "
+                      "verdict is 'REF PASS' / 'REF FAIL' and its quality grade 'REF', never a standard grade. iso_fixed (the "
+                      "default, always at boot) is the absolute criterion")
 EYE_LIMITS_NOTE = ("8-bit ADC, about 30 MHz bandwidth, 200 MSa/s per channel, 16,382 samples per capture and no "
                    "serial trigger: data rates above about 5 Mb/s leave too few samples per bit and the front end "
                    "rounds the edges; the eye folds whole captures, so a capture must hold frames with idle around "
@@ -731,7 +738,10 @@ def _eye_fw_marks(s: Scope) -> bool:
 
 def _eye_marks(cfg: Any) -> dict[str, Any]:
     """Who set the mask centre / half height and the phase: Auto setup may set them unless they were set by hand."""
-    return {"mask_set_by": "hand" if cfg.flags & EYE.FLAG_MASK_HAND else "auto setup (or the default)",
+    rel = bool(cfg.flags & EYE.FLAG_MASK_REL)
+    return {"mask_mode": "auto_track" if rel else "iso_fixed",
+            "mask_set_by": ("hand" if cfg.flags & EYE.FLAG_MASK_HAND else
+                            "auto setup (or the default)" if rel else "the ISO Fixed default (Auto setup never moves it)"),
             "phase_set_by": "hand" if cfg.flags & EYE.FLAG_PHASE_HAND else "auto setup (or the default)",
             "range_set_by": "hand" if cfg.flags & EYE.FLAG_RANGE_HAND else "auto setup (or the default)"}
 
@@ -745,8 +755,11 @@ EYE_QUALITY_NOTES = (
     "data phase, clipping) are validity states, not grades: they say the measurement is not sound yet, never that the signal is bad",
     "quality: provisional below 100 tested waveforms; TIE peak-to-peak is dominated by single outlier edges; the eye height and "
     "the levels need Auto setup's measured levels (with Auto setup off they are not judged)",
-    "quality.reflection_info is for reference only and never graded: the estimated reflection distance assumes about 5 ns/m "
-    "round trip and is not the bus length; the 10-90 % rise time label (good < 15 % UI, bad > 30 % UI) is not graded either "
+    "quality.reflection_info is for reference only and never graded: the estimated reflection distance assumes v about 0.66 c "
+    "(5 ns/m one way, 10 ns/m round trip, quality.reflection_info.assumptions) and is not the bus length; the representative "
+    "edge is rec_to_dom (measured -1 % / -5 % on 1.52 m / 6.30 m), dom_to_rec is auxiliary and over-estimates (+30 % / +11 %); at "
+    "a shown bit rate above 2 Mb/s no step is detected and the distance is 'n/a (2M only)'; "
+    "the 10-90 % rise time label (good < 15 % UI, bad > 30 % UI) is not graded either "
     "(it differed from a hand estimate on the bench, so treat it as a number to compare, not a verdict); the dominant "
     "differential level range 1.5 .. 3.0 V is an unverified label",
 )
@@ -756,6 +769,10 @@ def _eye_quality_extra(q: Any) -> tuple[dict[str, Any], list[str]]:
     """The ``quality`` object of the eye tools and its caveats (a short warning when something deserves one)."""
     d = q.describe()
     cav: list[str] = []
+    if q.ref and q.ack_known and not q.gate:
+        cav.append("quality REF: the Auto-Track mask is a reference (it follows the bus), so no GOOD / WARN / BAD is given: the "
+                   "grade reads REF and the metric grades are in reference_grade; switch scope_canfd_eye_config(mask_mode="
+                   "'iso_fixed') for the absolute criterion")
     if d["gate"] and d["gate"]["state"] != "ok":
         cav.append(f"quality {d['grade']}: {d['gate']['note']} (no GOOD / WARN / BAD is given while this holds; the metrics below "
                    "are still the current values)")
@@ -771,7 +788,13 @@ def _eye_quality_extra(q: Any) -> tuple[dict[str, Any], list[str]]:
 
 def _eye_result_dict(r: Any, cfg: Any, rate: bool = True, marks: bool = False, quality: Any = None) -> dict[str, Any]:
     d = r.describe()
+    rel = bool(cfg.flags & EYE.FLAG_MASK_REL)
+    d["mask_mode"] = "auto_track" if rel else "iso_fixed"
+    if rel and d["verdict"] in ("PASS", "FAIL"):
+        d["verdict"] = "REF " + d["verdict"]      # fw 0.4.16: the Auto-Track mask is a reference, not a standard check
     caveats = [EYE_WARN_TEXT.get(w, w) for w in d["warnings"]]
+    if rel:
+        caveats.append(EYE_MASK_MODE_NOTE)
     if d["state"] == "off":
         caveats.append("the eye view is not shown on the scope: scope_canfd_eye_control(action='start')")
     elif d["state"] == "done":
@@ -788,6 +811,7 @@ def _eye_result_dict(r: Any, cfg: Any, rate: bool = True, marks: bool = False, q
             "phase": EYE.PHASE_NAMES[cfg.phase] if cfg.phase < 2 else cfg.phase,
             "probe": EYE.PROBE_NAMES[cfg.probe] if cfg.probe < 3 else cfg.probe,
             "display": EYE.display_describe(cfg.display),
+            "mask_mode": "auto_track" if rel else "iso_fixed",
             "threshold_mv": cfg.threshold_mv, "hysteresis_mv": cfg.hysteresis_mv,
             "auto_setup": "off" if cfg.flags & EYE.FLAG_AUTO_OFF else "on",
             "auto_status": EYE.auto_status_describe(cfg.auto_status, rate=rate)}
@@ -795,7 +819,7 @@ def _eye_result_dict(r: Any, cfg: Any, rate: bool = True, marks: bool = False, q
         cfgd["preset_by_hand"] = list(EYE.preset_describe(cfg)["by_hand"])
     if marks:
         cfgd.update(_eye_marks(cfg))
-        if st & EYE.AUTO_LEVELS and not cfg.flags & EYE.FLAG_MASK_HAND and cfg.mask_shape != EYE.MASK_OFF:
+        if st & EYE.AUTO_LEVELS and not cfg.flags & EYE.FLAG_MASK_HAND and cfg.mask_shape != EYE.MASK_OFF and rel:
             caveats.append(f"auto setup centred the keep-out mask on the measured threshold ({cfg.mask_vc_mv} mV, half "
                            f"height {cfg.mask_hh_mv} mV = 15 % of the swing); set mask_centre_mv / mask_half_height_mv "
                            "to keep your own (then Auto setup only checks it)")
@@ -3747,6 +3771,15 @@ def build_server(cfg: ServerConfig | None = None) -> tuple[FastMCP, Session]:
             description="sample point of the phase chosen (or of `phase` given), % of the bit, 10 .. 95", ge=10,
             le=95)] = None,
         mask: Annotated[Literal["off", "rect", "hexagon"] | None, Field(description="keep-out mask shape")] = None,
+        mask_mode: Annotated[Literal["iso_fixed", "auto_track"] | None, Field(
+            description="the mask's reference (firmware 0.4.16 and later, protocol 1.40). iso_fixed (the default, always at boot): the "
+                        "absolute receive-threshold window 0.5 .. 0.9 V (centre 700 mV, half height 200 mV) around the sample point; "
+                        "nothing moves it (not Auto setup, the level watch, a rate or a level change); the verdict, the margin and "
+                        "the quality grade judge against it. auto_track: a REFERENCE only, the earlier mask centred on the measured "
+                        "threshold (half height 15 % of the swing) and moved by Auto setup and the level watch; shown as 'REL', the "
+                        "verdict as 'REF PASS / REF FAIL', the quality grade as 'REF'. A switch clears the map and the counters and "
+                        "gives the mask the new mode's centre / half height (a hand-set mask is shown '(hand)'); defaults=true "
+                        "restores iso_fixed. Not saved to the card")] = None,
         mask_half_width_pct: Annotated[float | None, Field(description="mask half width, % of the UI (1 .. 45)",
                                                            ge=1, le=45)] = None,
         mask_corner_pct: Annotated[float | None, Field(description="hexagon corner (horizontal), % of the UI",
@@ -3830,8 +3863,8 @@ def build_server(cfg: ServerConfig | None = None) -> tuple[FastMCP, Session]:
         its margin, limit lines, persistence, the pass / fail criterion and the test length. Without arguments it only
         reads. Changing the rates, phase, probe, clock, levels or range clears the map and the counters; the sample
         point, mask, limits and criterion clear the counters only. Every voltage default is a user-configurable
-        default whose source is unverified (no ISO 11898 text was checked); the mask is a user keep-out region, not a
-        standard compliance mask. Auto setup (auto_setup, on by default) sets the acquisition and the levels at the
+        default whose source is unverified; the mask is a keep-out region, not a standard compliance mask (mask_mode
+        iso_fixed uses the ISO 11898-2:2016 Table 8 receive thresholds 0.5 / 0.9 V as its vertical extent). Auto setup (auto_setup, on by default) sets the acquisition and the levels at the
         next start from off, then reads data_bps from the bus (firmware 0.4.6 and later; the scope's setting is RAM
         only, so after a reboot it is the default 2 Mb/s again): a data_bps you set yourself is kept and only checked;
         defaults=true gives the rate back to Auto setup. Setting levels, range, probe or defaults by hand while it
@@ -3848,7 +3881,7 @@ def build_server(cfg: ServerConfig | None = None) -> tuple[FastMCP, Session]:
         given = {k: v for k, v in {
             "nominal_bps": nominal_bps, "data_bps": data_bps, "phase": phase, "probe": probe, "clock": clock,
             "sync_edge": sync_edge, "threshold_mv": threshold_mv, "hysteresis_mv": hysteresis_mv, "band_mv": band_mv,
-            "range_mv": range_mv, "sample_point_pct": sample_point_pct, "mask": mask,
+            "range_mv": range_mv, "sample_point_pct": sample_point_pct, "mask": mask, "mask_mode": mask_mode,
             "mask_half_width_pct": mask_half_width_pct, "mask_corner_pct": mask_corner_pct,
             "mask_centre_mv": mask_centre_mv, "mask_half_height_mv": mask_half_height_mv,
             "mask_margin_pct": mask_margin_pct, "limit_upper_mv": limit_upper_mv, "limit_lower_mv": limit_lower_mv,
@@ -3960,6 +3993,12 @@ def build_server(cfg: ServerConfig | None = None) -> tuple[FastMCP, Session]:
                 if auto_setup is not None:
                     req.flags = (req.flags & ~EYE.FLAG_AUTO_OFF) | (0 if auto_setup else EYE.FLAG_AUTO_OFF)
                     m |= EYE.M_PERSIST
+                if mask_mode is not None:
+                    if not s.has_eye_mask_mode:
+                        raise ToolError(f"{tool}: mask_mode needs firmware 0.4.16 (protocol 1.{P.MASK_MODE_MINOR}); this firmware "
+                                        f"speaks 1.{s.info.proto_minor}")
+                    req.flags = (req.flags & ~EYE.FLAG_MASK_REL) | (EYE.FLAG_MASK_REL if mask_mode == "auto_track" else 0)
+                    m |= EYE.M_PERSIST
                 if criterion is not None or fail_limit is not None or stop_on_fail is not None or \
                         test_waveforms is not None:
                     req.criterion = EYE.CRITERION_NAMES.index(criterion) if criterion is not None else req.criterion
@@ -4037,6 +4076,13 @@ def build_server(cfg: ServerConfig | None = None) -> tuple[FastMCP, Session]:
                                    "and only warns when it does not fit the measured levels (defaults=true hands it back)")
             caveats.append(EYE_DEFAULTS_NOTE)
             cfg_out = out.describe()
+            if not s.has_eye_mask_mode:
+                del cfg_out["mask"]["mode"], cfg_out["mask"]["by_hand"]   # a firmware before 1.40: no mask mode in its flags
+            elif out.flags & EYE.FLAG_MASK_REL:
+                caveats.append(EYE_MASK_MODE_NOTE)
+            if mask_mode is not None and out.flags & EYE.FLAG_MASK_REL != cur.flags & EYE.FLAG_MASK_REL:
+                caveats.append(f"mask_mode {mask_mode}: the mask is now centre {out.mask_vc_mv} mV, half height {out.mask_hh_mv} mV; "
+                               "the map and the counters started again")
             cfg_out["auto_status"] = EYE.auto_status_describe(out.auto_status, rate=_eye_fw_rate(s))
             if _eye_fw_marks(s):
                 cfg_out.update(_eye_marks(out))

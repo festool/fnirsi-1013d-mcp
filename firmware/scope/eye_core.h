@@ -73,7 +73,17 @@
 //it away from the probe's defaults; Auto setup then keeps it). 0 = Auto setup sets the range from the measured levels: half
 //a swing, at least EYE_AUTO_RANGE_MIN_MARGIN_MV, beyond each level, in 100 mV steps. The defaults clear it; it is not saved.
 #define EYE_FLAG_RANGE_HAND 0x10
-#define EYE_FLAGS_ALL      (EYE_FLAG_STOP_ON_FAIL | EYE_FLAG_AUTO_OFF | EYE_FLAG_MASK_HAND | EYE_FLAG_PHASE_HAND | EYE_FLAG_RANGE_HAND)
+//fw 0.4.16 (protocol 1.40), the mask mode: bit 5 = Auto-Track (reference mask: centred on the measured threshold, half height 15 % of the
+//swing, moved by Auto setup and the level watch: the 0.4.7 .. 0.4.15 behaviour). 0 = ISO Fixed (the default, always at boot): the
+//keep-out zone is the worst-case receive threshold range 0.5 .. 0.9 V of the differential probe, an absolute voltage no Auto setup,
+//level watch, rate or level change moves (docs/plans/canfd-eye-render.md section 21). Settable under EYE_M_PERSIST (with display and
+//Auto setup off); a change resets the mask centre / half height to the new mode's values, clears the map and the counters. Not saved.
+#define EYE_FLAG_MASK_REL   0x20
+#define EYE_FLAGS_ALL      (EYE_FLAG_STOP_ON_FAIL | EYE_FLAG_AUTO_OFF | EYE_FLAG_MASK_HAND | EYE_FLAG_PHASE_HAND | EYE_FLAG_RANGE_HAND | EYE_FLAG_MASK_REL)
+//fw 0.4.16: ISO Fixed mask vertical extent, differential probe: 0.5 .. 0.9 V (centre 700 mV, half height 200 mV) [worst-case receive
+//thresholds: ISO 11898-2:2016 Table 8 (5.4) recessive <= +0.5 V, dominant >= +0.9 V, read in a third-party copy; 2024 edition not read]; the single-ended probes see half of it around a 2.5 V common mode [U]
+#define EYE_ISO_VC_MV      700
+#define EYE_ISO_HH_MV      200
 #define EYE_AUTO_RANGE_MIN_MARGIN_MV 300  //fw 0.4.11: Auto setup's display range keeps at least this far from either level
 #define EYE_AUTO_MASK_HH_PCT 15       //Auto setup's mask half height, % of the measured swing (the default 300 mV on a 2 V swing)
 //CFG byte 63 (was reserved 0): the auto setup's status, read only (a request's byte 63 is ignored). The start writes
@@ -148,6 +158,7 @@
 #define EYE_Q_GOOD         1
 #define EYE_Q_WARN         2
 #define EYE_Q_BAD          3
+#define EYE_Q_REF          4          //fw 0.4.16: a tone only (badge and overlay title of the Auto-Track reference mask), never a grade
 #define EYE_Q_MIN_WFM      100        //fewer tested waveforms: the grade is provisional
 #define EYE_Q_MIN_TIE_N    20         //fewer TIE edges: no TIE grade
 #define EYE_Q_SCALE_MAX    4000       //mask scale (permille) the margin tracking starts from and is capped at
@@ -160,6 +171,12 @@
 #define EYE_QV_HEIGHT      0x04
 #define EYE_QV_TIE         0x08
 #define EYE_QV_LEVELS      0x10       //the bus levels are known (Auto setup measured them)
+#define EYE_QV_HMARGIN     0x20       //fw 0.4.16 (reference values, never graded): horizontal margin in UI / vertical margin in mV / the
+#define EYE_QV_VMARGIN     0x40       //margin at which 0.1 % of the folded samples hit the mask
+#define EYE_QV_RATE01      0x80
+#define EYE_Q_HIST_BINS    200        //fw 0.4.16: histogram of the mask scale per folded sample, 10 permille per bin from 0 to 2000
+#define EYE_Q_HIST_BIN_PM  10
+#define EYE_Q_RATE01_MIN_N 1000       //folded samples before the 0.1 % point means anything
 #define EYE_QD_UNKNOWN     0          //dom_range: not known (levels, or a single-ended probe)
 #define EYE_QD_INSIDE      1
 #define EYE_QD_BELOW       2
@@ -182,6 +199,8 @@
 #define EYE_REFL_MIN_W_PS  15000      //... lasting at least 15 ns is a reflection step
 #define EYE_REFL_RT_GOOD   150        //RT / UI per mille: good below, bad above EYE_REFL_RT_BAD (reference label only)
 #define EYE_REFL_RT_BAD    300
+#define EYE_REFL_DIST_MAX_BPS 2000000 //fw 0.4.16: a reflection step is only detected at a shown bit rate up to 2 Mb/s: no distance above
+#define EYE_REFL_NS_PER_M_RT 10       //round-trip ns per metre of line (2 x 5 ns/m; v = 0.66 c would be 5.05): distance = flat width / this
 //fw 0.4.14, the ACK edge filter (docs/plans/canfd-eye-render.md section 19). The last edge of a data region is, in a frame that ends
 //inside the record, the edge the receivers drive at the ACK slot on their nominal timing behind the loop delay: off the data
 //grid by a random fraction of a UI, yet within the tolerance of eye_compatible (a fifth of a bit) of it. Folded, it left a stub
@@ -339,6 +358,10 @@ typedef struct
   uint8_t  dom_range;               //EYE_QD_*
   uint8_t  dom_low;                 //the probe is CH2 (CANL): the dominant level is the lower one
   uint8_t  gate;                    //fw 0.4.14: EYE_QG_*; not EYE_QG_OK: grade, decider and mgrade are EYE_Q_NONE (COLLECTING / N/A)
+  uint8_t  ref;                     //fw 0.4.16: the mask is the Auto-Track reference one: the grade is shown neutral ("REF"), not as a standard grade
+  int16_t  hmargin_pm;              //fw 0.4.16 reference (valid HMARGIN): the mask's half width can grow by this much (per mille of the UI) before a hit
+  int16_t  vmargin_mv;              //... the half height by this much (valid VMARGIN); negative: hits
+  int8_t   rate01_pct;              //... the scale at which 0.1 % of the folded samples hit, % of the mask, -100 .. +100 (valid RATE01)
   int16_t  margin_pct;              //mask margin (valid MARGIN): the mask can grow by this much % before the first hit; < 0: hits
   uint16_t width_pm;                //eye width, per mille of the UI (valid WIDTH)
   int16_t  height_mv;               //eye height in mV (valid HEIGHT)
@@ -364,7 +387,8 @@ typedef struct
   uint16_t rt_ui_pm[2];             //... per mille of the UI of the phase shown
   uint16_t step_pm[2];              //first step, per mille of the swing (0 without a step plateau)
   uint32_t width_ps[2];             //its flat width
-  uint16_t dist_dm[2];              //estimated distance to the reflection, decimetres (flat width in ns / 10 m, 5 ns/m, round trip)
+  uint16_t dist_dm[2];              //estimated distance to the reflection, decimetres (flat width in ns / 10 ns per metre round trip, EYE_REFL_NS_PER_M_RT)
+  uint8_t  dist_ok;                 //fw 0.4.16: the shown bit rate is at most EYE_REFL_DIST_MAX_BPS (steps are only detected there)
 } eye_refl;
 
 typedef struct
@@ -426,6 +450,12 @@ typedef struct
   //the grades of the last evaluation (hysteresis), the criteria set by hand, the detail overlay, the last evaluation, the bus
   //levels Auto setup measured (valid for the probe they were measured with) and the edge-shape histograms
   uint16_t q_scale_pm;
+  //fw 0.4.16, reference margins (cleared with the counters): the smallest half width (Q16 UI) at which a sample is inside the mask at its
+  //height, the smallest half height (mV) at its width (INT32_MAX: none), and the histogram of the mask scale of every folded sample
+  int32_t  q_hw_q16;
+  int32_t  q_hh_mv;
+  uint32_t q_hist[EYE_Q_HIST_BINS];
+  uint32_t q_hist_n;
   uint8_t  q_prev[EYE_QM_N];
   uint8_t  q_hand;
   uint8_t  q_overlay;
@@ -510,7 +540,10 @@ uint32_t eye_bit_q16(uint32_t bps, uint32_t sample_ps);
 
 //Configuration: defaults per probe mode, the check (-1 = valid, else the CFG body offset of the first bad field), the
 //wire format (64 bytes; mask and effects at 0..7 are the caller's)
-void     eye_cfg_defaults(eye_cfg *c, uint8_t probe);
+void     eye_cfg_defaults(eye_cfg *c, uint8_t probe);              //ISO Fixed mask (fw 0.4.16)
+//fw 0.4.16: the mask centre / half height of a mask mode for c->probe and c->threshold_mv: ISO Fixed (rel = 0) 700 / 200 mV differential,
+//2850 / 100 (CH1), 2150 / 100 (CH2); Auto-Track (rel = 1) the probe's pre-0.4.16 defaults (700 / 300, the threshold / 150)
+void     eye_cfg_mask_defaults(eye_cfg *c, uint8_t rel);
 int      eye_cfg_check(const eye_cfg *c);
 void     eye_cfg_pack(const eye_cfg *c, uint8_t *p);
 void     eye_cfg_unpack(eye_cfg *c, const uint8_t *p);
@@ -590,7 +623,8 @@ int      eye_mask_inside(int32_t dx_q16, int32_t dy_mv, int32_t w_q16, int32_t c
 //peak in Q4 bins (bin i's centre = 16 i + 8). Returns 1 with lo < hi, 0 when the histogram has no such two levels.
 int      eye_two_levels(const uint16_t *h, uint32_t nb, uint32_t min_sep, int32_t *lo_q4, int32_t *hi_q4);
 //The configuration the measured levels give (mV): threshold midway, hysteresis and the band's half width a tenth of
-//the swing (hysteresis 20 .. 2000), range half a swing (at least EYE_AUTO_RANGE_MIN_MARGIN_MV) beyond each level in 100 mV steps unless EYE_FLAG_RANGE_HAND; the mask is not changed,
+//the swing (hysteresis 20 .. 2000), range half a swing (at least EYE_AUTO_RANGE_MIN_MARGIN_MV) beyond each level in 100 mV steps unless EYE_FLAG_RANGE_HAND; the mask is not changed
+//(fw 0.4.16: except in Auto-Track, EYE_FLAG_MASK_REL, when it was not set by hand: centre = threshold, half height 15 % of the swing),
 //EYE_AUTO_MASK_WARN when it (half height with its margin) comes within a tenth of the swing of either level.
 //Returns the status bits (EYE_AUTO_LEVELS | maybe MASK_WARN), 0 when the result would not pass eye_cfg_check.
 uint8_t  eye_auto_levels(const eye_cfg *cur, int32_t lo_mv, int32_t hi_mv, eye_cfg *out);

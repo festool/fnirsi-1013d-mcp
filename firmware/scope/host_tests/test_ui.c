@@ -3018,6 +3018,32 @@ static void test_eye_quality_ui(void)
   T_EQ(ui_eye_q_badge(&q, t), EYE_Q_NONE);
   T_STR(t, "Quality --");
 
+  //fw 0.4.16: the Auto-Track mask is a reference: a neutral tone, "REF - Margin +N%", never a grade word, whatever the grade says;
+  //the gate's COLLECTING / N/A texts stay as they are; the overlay's rows lose their grade colours and words
+  q = q_make(EYE_Q_BAD, 0, EYE_QM_WIDTH);
+  q.ref = 1; q.margin_pct = -12;
+  T_EQ(ui_eye_q_badge(&q, t), EYE_Q_REF); T_STR(t, "REF - Margin -12%");
+  q.margin_pct = 100; q.provisional = 1;
+  T_EQ(ui_eye_q_badge(&q, t), EYE_Q_REF); T_STR(t, "Prov. REF - Margin +100%+");
+  q.valid &= (uint8)~EYE_QV_MARGIN; q.grade = EYE_Q_NONE;
+  T_EQ(ui_eye_q_badge(&q, t), EYE_Q_REF); T_STR(t, "Prov. REF --");
+  q.gate = EYE_QG_FEW; q.wfm_tested = 4;
+  T_EQ(ui_eye_q_badge(&q, t), EYE_Q_NONE); T_STR(t, "COLLECTING 4/10");
+  q = q_make(EYE_Q_BAD, 0, EYE_QM_WIDTH); q.ref = 1;
+  T_EQ(ui_eye_q_title(&q, t), EYE_Q_REF); T_TRUE(strstr(t, "REF") != 0); T_TRUE(strstr(t, "BAD") == 0);
+  T_TRUE(strlen(t) <= UI_EYE_Q_MAX); T_TRUE(ui_text_width(&font_2, t) <= UI_EYE_Q_W - 20);
+  {
+    ui_eye_qrow rw;
+    int         mm;
+
+    for(mm = 0; mm < EYE_QM_N; mm++)
+    {
+      q.mgrade[mm] = EYE_Q_BAD;
+      ui_eye_q_row(mm, &q, &rw);
+      T_EQ(rw.tone, EYE_Q_NONE); T_EQ(rw.deciding, 0);
+    }
+  }
+
   //fw 0.4.14: the gate: a neutral badge, never a grade, whatever the grade says; "Prov." stays for the 100-waveform mark
   q = q_make(EYE_Q_BAD, 1, EYE_QM_MARGIN);
   q.wfm_tested = 4; q.gate = EYE_QG_FEW;
@@ -3218,8 +3244,9 @@ static void test_eye_quality_ui(void)
     T_TRUE(ui_text_width(&font_2, t) <= UI_EYE_Q_W - 20);
   }
 
-  //The edge shape lines
+  //The edge shape lines (fw 0.4.16: dist_ok = the shown rate is at most 2 Mb/s; Dom>Rec is the auxiliary edge)
   memset(&r, 0, sizeof(r));
+  r.dist_ok = 1;
   for(k = 0; k < 2; k++)
   {
     tone = ui_eye_q_refl(&r, k, t);
@@ -3249,19 +3276,34 @@ static void test_eye_quality_ui(void)
   T_EQ(ui_eye_q_refl_note(&r, t), EYE_Q_NONE);
   T_STR(t, "Est. reflection ~6.0 m (Rec>Dom; 5 ns/m round trip), not the bus length");
   r.n[1] = 30; r.ok[1] = 1; r.step[1] = 1; r.step_pm[1] = 690; r.width_ps[1] = 70000; r.dist_dm[1] = 70;
-  ui_eye_q_refl_note(&r, t);
-  T_STR(t, "Est. reflection ~6.0 m / ~7.0 m (5 ns/m round trip), not the bus length");
+  ui_eye_q_refl_note(&r, t);                                   //fw 0.4.16: the distance is the Rec>Dom edge's alone
+  T_STR(t, "Est. reflection ~6.0 m (Rec>Dom; 5 ns/m round trip), not the bus length");
   T_TRUE(strlen(t) <= UI_EYE_Q_MAX);
+  T_TRUE(ui_text_width(&font_2, t) <= UI_EYE_Q_W - 20);
+  ui_eye_q_refl(&r, 1, t);
+  T_TRUE(strncmp(t, "Dom>Rec aux  ", 13) == 0);                //the auxiliary edge says so
   T_TRUE(ui_text_width(&font_2, t) <= UI_EYE_Q_W - 20);
   r.step[0] = 0;
   ui_eye_q_refl_note(&r, t);
-  T_TRUE(strstr(t, "Dom>Rec;") != 0);
+  T_EQ(t[0], 0);                                               //Dom>Rec alone gives no estimate (it reads long)
   r.step[1] = 0;
   ui_eye_q_refl_note(&r, t);
   T_EQ(t[0], 0);
 
+  //Above 2 Mb/s no step is detected: no "Clean", no distance, the short n/a text
+  r.step[0] = 1; r.dist_ok = 0;
+  T_EQ(ui_eye_q_refl(&r, 0, t), EYE_Q_NONE);
+  T_STR(t, "Rec>Dom  RT over the window  Step n/a (2M only)");
+  r.rt_ok[0] = 1;
+  ui_eye_q_refl(&r, 0, t);
+  T_STR(t, "Rec>Dom  RT 78 ns (63% UI)  Step n/a (2M only)");
+  T_EQ(ui_eye_q_refl_note(&r, t), EYE_Q_NONE);
+  T_STR(t, "Reflection distance: n/a (2M only)");
+  r.dist_ok = 1;
+
   //The widest edge line
   memset(&r, 0, sizeof(r));
+  r.dist_ok = 1;
   r.ok[0] = r.ok[1] = 1; r.rt_ok[0] = r.rt_ok[1] = 1; r.step[0] = r.step[1] = 1;
   r.rt_ps[0] = r.rt_ps[1] = 999000; r.rt_ui_pm[0] = r.rt_ui_pm[1] = 999; r.step_pm[0] = r.step_pm[1] = 899;
   r.width_ps[0] = r.width_ps[1] = 999000;
@@ -3295,7 +3337,7 @@ static void test_eye_page(void)
   eye_cfg c;
   int     i, j, part, want, wpart;
   uint32  x, y, k;
-  char    t[24];
+  char    t[32];
 
   //Rows below the header and their group titles, inside the page, clear of each other, the note, the info and Defaults
   for(i = 0; i < UI_EYE_ROWS; i++)
@@ -3419,7 +3461,7 @@ static void test_eye_page(void)
   ui_eye_value(UI_EYE_R_DATA, &c, t);      T_STR(t, "2 Mb/s");
   ui_eye_value(UI_EYE_R_SP, &c, t);        T_STR(t, "80.0 %");
   ui_eye_value(UI_EYE_R_THRESHOLD, &c, t); T_STR(t, "700 mV");
-  ui_eye_value(UI_EYE_R_MASK, &c, t);      T_STR(t, "Hexagon");
+  ui_eye_value(UI_EYE_R_MASK, &c, t);      T_STR(t, "Hexagon ISO");
   ui_eye_value(UI_EYE_R_MARGIN, &c, t);    T_STR(t, "0 %");
   ui_eye_value(UI_EYE_R_PROBE, &c, t);     T_STR(t, "CH1 - CH2");
   ui_eye_value(UI_EYE_R_CLOCK, &c, t);     T_STR(t, "Recovered");
@@ -3469,14 +3511,61 @@ static void test_eye_page(void)
     T_EQ(ui_eye_guide(UI_EYE_G_DOM, &c, &v, &v2, t), 1);  T_STR(t, "Dom 0.90V"); T_EQ(v, 900);
     ui_eye_guide(UI_EYE_G_TH, &c, &v, &v2, t);            T_STR(t, "Th 0.70V");  T_EQ(v, 700);
     ui_eye_guide(UI_EYE_G_REC, &c, &v, &v2, t);           T_STR(t, "Rec 0.50V"); T_EQ(v, 500);
-    ui_eye_guide(UI_EYE_G_MASK, &c, &v, &v2, t);          T_STR(t, "Mask 0.40-1.00V"); T_EQ(v, 400); T_EQ(v2, 1000);
+    ui_eye_guide(UI_EYE_G_MASK, &c, &v, &v2, t);          T_STR(t, "Mask 0.50-0.90V ISO"); T_EQ(v, 500); T_EQ(v2, 900);
     ui_eye_guide(UI_EYE_G_SP, &c, &v, &v2, t);            T_STR(t, "SP 80%"); T_EQ(v, 800);
     c.phase = EYE_PHASE_DATA;
     ui_eye_guide(UI_EYE_G_SP, &c, &v, &v2, t);            T_STR(t, "SP 75%");
     c.sp_data_pm = 725; ui_eye_guide(UI_EYE_G_SP, &c, &v, &v2, t); T_STR(t, "SP 72.5%");
-    c.mask_margin_pct = 50; ui_eye_guide(UI_EYE_G_MASK, &c, &v, &v2, t); T_STR(t, "Mask 0.25-1.15V");
+    c.mask_margin_pct = 50; ui_eye_guide(UI_EYE_G_MASK, &c, &v, &v2, t); T_STR(t, "Mask 0.40-1.00V ISO");
+    c.flags |= EYE_FLAG_MASK_HAND; ui_eye_guide(UI_EYE_G_MASK, &c, &v, &v2, t); T_STR(t, "Mask 0.40-1.00V hand");
+    c.flags |= EYE_FLAG_MASK_REL;  ui_eye_guide(UI_EYE_G_MASK, &c, &v, &v2, t); T_STR(t, "Mask 0.40-1.00V REL hand");
+    c.flags &= (uint8)~EYE_FLAG_MASK_HAND; ui_eye_guide(UI_EYE_G_MASK, &c, &v, &v2, t); T_STR(t, "Mask 0.40-1.00V REL");
+    c.flags = 0; c.mask_margin_pct = 0; c.mask_vc_mv = -250; c.mask_hh_mv = 5000;
+    ui_eye_guide(UI_EYE_G_MASK, &c, &v, &v2, t); T_TRUE(strlen(t) <= 31);
+    eye_cfg_defaults(&c, EYE_PROBE_DIFF); c.phase = EYE_PHASE_DATA; c.mask_margin_pct = 50;
     c.threshold_mv = -250; ui_eye_guide(UI_EYE_G_TH, &c, &v, &v2, t); T_STR(t, "Th -0.25V");
     c.mask_shape = EYE_MASK_OFF; T_EQ(ui_eye_guide(UI_EYE_G_MASK, &c, &v, &v2, t), 0);
+    c.mask_shape = EYE_MASK_HEX;
+
+    //fw 0.4.16: the vertical scale: the step is the first of 100 / 200 / 500 mV, 1 / 2 / 5 / 10 / 20 V with at most 10 divisions
+    {
+      static const struct { int32 lo, hi, first, step, n; const char *txt; } vt[] =
+      {
+        { -1000, 3000, -1000, 500, 9, "diff 0.5 V/div" },        //the default range
+        { -1000, 4000, -1000, 500, 11, "diff 0.5 V/div" },       //5 V: exactly 10 divisions of 0.5 V
+        { -1000, 4500, -1000, 1000, 6, "diff 1 V/div" },
+        {  1500, 4500, 1500, 500, 7, "diff 0.5 V/div" },
+        {  -300, 1900,     0, 500, 4, "diff 0.5 V/div" },        //2.2 V: 0.2 V would give 11 divisions
+        {  -250,  250,  -200, 100, 5, "diff 0.1 V/div" },
+        { -10000, 20000, -10000, 5000, 7, "diff 5 V/div" },
+        { -30000, 30000, -30000, 10000, 7, "diff 10 V/div" },
+        {  -150,  1850,     0, 200, 10, "diff 0.2 V/div" }
+      };
+      int32 first, step;
+      uint32 i;
+
+      for(i = 0; i < sizeof(vt) / sizeof(vt[0]); i++)
+      {
+        eye_cfg_defaults(&c, EYE_PROBE_DIFF);
+        c.v_min_mv = (int16_t)vt[i].lo; c.v_max_mv = (int16_t)vt[i].hi;
+        T_EQ(ui_eye_vticks(&c, &first, &step), vt[i].n);
+        T_EQ(first, vt[i].first); T_EQ(step, vt[i].step);
+        ui_eye_scale_text(&c, t); T_STR(t, vt[i].txt);
+      }
+
+      eye_cfg_defaults(&c, EYE_PROBE_CH1); ui_eye_scale_text(&c, t); T_STR(t, "CH1 0.5 V/div");
+      eye_cfg_defaults(&c, EYE_PROBE_CH2); ui_eye_scale_text(&c, t); T_STR(t, "CH2 0.5 V/div");
+    }
+    ui_eye_vtick_label(t, 0);     T_STR(t, "0");
+    ui_eye_vtick_label(t, 500);   T_STR(t, "0.5V");
+    ui_eye_vtick_label(t, 1000);  T_STR(t, "1V");
+    ui_eye_vtick_label(t, -500);  T_STR(t, "-0.5V");
+    ui_eye_vtick_label(t, 1500);  T_STR(t, "1.5V");
+    ui_eye_vtick_label(t, 200);   T_STR(t, "0.2V");
+    ui_eye_vtick_label(t, -100);  T_STR(t, "-0.1V");
+    ui_eye_vtick_label(t, 20000); T_STR(t, "20V");
+    ui_eye_vtick_label(t, 250);   T_STR(t, "0.25V");
+    eye_cfg_defaults(&c, EYE_PROBE_DIFF); c.phase = EYE_PHASE_DATA; c.mask_margin_pct = 50;
     {
       //The right margin's label stack: in screen order, 14 px apart, the mask label under it (or above it at the
       //bottom); none overlaps another or reaches the SP / UI labels' line
@@ -3637,13 +3726,13 @@ static void test_eye_steps(void)
     c.flags = EYE_FLAG_RANGE_HAND | 0; c.threshold_mv = 1200; c.hysteresis_mv = 220; c.data_bps = 8000000; c.rate_hand = 0;
     c.auto_status = EYE_AUTO_PRESET | EYE_AUTO_LEVELS | EYE_AUTO_TRIGGER;
     T_EQ(ui_eye_auto_text(&c, 0, t), UI_EYE_AT_INFO);
-    T_STR(t, "Auto setup: Th 1.20 V, hyst 0.22 V, trigger set, data 8M (auto), mask auto");
+    T_STR(t, "Auto setup: Th 1.20 V, hyst 0.22 V, trigger set, data 8M (auto), mask ISO");
     c.phase = EYE_PHASE_DATA;
     ui_eye_auto_text(&c, 0, t);
-    T_STR(t, "Auto setup: Th 1.20 V, hyst 0.22 V, trigger set, data 8M (auto), phase data, mask auto");
+    T_STR(t, "Auto setup: Th 1.20 V, hyst 0.22 V, trigger set, data 8M (auto), phase data, mask ISO");
     c.flags = EYE_FLAG_RANGE_HAND | EYE_FLAG_PHASE_HAND;
     ui_eye_auto_text(&c, 0, t);
-    T_STR(t, "Auto setup: Th 1.20 V, hyst 0.22 V, trigger set, data 8M (auto), mask auto");
+    T_STR(t, "Auto setup: Th 1.20 V, hyst 0.22 V, trigger set, data 8M (auto), mask ISO");
     c.flags = EYE_FLAG_RANGE_HAND | EYE_FLAG_MASK_HAND; c.phase = EYE_PHASE_DATA;
     ui_eye_auto_text(&c, 0, t);
     T_STR(t, "Auto setup: Th 1.20 V, hyst 0.22 V, trigger set, data 8M (auto), phase data");
@@ -3655,13 +3744,13 @@ static void test_eye_steps(void)
     c.flags = 0; c.rate_hand = 0; c.phase = EYE_PHASE_NOMINAL; c.threshold_mv = 1200; c.hysteresis_mv = 220; c.data_bps = 8000000;
     c.auto_status = EYE_AUTO_PRESET | EYE_AUTO_LEVELS | EYE_AUTO_TRIGGER;
     ui_eye_auto_text(&c, 0, t);
-    T_STR(t, "Auto setup: Th 1.20 V, hyst 0.22 V, trigger set, data 8M (auto), mask auto, range auto");
+    T_STR(t, "Auto setup: Th 1.20 V, hyst 0.22 V, trigger set, data 8M (auto), mask ISO, range auto");
     c.phase = EYE_PHASE_DATA;
     ui_eye_auto_text(&c, 0, t);
-    T_STR(t, "Auto setup: Th 1.20 V, hyst 0.22 V, data 8M (auto), phase data, mask auto, range auto");
+    T_STR(t, "Auto setup: Th 1.20 V, hyst 0.22 V, data 8M (auto), phase data, mask ISO, range auto");
     c.flags = EYE_FLAG_RANGE_HAND;                                         //by hand: not named, the trigger text stays
     ui_eye_auto_text(&c, 0, t);
-    T_STR(t, "Auto setup: Th 1.20 V, hyst 0.22 V, trigger set, data 8M (auto), phase data, mask auto");
+    T_STR(t, "Auto setup: Th 1.20 V, hyst 0.22 V, trigger set, data 8M (auto), phase data, mask ISO");
     c.flags = EYE_FLAG_MASK_HAND; c.auto_status = EYE_AUTO_PRESET | EYE_AUTO_LEVELS;   //no trigger text to give way
     ui_eye_auto_text(&c, 0, t);
     T_STR(t, "Auto setup: Th 1.20 V, hyst 0.22 V, data 8M (auto), phase data, range auto");
@@ -3675,7 +3764,7 @@ static void test_eye_steps(void)
     c.data_bps = 2000000;
     c.auto_status = EYE_AUTO_PRESET | EYE_AUTO_LEVELS | EYE_AUTO_TRIGGER;
     T_EQ(ui_eye_auto_text(&c, EYE_RATE_WHY_RELV, t), UI_EYE_AT_INFO);
-    T_STR(t, "Auto setup: Th 1.52 V, hyst 0.29 V, re-measured levels, data 2M (auto), mask auto");
+    T_STR(t, "Auto setup: Th 1.52 V, hyst 0.29 V, re-measured levels, data 2M (auto), mask ISO");
     c.flags = 0;
     ui_eye_auto_text(&c, EYE_RATE_WHY_RELV, t);
     T_TRUE(strlen(t) <= 88);
@@ -3687,10 +3776,10 @@ static void test_eye_steps(void)
     c.flags = EYE_FLAG_RANGE_HAND | 0; c.rate_hand = 0; c.phase = EYE_PHASE_DATA; c.threshold_mv = 1200; c.hysteresis_mv = 220;
     c.auto_status = EYE_AUTO_PRESET | EYE_AUTO_LEVELS | EYE_AUTO_TRIGGER;
     T_EQ(ui_eye_auto_text(&c, EYE_RATE_WHY_REEST, t), UI_EYE_AT_INFO);
-    T_STR(t, "Auto setup: Th 1.20 V, hyst 0.22 V, re-estimated data 8M (auto), phase data, mask auto");
+    T_STR(t, "Auto setup: Th 1.20 V, hyst 0.22 V, re-estimated data 8M (auto), phase data, mask ISO");
     c.phase = EYE_PHASE_NOMINAL;
     ui_eye_auto_text(&c, EYE_RATE_WHY_REEST, t);
-    T_STR(t, "Auto setup: Th 1.20 V, hyst 0.22 V, re-estimated data 8M (auto), mask auto");
+    T_STR(t, "Auto setup: Th 1.20 V, hyst 0.22 V, re-estimated data 8M (auto), mask ISO");
     c.threshold_mv = -1046; c.hysteresis_mv = 2000; c.phase = EYE_PHASE_DATA;
     c.auto_status |= EYE_AUTO_MASK_WARN;
     ui_eye_auto_text(&c, EYE_RATE_WHY_REEST, t);
@@ -3701,9 +3790,10 @@ static void test_eye_steps(void)
       uint32 k;
 
       c.threshold_mv = -1046; c.hysteresis_mv = 2000;
-      for(k = 0; k < 128; k++)
+      for(k = 0; k < 256; k++)                                       //fw 0.4.16: bit 7 of k = Auto-Track (", mask REL"), else ", mask ISO"
       {
-        c.flags = (uint8)(((k & 1) ? EYE_FLAG_MASK_HAND : 0) | ((k & 2) ? EYE_FLAG_PHASE_HAND : 0) | ((k & 64) ? EYE_FLAG_RANGE_HAND : 0));
+        c.flags = (uint8)(((k & 1) ? EYE_FLAG_MASK_HAND : 0) | ((k & 2) ? EYE_FLAG_PHASE_HAND : 0) | ((k & 64) ? EYE_FLAG_RANGE_HAND : 0) |
+                          ((k & 128) ? EYE_FLAG_MASK_REL : 0));
         c.rate_hand = (k >> 2) & 1;
         c.phase = (k & 8) ? EYE_PHASE_DATA : EYE_PHASE_NOMINAL;
         c.auto_status = (uint8)(EYE_AUTO_PRESET | EYE_AUTO_LEVELS | ((k & 16) ? EYE_AUTO_TRIGGER : 0) |
@@ -3718,6 +3808,19 @@ static void test_eye_steps(void)
     }
     c.flags = EYE_FLAG_RANGE_HAND | 0; c.rate_hand = 0; c.phase = EYE_PHASE_NOMINAL;
     c.mask_shape = EYE_MASK_HEX; c.threshold_mv = 1046; c.hysteresis_mv = 209;
+
+    //fw 0.4.16: the note names the mask mode: ISO Fixed ", mask ISO", Auto-Track ", mask REL"; by hand (either mode) nothing
+    c.flags = EYE_FLAG_RANGE_HAND; c.threshold_mv = 1200; c.hysteresis_mv = 220; c.data_bps = 8000000; c.phase = EYE_PHASE_NOMINAL;
+    c.auto_status = EYE_AUTO_PRESET | EYE_AUTO_LEVELS | EYE_AUTO_TRIGGER;
+    ui_eye_auto_text(&c, 0, t);
+    T_STR(t, "Auto setup: Th 1.20 V, hyst 0.22 V, trigger set, data 8M (auto), mask ISO");
+    c.flags |= EYE_FLAG_MASK_REL;
+    ui_eye_auto_text(&c, 0, t);
+    T_STR(t, "Auto setup: Th 1.20 V, hyst 0.22 V, trigger set, data 8M (auto), mask REL");
+    c.flags |= EYE_FLAG_MASK_HAND;
+    ui_eye_auto_text(&c, 0, t);
+    T_STR(t, "Auto setup: Th 1.20 V, hyst 0.22 V, trigger set, data 8M (auto)");
+    c.flags = EYE_FLAG_RANGE_HAND; c.threshold_mv = 1046; c.hysteresis_mv = 209;
 
     //The longest line stays within the screen's 88 characters
     c.threshold_mv = -1046; c.hysteresis_mv = 2000; c.data_bps = 2500000;
@@ -3838,12 +3941,19 @@ static void test_eye_steps(void)
   c.phase = EYE_PHASE_DATA;
   T_EQ(eye_do(&c, UI_EYE_R_SP, -1, 0), -1); T_EQ(c.sp_data_pm, 725); T_EQ(c.sp_nominal_pm, 800);
 
-  //Mask: off -> rectangle -> hexagon -> off; margin 10 % steps (-50 .. +100), grey with the mask off
+  //Mask (fw 0.4.16): Hexagon ISO -> Rectangle ISO -> Hexagon REL -> Rectangle REL -> Off -> Hexagon ISO; the mode goes with the shape
+  //under PERSIST and resets the mask's centre / height to the mode's. Margin 10 % steps (-50 .. +100), grey with the mask off
   eye_cfg_defaults(&c, EYE_PROBE_DIFF);
-  T_EQ(eye_do(&c, UI_EYE_R_MASK, 1, &m), -1); T_EQ(c.mask_shape, EYE_MASK_OFF); T_EQ(m, EYE_M_MASK);
+  T_EQ(c.mask_shape, EYE_MASK_HEX); T_EQ(c.flags & EYE_FLAG_MASK_REL, 0); T_EQ(c.mask_vc_mv, 700); T_EQ(c.mask_hh_mv, 200);
+  T_EQ(eye_do(&c, UI_EYE_R_MASK, 1, &m), -1); T_EQ(c.mask_shape, EYE_MASK_RECT); T_EQ(m, EYE_M_MASK | EYE_M_PERSIST);
+  T_EQ(c.flags & EYE_FLAG_MASK_REL, 0);
+  T_EQ(eye_do(&c, UI_EYE_R_MASK, 1, 0), -1); T_EQ(c.mask_shape, EYE_MASK_HEX); T_EQ(c.flags & EYE_FLAG_MASK_REL, EYE_FLAG_MASK_REL);
+  T_EQ(c.mask_vc_mv, 700); T_EQ(c.mask_hh_mv, 300); T_EQ(c.flags & EYE_FLAG_MASK_HAND, 0);
+  T_EQ(eye_do(&c, UI_EYE_R_MASK, 1, 0), -1); T_EQ(c.mask_shape, EYE_MASK_RECT); T_EQ(c.flags & EYE_FLAG_MASK_REL, EYE_FLAG_MASK_REL);
+  T_EQ(eye_do(&c, UI_EYE_R_MASK, 1, 0), -1); T_EQ(c.mask_shape, EYE_MASK_OFF);
   T_EQ(eye_do(&c, UI_EYE_R_MARGIN, 1, 0), -2);
-  T_EQ(eye_do(&c, UI_EYE_R_MASK, 1, 0), -1); T_EQ(c.mask_shape, EYE_MASK_RECT);
-  T_EQ(eye_do(&c, UI_EYE_R_MASK, 1, 0), -1); T_EQ(c.mask_shape, EYE_MASK_HEX);
+  T_EQ(eye_do(&c, UI_EYE_R_MASK, 1, 0), -1); T_EQ(c.mask_shape, EYE_MASK_HEX); T_EQ(c.flags & EYE_FLAG_MASK_REL, 0);
+  T_EQ(c.mask_vc_mv, 700); T_EQ(c.mask_hh_mv, 200);
   T_EQ(eye_do(&c, UI_EYE_R_MARGIN, 1, &m), -1); T_EQ(c.mask_margin_pct, 10); T_EQ(m, EYE_M_MASK);
   T_EQ(eye_do(&c, UI_EYE_R_MARGIN, 1, 0), -1); T_EQ(c.mask_margin_pct, 20);  //800 + 150 x 1.2 = 980
   T_EQ(eye_do(&c, UI_EYE_R_MARGIN, 1, 0), -1); T_EQ(c.mask_margin_pct, 30);  //800 + 195 = 995
@@ -3926,8 +4036,8 @@ static void test_eye_steps(void)
     T_EQ(ui_eye_value(UI_EYE_R_SP, &cur, hb), UI_SET_T_ON);
     T_STR(hb, "80.0 %");                                                     //nominal phase shown: its point is the preset's
     cur.phase = EYE_PHASE_DATA; ui_eye_value(UI_EYE_R_SP, &cur, hb); T_STR(hb, "77.5 % (hand)");
-    ui_eye_value(UI_EYE_R_MASK, &cur, hb); T_STR(hb, "Hexagon");
-    cur.mask_hw_pm = 100; ui_eye_value(UI_EYE_R_MASK, &cur, hb); T_STR(hb, "Hexagon (hand)");
+    ui_eye_value(UI_EYE_R_MASK, &cur, hb); T_STR(hb, "Hexagon ISO");
+    cur.mask_hw_pm = 100; ui_eye_value(UI_EYE_R_MASK, &cur, hb); T_STR(hb, "Hexagon ISO (hand)");
     T_TRUE(strlen(hb) < 24);
 
     //Nothing to show: a nominal-rate step that keeps the row (125 kb/s -> 250 kb/s), or the same request

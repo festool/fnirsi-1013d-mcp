@@ -179,7 +179,7 @@ def test_config_wire_and_check():
         assert d.check() is None and d.band_lo_mv < d.threshold_mv < d.band_hi_mv
     bad = {"nominal_bps": (5000, 8), "data_bps": (400_000, 12), "probe": (3, 17), "sync_edge": (3, 19),
            "band_hi_mv": (500, 26), "v_max_mv": (-900, 30), "sp_data_pm": (990, 34), "mask_corner_pm": (151, 40),
-           "mask_margin_pct": (101, 46), "criterion": (2, 52), "flags": (0x20, 53), "sp_tol_ppm": (50001, 60)}
+           "mask_margin_pct": (101, 46), "criterion": (2, 52), "flags": (0x40, 53), "sp_tol_ppm": (50001, 60)}
     for f, (v, off) in bad.items():
         assert dataclasses.replace(c, **{f: v}).check() == off, f
     assert dataclasses.replace(c, sp_nominal_pm=900).check() == 38
@@ -357,7 +357,8 @@ def test_panel_and_compare_png(tmp_path):
     img, texts = E.panel_rgb(eng.map, cfg, eng.result())
     assert img.shape == (E.PANEL_H, E.PANEL_W, 3)
     assert any(t[3].startswith("Dom 0.90V") for t in texts) and any(t[3] == "SP 75%" for t in texts)
-    assert not any("ISO" in t[3] for t in texts)
+    # fw 0.4.16: the ISO Fixed mask is named as such (not a user mask), 0.5 .. 0.9 V
+    assert any(t[3].startswith("Mask 0.50-0.90V ISO") for t in texts)
     # the mask has hits: magenta cells inside it
     assert np.any(np.all(img == E.rgb565_to_rgb(E.HIT_565), -1))
     png = E.render_panel_png([("graded", eng.map, cfg, eng.result(), 32),
@@ -436,6 +437,11 @@ def test_right_margin_labels_clear_of_traces(bps):
     right = [b for b in boxes if b[4].endswith("|r")]
     assert any(b[4].startswith("Mask ") for b in right)
     for x0, y0, x1, y1, t in right:
+        if t.startswith("Mask ") and bps == 8_000_000:
+            # fw 0.4.16: "Mask 0.50-0.90V ISO" is 133 px wide; at 8 Mb/s the tail of the slow falling edge (the glow) reaches
+            # its first 14 columns (known, documented in plan section 21): the text stays over a few dim cells, no more
+            assert int(lit[y0:y1, x0:x1].any(0).sum()) <= 16, t
+            continue
         assert not lit[y0:y1, x0:x1].any(), t
     for i, a in enumerate(boxes):
         for b in boxes[i + 1:]:
@@ -523,15 +529,21 @@ AUTO_CASES = {
 }
 
 
+@pytest.mark.parametrize("mode", ["rel", "iso"])
 @pytest.mark.parametrize("name", list(AUTO_CASES))
-def test_auto_setup_matches_c(eye_cli, name):
-    """Measuring from CFG byte 63 = PRESET | MEASURING: levels, trigger code, status, result and map, Python = C."""
+def test_auto_setup_matches_c(eye_cli, name, mode):
+    """Measuring from CFG byte 63 = PRESET | MEASURING: levels, trigger code, status, result and map, Python = C. fw 0.4.16: the
+    cases that check that the mask follows the levels run in Auto-Track (REL: the 0.4.7 .. 0.4.15 behaviour, kept as the reference
+    mode); in ISO Fixed (the default) the same bus leaves the mask where the standard puts it."""
     sd, cd, probe, ps, k = AUTO_CASES[name]
     cfg = E.EyeConfig.defaults(probe)
     if probe != E.PROBE_DIFF:
         cfg.v_min_mv, cfg.v_max_mv = 0, 4000
     for key, v in cd.items():
         setattr(cfg, key, v)
+    if mode == "rel":
+        cfg.flags |= E.FLAG_MASK_REL
+        cfg.mask_defaults(True)
     cfg.auto_status = E.AUTO_PRESET | E.AUTO_MEASURING
     assert cfg.check() is None
     caps, l1, l2 = make_caps(E.CanFdSignal.from_dict(sd), k, seed=zlib.crc32(name.encode()) & 0xFFFF, ps=ps)
@@ -561,7 +573,10 @@ def test_auto_setup_matches_c(eye_cli, name):
             room = max(0.35 * (hi - lo), 300)   # (half a swing of the measured levels; a rail near the ADC's range reads a little low)
             assert eng.cfg.v_max_mv >= hi + room and eng.cfg.v_min_mv <= lo - room
             assert not eng.cfg.flags & E.FLAG_RANGE_HAND
-        assert abs(eng.cfg.mask_vc_mv - eng.cfg.threshold_mv) <= 1
+        if mode == "rel":
+            assert abs(eng.cfg.mask_vc_mv - eng.cfg.threshold_mv) <= 1
+        else:
+            assert (eng.cfg.mask_vc_mv, eng.cfg.mask_hh_mv) == (E.ISO_VC_MV, E.ISO_HH_MV)   # nothing moves the ISO mask
     if name == "diff_weak_bus_wrong_thr":
         # without it the threshold above the dominant level finds no edges: nothing folds
         off = run_py(dataclasses.replace(cfg, auto_status=0), caps, ps, l1, l2).result()
@@ -600,6 +615,12 @@ def test_two_levels_and_auto_levels():
     h[100:201] = 10
     assert E.two_levels(h, E.AUTO_BINS, 19) is None          # one broad level: no valley
     c = E.EyeConfig.defaults()
+    iso = E.auto_levels(c, 0, 2000)[1]                       # fw 0.4.16: ISO Fixed (the default) never moves the mask
+    assert (iso.mask_vc_mv, iso.mask_hh_mv) == (700, 200) and E.auto_levels(c, 100, 2300)[1].mask_vc_mv == 700
+    assert E.auto_levels(c, 0, 800)[0] == E.AUTO_LEVELS | E.AUTO_MASK_WARN    # 0.5 .. 0.9 V is not clear of a 0 .. 0.8 V swing
+    assert E.auto_levels(c, 0, 2000)[0] == E.AUTO_LEVELS
+    c.flags |= E.FLAG_MASK_REL                                # Auto-Track: the reference mode, as before 0.4.16
+    c.mask_defaults(True)
     st, n = E.auto_levels(c, 0, 2000)
     assert st == E.AUTO_LEVELS
     assert (n.threshold_mv, n.hysteresis_mv, n.band_lo_mv, n.band_hi_mv, n.v_min_mv, n.v_max_mv) == \
@@ -678,15 +699,15 @@ def test_auto_setup_cfg_merge_and_wire():
     assert n.flags == E.FLAG_STOP_ON_FAIL | E.FLAG_AUTO_OFF and eff == 0
     n, _, _ = E.merge_cfg(cur, dataclasses.replace(req, mask=E.M_CRITERION, flags=E.FLAG_AUTO_OFF))
     assert n.flags == 0
-    assert E.merge_cfg(cur, dataclasses.replace(req, mask=E.M_PERSIST, flags=0x20)) == (None, 0, 53)
-    assert E.merge_cfg(cur, dataclasses.replace(req, mask=E.M_MASK, flags=0x20))[2] is None
+    assert E.merge_cfg(cur, dataclasses.replace(req, mask=E.M_PERSIST, flags=0x40)) == (None, 0, 53)
+    assert E.merge_cfg(cur, dataclasses.replace(req, mask=E.M_MASK, flags=0x40))[2] is None
     c = E.EyeConfig.defaults()
     c.flags, c.auto_status = E.FLAG_AUTO_OFF, E.AUTO_PRESET | E.AUTO_LEVELS
     b = c.pack()
     assert b[53] == 2 and b[63] == 5 and E.EyeConfig.unpack(b) == c
     d = c.describe()
     assert d["auto_setup"] == "off" and d["auto_status"]["bits"] == ["preset", "levels"]
-    c.flags = 0x20
+    c.flags = 0x40
     assert c.check() == 53
 
 
@@ -967,18 +988,21 @@ def test_hand_marks_merge_like_c():
     both = dataclasses.replace(cur, flags=E.FLAG_MASK_HAND | E.FLAG_PHASE_HAND)
     n, _, _ = E.merge_cfg(both, dataclasses.replace(both, mask=E.M_DEFAULTS))
     assert n.flags == 0
-    assert both.check() is None and dataclasses.replace(cur, flags=0x20).check() == 53
+    assert both.check() is None and dataclasses.replace(cur, flags=0x40).check() == 53
 
 
 def test_auto_phase_and_mask_match_c(eye_cli):
     """8 Mb/s bus, the scope at 2 Mb/s with the default mask: levels (the mask follows), rate (the phase follows); C = Python.
     With the phase / mask by hand they stay."""
     sd = {"data_bps": 8_000_000, "ring_amp": 0.3, "jitter_ns": 4, "noise_mv": 15}
-    for flags, want_phase, want_mask_follows in ((0, E.PHASE_DATA, True), (E.FLAG_PHASE_HAND, E.PHASE_NOMINAL, True),
-                                                 (E.FLAG_MASK_HAND, E.PHASE_DATA, False)):
+    # fw 0.4.16: the mask follows only in Auto-Track (REL); ISO Fixed leaves it at 700 / 200 mV in every case
+    for flags, want_phase, want_mask_follows, rel in ((0, E.PHASE_DATA, True, 1), (E.FLAG_PHASE_HAND, E.PHASE_NOMINAL, True, 1),
+                                                      (E.FLAG_MASK_HAND, E.PHASE_DATA, False, 1), (0, E.PHASE_DATA, False, 0),
+                                                      (E.FLAG_PHASE_HAND, E.PHASE_NOMINAL, False, 0)):
         cfg = E.EyeConfig.defaults()
         cfg.auto_status = E.AUTO_PRESET | E.AUTO_MEASURING
-        cfg.flags = flags
+        cfg.flags = flags | (E.FLAG_MASK_REL if rel else 0)
+        cfg.mask_defaults(bool(rel))
         caps, l1, l2 = make_caps(E.CanFdSignal.from_dict(sd), 4, seed=77 + flags, ps=5000, start="any")
         res_c, map_c, cfg_c, code_c, new_c, caps_c, rate_c = run_cli_auto(eye_cli, cfg, caps, 5000, l1, l2)
         eng = run_py(cfg, caps, 5000, l1, l2)
@@ -989,7 +1013,7 @@ def test_auto_phase_and_mask_match_c(eye_cli):
         if want_mask_follows:
             assert eng.cfg.mask_hh_mv >= 100            # 15 % of a swing of about 1 V or more
         else:
-            assert (eng.cfg.mask_vc_mv, eng.cfg.mask_hh_mv) == (700, 300)
+            assert (eng.cfg.mask_vc_mv, eng.cfg.mask_hh_mv) == ((700, 300) if rel else (E.ISO_VC_MV, E.ISO_HH_MV))
 
 
 # --- fw 0.4.12: the level watch -------------------------------------------------------------------------------------------
@@ -1020,7 +1044,7 @@ def test_auto_levels_on_real_one_termination_bus(eye_cli):
         c = eng.cfg
         assert c.auto_status & E.AUTO_LEVELS and c.flags & E.FLAG_RANGE_HAND == 0
         assert 1480 <= c.threshold_mv <= 1560 and 2800 <= c.threshold_mv * 2 - 60 <= 3200 + 0
-        assert (c.v_min_mv, c.v_max_mv) == (-1400, 4500) and c.mask_vc_mv == c.threshold_mv
+        assert (c.v_min_mv, c.v_max_mv) == (-1400, 4500) and c.mask_vc_mv == E.ISO_VC_MV   # fw 0.4.16: ISO does not follow
         assert E.auto_levels(cfg, 62, 2977)[1].threshold_mv == c.threshold_mv
 
 

@@ -20,6 +20,7 @@ so the tests can check the Python side against the same file as the C parser.
 
 from __future__ import annotations
 
+import dataclasses
 import argparse
 import json
 import struct
@@ -153,6 +154,7 @@ def build_host_vectors() -> list[dict[str, Any]]:
     v += build_host_vectors_1_37()
     v += build_host_vectors_1_38()
     v += build_host_vectors_1_39()
+    v += build_host_vectors_1_40()
     return v
 
 
@@ -299,6 +301,42 @@ def build_host_vectors_1_39() -> list[dict[str, Any]]:
             _vec("host_resp_eye_set_quality_e_bad_arg_filter", _f(P.Cmd.EYE_SET_QUALITY, 93, bad, status=P.Status.E_BAD_ARG,
                                                                    flags=R).encode(),
                  "1.39 EYE_SET_QUALITY refused: E_BAD_ARG detail 3, filter must be 0 or 1 (nothing applied)")]
+
+
+def build_host_vectors_1_40() -> list[dict[str, Any]]:
+    """Protocol 1.40 (fw 0.4.16): the eye's mask mode (CFG flags bit 5), the reference margins and the distance-valid byte in the
+    EYE_GET_QUALITY body."""
+    from . import canfd_eye as EYE
+    R = P.FLAG_RESPONSE
+    req = EYE.EyeConfig.defaults()
+    req.mask, req.flags = EYE.M_PERSIST, EYE.FLAG_MASK_REL
+    iso = EYE.EyeConfig.defaults()
+    rel = EYE.EyeConfig.defaults()
+    rel.flags = EYE.FLAG_MASK_REL
+    rel.mask_defaults(True)
+    q = EYE.EyeQuality(grade=EYE.Q_GOOD, decider=EYE.QM_MARGIN, valid=0xFF, mgrade=[1, 1, 1, 1], margin_pct=35, width_pm=857,
+                       height_mv=2030, height_pm=890, tie_pp_ps=16400, tie_pp_pm=131, scale_pm=1350, dom_mv=2350, rec_mv=60,
+                       wfm_tested=292, good=[20, 800, 700, 200], warn=[0, 600, 500, 350], filter=1, ack_edges=2, ack_hits=0,
+                       ref=0, hmargin_pm=112, vmargin_mv=468, rate01_pct=41)
+    q.refl[0] = EYE.EyeRefl(ok=1, rt_ok=1, step=1, rt_label=1, n=640, rt_ps=40000, rt_ui_pm=80, step_pm=150, width_ps=100000,
+                            dist_dm=100, dist_ok=1)
+    q.refl[1] = EYE.EyeRefl(ok=1, rt_ok=1, step=0, rt_label=1, n=630, rt_ps=42000, rt_ui_pm=84, dist_ok=1)
+    r = dataclasses.replace(q, ref=1, margin_pct=-4, mgrade=[3, 1, 1, 1], grade=3, hmargin_pm=-18, vmargin_mv=-27, rate01_pct=-3,
+                            refl=[EYE.EyeRefl(ok=1, rt_ok=1, rt_label=1, n=900, rt_ps=20000, rt_ui_pm=100, dist_ok=0),
+                                  EYE.EyeRefl(ok=1, rt_ok=1, rt_label=1, n=890, rt_ps=21000, rt_ui_pm=105, dist_ok=0)])
+    return [_vec("host_req_eye_set_cfg_mask_mode_rel", _f(P.Cmd.EYE_SET_CFG, 94, req.pack()).encode(),
+                 "1.40 EYE_SET_CFG 0x0601: mask (PERSIST), flags 0x20 (bit 5 = Auto-Track reference mask; 0 = ISO Fixed): the "
+                 "engine puts the mask centre / half height at the mode's values and clears the map and the counters"),
+            _vec("host_resp_eye_get_cfg_iso_fixed", _f(P.Cmd.EYE_GET_CFG, 95, iso.pack(), flags=R).encode(),
+                 "1.40 EYE_GET_CFG answer at boot: flags 0 (ISO Fixed), mask centre 700 mV, half height 200 mV (0.5 .. 0.9 V)"),
+            _vec("host_resp_eye_get_cfg_auto_track", _f(P.Cmd.EYE_GET_CFG, 96, rel.pack(), flags=R).encode(),
+                 "1.40 EYE_GET_CFG answer in Auto-Track: flags 0x20, mask centre 700 mV, half height 300 mV (until Auto setup moves it)"),
+            _vec("host_resp_eye_get_quality_iso_ref_margins", _f(P.Cmd.EYE_GET_QUALITY, 97, q.pack(), flags=R).encode(),
+                 "1.40 EYE_GET_QUALITY answer, ISO Fixed: byte 12 ref 0, byte 13 rate01 +41, bytes 14..15 vertical margin 468 mV, bytes "
+                 "118..119 horizontal margin 112 per mille UI, valid 0xFF, refl byte 22 dist_ok 1 (Rec>Dom 10 m)"),
+            _vec("host_resp_eye_get_quality_ref_na", _f(P.Cmd.EYE_GET_QUALITY, 98, r.pack(), flags=R).encode(),
+                 "1.40 EYE_GET_QUALITY answer, Auto-Track at 5 Mb/s: byte 12 ref 1 (REF: the grade is a reference), margin -4 %, "
+                 "horizontal -18 per mille, vertical -27 mV, refl byte 22 dist_ok 0 (distance n/a, 2M only)")]
 
 
 def build_host_vectors_1_32() -> list[dict[str, Any]]:

@@ -10502,6 +10502,101 @@
    ],
    "device_events": [],
    "source": "host"
+  },
+  {
+   "name": "host_req_eye_set_cfg_mask_mode_rel",
+   "description": "1.40 EYE_SET_CFG 0x0601: mask (PERSIST), flags 0x20 (bit 5 = Auto-Track reference mask; 0 = ISO Fixed): the engine puts the mask centre / half height at the mode's values and clears the map and the counters",
+   "hex": "a513010001065e000000400000005f31000200000000000020a1070080841e0000000000bc026400f401840318fcb80b2003ee02020096003200bc02c8000000ff7f00800020000000000000e803000049911cf5",
+   "frames": [
+    {
+     "cmd": 1537,
+     "seq": 94,
+     "status": 0,
+     "flags": 0,
+     "len": 64,
+     "payload": "000200000000000020a1070080841e0000000000bc026400f401840318fcb80b2003ee02020096003200bc02c8000000ff7f00800020000000000000e8030000"
+    }
+   ],
+   "device_events": [
+    {
+     "cmd": 1537,
+     "seq": 94,
+     "status": 0,
+     "flags": 0,
+     "len": 64,
+     "payload": "000200000000000020a1070080841e0000000000bc026400f401840318fcb80b2003ee02020096003200bc02c8000000ff7f00800020000000000000e8030000",
+     "event": "frame"
+    }
+   ],
+   "source": "host"
+  },
+  {
+   "name": "host_resp_eye_get_cfg_iso_fixed",
+   "description": "1.40 EYE_GET_CFG answer at boot: flags 0 (ISO Fixed), mask centre 700 mV, half height 200 mV (0.5 .. 0.9 V)",
+   "hex": "a513010100065f0000004000000080c1000000000000000020a1070080841e0000000000bc026400f401840318fcb80b2003ee02020096003200bc02c8000000ff7f00800000000000000000e803000026cbe6d2",
+   "frames": [
+    {
+     "cmd": 1536,
+     "seq": 95,
+     "status": 0,
+     "flags": 1,
+     "len": 64,
+     "payload": "000000000000000020a1070080841e0000000000bc026400f401840318fcb80b2003ee02020096003200bc02c8000000ff7f00800000000000000000e8030000"
+    }
+   ],
+   "device_events": [],
+   "source": "host"
+  },
+  {
+   "name": "host_resp_eye_get_cfg_auto_track",
+   "description": "1.40 EYE_GET_CFG answer in Auto-Track: flags 0x20, mask centre 700 mV, half height 300 mV (until Auto setup moves it)",
+   "hex": "a5130101000660000000400000009e5e000000000000000020a1070080841e0000000000bc026400f401840318fcb80b2003ee02020096003200bc022c010000ff7f00800020000000000000e8030000c19f8089",
+   "frames": [
+    {
+     "cmd": 1536,
+     "seq": 96,
+     "status": 0,
+     "flags": 1,
+     "len": 64,
+     "payload": "000000000000000020a1070080841e0000000000bc026400f401840318fcb80b2003ee02020096003200bc022c010000ff7f00800020000000000000e8030000"
+    }
+   ],
+   "device_events": [],
+   "source": "host"
+  },
+  {
+   "name": "host_resp_eye_get_quality_iso_ref_margins",
+   "description": "1.40 EYE_GET_QUALITY answer, ISO Fixed: byte 12 ref 0, byte 13 rate01 +41, bytes 14..15 vertical margin 468 mV, bytes 118..119 horizontal margin 112 per mille UI, valid 0xFF, refl byte 22 dist_ok 1 (Rec>Dom 10 m)",
+   "hex": "a5130101050661000000800000009968010000ff00000000010101010029d40123005903ee077a0310400000830046052e093c00240100000000000014002003bc02c80000005802f4015e010101010180020000409c000050009600a08601006400010000000000010100017602000010a4000054000000000000000000010000000000000170000200000000000000f4053ddc",
+   "frames": [
+    {
+     "cmd": 1541,
+     "seq": 97,
+     "status": 0,
+     "flags": 1,
+     "len": 128,
+     "payload": "010000ff00000000010101010029d40123005903ee077a0310400000830046052e093c00240100000000000014002003bc02c80000005802f4015e010101010180020000409c000050009600a08601006400010000000000010100017602000010a4000054000000000000000000010000000000000170000200000000000000"
+    }
+   ],
+   "device_events": [],
+   "source": "host"
+  },
+  {
+   "name": "host_resp_eye_get_quality_ref_na",
+   "description": "1.40 EYE_GET_QUALITY answer, Auto-Track at 5 Mb/s: byte 12 ref 1 (REF: the grade is a reference), margin -4 %, horizontal -18 per mille, vertical -27 mV, refl byte 22 dist_ok 0 (distance n/a, 2M only)",
+   "hex": "a513010105066200000080000000eca0030000ff000000000301010101fde5fffcff5903ee077a0310400000830046052e093c00240100000000000014002003bc02c80000005802f4015e010101000184030000204e000064000000000000000000000000000000010100017a03000008520000690000000000000000000000000000000001eeff02000000000000005a2467ad",
+   "frames": [
+    {
+     "cmd": 1541,
+     "seq": 98,
+     "status": 0,
+     "flags": 1,
+     "len": 128,
+     "payload": "030000ff000000000301010101fde5fffcff5903ee077a0310400000830046052e093c00240100000000000014002003bc02c80000005802f4015e010101000184030000204e000064000000000000000000000000000000010100017a03000008520000690000000000000000000000000000000001eeff0200000000000000"
+    }
+   ],
+   "device_events": [],
+   "source": "host"
   }
  ]
 }

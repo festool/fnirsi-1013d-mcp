@@ -86,11 +86,17 @@ PROTO_MAJOR = 1
 #: signal quality (``canfd_eye.EyeQuality``) and the overlay / criteria switches
 #: 1.39 (canfd-render, fw 0.4.14): the ACK edge filter: EYE_GET_QUALITY bytes 116..127 (``canfd_eye.EyeQuality``: the validity gate, the
 #: filter, ack_edges, ack_hits), EYE_SET_QUALITY mask bit 3 + byte 3 (the filter on / off; a change clears the map and the counters)
-PROTO_MINOR = 39
+#: 1.40 (canfd-render, fw 0.4.16): the CAN FD eye's mask mode: EYE_GET_CFG / EYE_SET_CFG flags bit 5 (0x20, set under the PERSIST mask bit: 0 =
+#: ISO Fixed, 1 = Auto-Track reference mask; a firmware before 1.40 refuses it with E_BAD_ARG detail 53), EYE_GET_QUALITY bytes 12 (mode),
+#: 13 (the margin at the 0.1 % hit rate point), 14..15 (vertical margin), 118..119 (horizontal margin), valid bits 5..7, and byte 22 of each
+#: reflection block (distance valid: the shown bit rate is at most 2 Mb/s)
+PROTO_MINOR = 40
 #: 1.38: the first protocol minor with EYE_GET_QUALITY / EYE_SET_QUALITY (the CANFD_EYE bit says the eye is there; this the quality)
 QUALITY_MINOR = 38
 #: 1.39: the first protocol minor with the ACK edge filter and the quality's validity gate
 ACK_FILTER_MINOR = 39
+#: 1.40: the first protocol minor with the mask mode (ISO Fixed / Auto-Track) and the reference margins of the quality body
+MASK_MODE_MINOR = 40
 #: 1.30: the first protocol minor with the kept host capture
 KEPT_MINOR = 30
 #: 1.32: the first protocol minor with GET_MEASURES / SET_MEASURES

@@ -177,8 +177,8 @@ uint32 ui_eye_ctrl_key(const eye_cfg *c);
 
 //canfd-render: the decision-criteria guides drawn under the eye (docs/plans/canfd-eye-render.md): the configured
 //levels (dominant / recessive side of the band, threshold), the mask's vertical extent with its margin, the sample point
-//of the phase shown. The label into buf (>= 24 bytes): "Dom 0.90V", "Th 0.70V", "Rec 0.50V", "Mask 0.40-1.00V",
-//"SP 75%"; *v the level in mV (SP: per mille of the UI; MASK: the low end, *v2 the high end). Single-ended CH2 (CANL)
+//of the phase shown. The label into buf (>= 32 bytes): "Dom 0.90V", "Th 0.70V", "Rec 0.50V", "Mask 0.50-0.90V ISO" (fw 0.4.16: the mode
+//after the extent: ISO, hand, REL, REL hand), "SP 75%"; *v the level in mV (SP: per mille of the UI; MASK: the low end, *v2 the high end). Single-ended CH2 (CANL)
 //is dominant low: Dom is then the band's low side. Configured values, not a standard's.
 #define UI_EYE_G_DOM          0
 #define UI_EYE_G_TH           1
@@ -187,6 +187,16 @@ uint32 ui_eye_ctrl_key(const eye_cfg *c);
 #define UI_EYE_G_SP           4
 #define UI_EYE_GUIDES         5
 int ui_eye_guide(int which, const eye_cfg *c, int32 *v, int32 *v2, char *buf);
+
+//fw 0.4.16: the vertical voltage scale of the plot (Graded render; the probe's own volts: differential, CH1 or CH2). Ticks at multiples
+//of a step chosen from 100 / 200 / 500 mV, 1 / 2 / 5 / 10 / 20 V as the first one that gives at most 10 divisions over the display
+//range; *first the lowest tick inside the range, *step the spacing; the return value is the tick count. ui_eye_vtick_label: "0", "0.5V",
+//"1V", "-0.5V" (buf >= 12 bytes). ui_eye_scale_text: "diff 0.5 V/div" (the spacing of the ticks, not the vertical scale of the CH1 / CH2
+//channels; buf >= 24 bytes). The labels are drawn at the plot's left edge above their tick, left out where they would meet the text lines.
+#define UI_EYE_VT_MAX         24
+int   ui_eye_vticks(const eye_cfg *c, int32 *first_mv, int32 *step_mv);
+char *ui_eye_vtick_label(char *buf, int32 mv);
+void  ui_eye_scale_text(const eye_cfg *c, char *buf);
 
 //The right margin's label stack (text tops, 14 px lines): Dom / Th / Rec each just above its line (below it at the
 //top), closer ones pushed down in screen order; the mask label (mask on) one line under the lowest, or one line

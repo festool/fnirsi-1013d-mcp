@@ -89,8 +89,6 @@ void eye_cfg_defaults(eye_cfg *c, uint8_t probe)
     c->band_hi_mv    = 900;
     c->v_min_mv      = -1000;
     c->v_max_mv      = 3000;
-    c->mask_vc_mv    = 700;
-    c->mask_hh_mv    = 300;
   }
   else
   {
@@ -103,8 +101,25 @@ void eye_cfg_defaults(eye_cfg *c, uint8_t probe)
     c->band_hi_mv    = (int16_t)(2500 + ((sgn > 0) ? 450 : -250));
     c->v_min_mv      = (int16_t)((sgn > 0) ? 1500 : 500);
     c->v_max_mv      = (int16_t)((sgn > 0) ? 4500 : 3500);
-    c->mask_vc_mv    = c->threshold_mv;
-    c->mask_hh_mv    = 150;
+  }
+
+  eye_cfg_mask_defaults(c, 0);                    //fw 0.4.16: ISO Fixed
+}
+
+void eye_cfg_mask_defaults(eye_cfg *c, uint8_t rel)
+{
+  if(c->probe == EYE_PROBE_DIFF)
+  {
+    c->mask_vc_mv = rel ? 700 : EYE_ISO_VC_MV;
+    c->mask_hh_mv = rel ? 300 : EYE_ISO_HH_MV;
+  }
+  else
+  {
+    //Single-ended from the differential values with a 2.5 V common mode: CANH = 2.5 V + Vdiff / 2, CANL = 2.5 V - Vdiff / 2
+    int32_t sgn = (c->probe == EYE_PROBE_CH1) ? 1 : -1;
+
+    c->mask_vc_mv = rel ? c->threshold_mv : (int16_t)(2500 + sgn * EYE_ISO_VC_MV / 2);
+    c->mask_hh_mv = rel ? 150 : EYE_ISO_HH_MV / 2;
   }
 }
 
@@ -348,7 +363,7 @@ int eye_cfg_merge(const eye_cfg *cur, uint32_t mask, uint32_t req_effects, const
                   uint32_t *effects)
 {
   eye_cfg n = *cur;
-  int     bad, rate_hand = 0;
+  int     bad, rate_hand = 0, mode_sw = 0;
 
   if(mask & ~(uint32_t)EYE_M_ALL)
     return 0;
@@ -425,15 +440,28 @@ int eye_cfg_merge(const eye_cfg *cur, uint32_t mask, uint32_t req_effects, const
     n.sp_nominal_pm = req->sp_nominal_pm;
     n.sp_data_pm    = req->sp_data_pm;
   }
+  //fw 0.4.16: the mask mode (flags bit 5 under PERSIST). A change puts the mask centre / half height at the new mode's values and
+  //ends "by hand"; a MASK in the same request that still carries the old values (a client that sends the mask it read) is ignored
+  //for them, one that carries other values wins
+  if((mask & EYE_M_PERSIST) && ((req->flags ^ n.flags) & EYE_FLAG_MASK_REL))
+  {
+    mode_sw = 1;
+    n.flags = (uint8_t)((n.flags & ~EYE_FLAG_MASK_REL) | (req->flags & EYE_FLAG_MASK_REL));
+    n.flags &= (uint8_t)~EYE_FLAG_MASK_HAND;
+    eye_cfg_mask_defaults(&n, (n.flags & EYE_FLAG_MASK_REL) ? 1 : 0);
+  }
   if(mask & EYE_M_MASK)
   {
-    //fw 0.4.7: a centre or half height moved away from the probe's defaults is set by hand (Auto setup keeps the mask);
-    //back at the defaults hands it to Auto setup again. Unchanged values leave the mark as it is
-    if((req->mask_vc_mv != n.mask_vc_mv) || (req->mask_hh_mv != n.mask_hh_mv))
+    int keep = mode_sw && (req->mask_vc_mv == cur->mask_vc_mv) && (req->mask_hh_mv == cur->mask_hh_mv);
+
+    //fw 0.4.7: a centre or half height moved away from the mode's defaults is set by hand (Auto-Track: Auto setup keeps the mask; ISO
+    //Fixed: shown "(hand)"); back at the defaults ends it. Unchanged values leave the mark as it is
+    if(!keep && ((req->mask_vc_mv != n.mask_vc_mv) || (req->mask_hh_mv != n.mask_hh_mv)))
     {
       eye_cfg d;
 
       eye_cfg_defaults(&d, n.probe);
+      eye_cfg_mask_defaults(&d, (n.flags & EYE_FLAG_MASK_REL) ? 1 : 0);
       n.flags = (uint8_t)((req->mask_vc_mv == d.mask_vc_mv) && (req->mask_hh_mv == d.mask_hh_mv) ?
                           (n.flags & ~EYE_FLAG_MASK_HAND) : (n.flags | EYE_FLAG_MASK_HAND));
     }
@@ -441,8 +469,11 @@ int eye_cfg_merge(const eye_cfg *cur, uint32_t mask, uint32_t req_effects, const
     n.mask_shape      = req->mask_shape;
     n.mask_hw_pm      = req->mask_hw_pm;
     n.mask_corner_pm  = req->mask_corner_pm;
-    n.mask_vc_mv      = req->mask_vc_mv;
-    n.mask_hh_mv      = req->mask_hh_mv;
+    if(!keep)
+    {
+      n.mask_vc_mv    = req->mask_vc_mv;
+      n.mask_hh_mv    = req->mask_hh_mv;
+    }
     n.mask_margin_pct = req->mask_margin_pct;
   }
   if(mask & EYE_M_LIMITS)
@@ -454,7 +485,7 @@ int eye_cfg_merge(const eye_cfg *cur, uint32_t mask, uint32_t req_effects, const
   {
     n.persist = req->persist;
     n.display = req->display;                                //canfd-render: the display style goes with it
-    n.flags   = (uint8_t)((n.flags & ~EYE_FLAG_AUTO_OFF) | (req->flags & EYE_FLAG_AUTO_OFF));   //and Auto setup
+    n.flags   = (uint8_t)((n.flags & ~EYE_FLAG_AUTO_OFF) | (req->flags & EYE_FLAG_AUTO_OFF));   //and Auto setup (the mask mode: above)
   }
   if(mask & EYE_M_CRITERION)
   {
@@ -499,6 +530,8 @@ int eye_cfg_merge(const eye_cfg *cur, uint32_t mask, uint32_t req_effects, const
     *effects |= EYE_E_MAP_CLEARED;
   if(EYE_FOLD_LINES(n.display) != EYE_FOLD_LINES(cur->display))
     *effects |= EYE_E_MAP_CLEARED;                           //canfd-render: dots and lines do not mix in one map
+  if(mode_sw)
+    *effects |= EYE_E_MAP_CLEARED | EYE_E_COUNTS_CLEARED;    //fw 0.4.16: another mask: the old verdict and margin are not its
   if(mask & EYE_M_CLEARS_COUNTS)
     *effects |= EYE_E_COUNTS_CLEARED;
   return -1;
@@ -674,8 +707,13 @@ void eye_init(eye_state *s, uint16_t *map, int16_t *work, eye_edge *edges, eye_c
   eye_clear_counts(s);
 }
 
+static void auto_mask(eye_cfg *n, int32_t lo_mv, int32_t hi_mv);
+static int  mask_misfit(const eye_cfg *n, int32_t lo_mv, int32_t hi_mv);
+
 void eye_set_cfg(eye_state *s, const eye_cfg *c)
 {
+  uint8_t mode_changed = (uint8_t)((s->cfg.flags ^ c->flags) & EYE_FLAG_MASK_REL);
+
   s->cfg = *c;
 
   //fw 0.4.13: the bus levels Auto setup measured stay valid for their probe, until Auto setup measures again (a start with it
@@ -686,6 +724,19 @@ void eye_set_cfg(eye_state *s, const eye_cfg *c)
 
   if(!(c->auto_status & EYE_AUTO_RATE_FAIL))
     s->rate_why = EYE_RATE_WHY_NONE;
+
+  //fw 0.4.16: another mask mode with the bus levels known: Auto-Track puts the mask on them at once (as a start would), and the
+  //"mask does not fit" warning is judged again for the mask in force
+  if(mode_changed && s->lvl_ok && (s->lvl_probe == c->probe) && (c->auto_status & EYE_AUTO_LEVELS))
+  {
+    if((c->flags & EYE_FLAG_MASK_REL) && !(c->flags & EYE_FLAG_MASK_HAND))
+      auto_mask(&s->cfg, s->lvl_lo, s->lvl_hi);
+
+    if(mask_misfit(&s->cfg, s->lvl_lo, s->lvl_hi))
+      s->cfg.auto_status |= EYE_AUTO_MASK_WARN;
+    else
+      s->cfg.auto_status &= (uint8_t)~EYE_AUTO_MASK_WARN;
+  }
 }
 
 void eye_clear_map(eye_state *s)
@@ -733,6 +784,10 @@ void eye_clear_counts(eye_state *s)
   s->ack_edges  = s->ack_hits = 0;                //fw 0.4.14 (the filter's on / off stays)
   s->q_hold[0]  = s->q_hold[1] = 0;
   s->q_scale_pm = EYE_Q_SCALE_MAX;                //fw 0.4.13: signal quality starts again (criteria, overlay and levels stay)
+  s->q_hw_q16   = 0x7FFFFFFF;                     //fw 0.4.16: the reference margins too
+  s->q_hh_mv    = 0x7FFFFFFF;
+  memset(s->q_hist, 0, sizeof(s->q_hist));
+  s->q_hist_n   = 0;
   memset(s->q_prev, 0, sizeof(s->q_prev));
   memset(&s->q, 0, sizeof(s->q));
   s->q.decider  = 0xFF;
@@ -848,6 +903,7 @@ typedef struct
 {
   int     on;
   int32_t sp, w, c, h, vc;
+  int64_t rh, rw, cw;               //fw 0.4.16: 1000 x 2^24 / h, / w, and c / w in permille (the scale histogram's reciprocals)
 } mask_geo;
 
 static void mask_geo_get(const eye_cfg *c, mask_geo *g)
@@ -866,6 +922,10 @@ static void mask_geo_get(const eye_cfg *c, mask_geo *g)
 
   if(g->c > g->w)
     g->c = g->w;
+
+  g->rh = (1000ll << 24) / g->h;
+  g->rw = (1000ll << 24) / ((g->w < 1) ? 1 : g->w);
+  g->cw = ((int64_t)g->c * g->rw) >> 24;
 }
 
 typedef struct
@@ -956,6 +1016,50 @@ static void mask_scale_add(eye_state *s, const mask_geo *g, int32_t dx_q16, int3
   int64_t ax = (dx_q16 < 0) ? -(int64_t)dx_q16 : dx_q16, ay = (dy_mv < 0) ? -(int64_t)dy_mv : dy_mv;
   int64_t h = g->h, w = (g->w < 1) ? 1 : g->w, c = g->c, lim = (int64_t)s->q_scale_pm - 1;
   int64_t num;
+
+  //fw 0.4.16, reference values (never graded). Horizontal: the half width at which this sample is inside the mask at its own height,
+  //ax + ceil(c ay / h) (only a sample within the mask's height counts); vertical: the half height at which it is inside at the mask's
+  //own width, max(ay, ceil(c ay / (w - ax))) (only a sample within its width). Their smallest over the samples, less the mask's, are
+  //the margins. The histogram counts every folded sample at its scale, 10 permille per bin up to twice the mask (multiplications only)
+  s->q_hist_n++;
+
+  if(ay <= h)
+  {
+    int64_t wq = ax;
+
+    if(c && (ax < s->q_hw_q16))
+      wq += (c * ay + h - 1) / h;
+
+    if(wq < s->q_hw_q16)
+      s->q_hw_q16 = (int32_t)wq;
+  }
+
+  if((ax < w) && (ay < s->q_hh_mv))
+  {
+    int64_t kv = ay;
+
+    if(c)
+    {
+      int64_t t = (c * ay + (w - ax) - 1) / (w - ax);
+
+      if(t > kv)
+        kv = t;
+    }
+
+    if(kv < s->q_hh_mv)
+      s->q_hh_mv = (int32_t)kv;
+  }
+
+  if(1000 * ay < (int64_t)EYE_Q_HIST_BINS * EYE_Q_HIST_BIN_PM * h)
+  {
+    int64_t u = (ay * g->rh) >> 24, xk = (ax * g->rw) >> 24, k;
+
+    xk += (g->cw * u) / 1000;
+    k = (xk > u) ? xk : u;
+
+    if(k < (int64_t)EYE_Q_HIST_BINS * EYE_Q_HIST_BIN_PM)
+      s->q_hist[k / EYE_Q_HIST_BIN_PM]++;
+  }
 
   if((1000 * ay > lim * h) || (1000 * (ax * h + c * ay) > lim * w * h))
     return;
@@ -1467,6 +1571,32 @@ int eye_two_levels(const uint16_t *h, uint32_t nb, uint32_t min_sep, int32_t *lo
   return 1;
 }
 
+//fw 0.4.7 / 0.4.16: the Auto-Track mask for levels lo .. hi (mV): centre on the threshold, half height EYE_AUTO_MASK_HH_PCT of the swing
+static void auto_mask(eye_cfg *n, int32_t lo_mv, int32_t hi_mv)
+{
+  int32_t a = hi_mv - lo_mv, thr = (int32_t)eye_div_round(lo_mv + hi_mv, 2);
+  int32_t hh = (int32_t)eye_div_round((int64_t)a * EYE_AUTO_MASK_HH_PCT, 100);
+
+  n->mask_vc_mv = (int16_t)thr;
+  n->mask_hh_mv = (uint16_t)((hh < 10) ? 10 : (hh > 5000) ? 5000 : hh);
+}
+
+//The mask (with its margin, as mask_geo_get) must stay a tenth of the swing clear of both levels, else every bit would hit it
+static int mask_misfit(const eye_cfg *n, int32_t lo_mv, int32_t hi_mv)
+{
+  int32_t d = (int32_t)eye_div_round(hi_mv - lo_mv, 10);
+
+  if(n->mask_shape != EYE_MASK_OFF)
+  {
+    int32_t h = (int32_t)eye_div_round((int64_t)n->mask_hh_mv * (100 + n->mask_margin_pct), 100);
+
+    if((n->mask_vc_mv - h < lo_mv + d) || (n->mask_vc_mv + h > hi_mv - d))
+      return 1;
+  }
+
+  return 0;
+}
+
 uint8_t eye_auto_levels(const eye_cfg *cur, int32_t lo_mv, int32_t hi_mv, eye_cfg *out)
 {
   eye_cfg n = *cur;
@@ -1501,28 +1631,17 @@ uint8_t eye_auto_levels(const eye_cfg *cur, int32_t lo_mv, int32_t hi_mv, eye_cf
     n.v_max_mv = (int16_t)((vmax > 32700) ? 32700 : vmax);
   }
 
-  //fw 0.4.7: a mask nobody set by hand follows the levels: centred on the threshold, half height 15 % of the swing (the
-  //default 700 mV / 300 mV sat on a bus whose middle rail was near 0.8 V and every bit hit it)
-  if(!(cur->flags & EYE_FLAG_MASK_HAND))
-  {
-    int32_t hh = (int32_t)eye_div_round((int64_t)a * EYE_AUTO_MASK_HH_PCT, 100);
-
-    n.mask_vc_mv = (int16_t)thr;
-    n.mask_hh_mv = (uint16_t)((hh < 10) ? 10 : (hh > 5000) ? 5000 : hh);
-  }
+  //fw 0.4.7: in Auto-Track (fw 0.4.16: EYE_FLAG_MASK_REL) a mask nobody set by hand follows the levels: centred on the threshold,
+  //half height 15 % of the swing (the default 700 mV / 300 mV sat on a bus whose middle rail was near 0.8 V and every bit hit it).
+  //ISO Fixed (the default) never moves it
+  if((cur->flags & EYE_FLAG_MASK_REL) && !(cur->flags & EYE_FLAG_MASK_HAND))
+    auto_mask(&n, lo_mv, hi_mv);
 
   if(eye_cfg_check(&n) >= 0)
     return 0;
 
-  //The mask (with its margin, as mask_geo_get) must stay a tenth of the swing clear of both levels, else every bit
-  //would hit it
-  if(n.mask_shape != EYE_MASK_OFF)
-  {
-    int32_t h = (int32_t)eye_div_round((int64_t)n.mask_hh_mv * (100 + n.mask_margin_pct), 100);
-
-    if((n.mask_vc_mv - h < lo_mv + d) || (n.mask_vc_mv + h > hi_mv - d))
-      st |= EYE_AUTO_MASK_WARN;
-  }
+  if(mask_misfit(&n, lo_mv, hi_mv))
+    st |= EYE_AUTO_MASK_WARN;
 
   *out = n;
   return st;
@@ -2406,6 +2525,53 @@ static uint8_t quality_gate(const eye_state *s)
   return EYE_QG_OK;
 }
 
+//fw 0.4.16: the reference margins (never graded): horizontal (per mille of the UI), vertical (mV), and the mask scale at which 0.1 % of the
+//folded samples hit (% of the mask; bins of 1 %, the upper edge of the first bin where the hits reach a thousandth, +100 when they do not
+//reach it below twice the mask; needs EYE_Q_RATE01_MIN_N samples)
+static void quality_ref_margins(const eye_state *s, eye_quality *q)
+{
+  mask_geo g;
+
+  mask_geo_get(&s->cfg, &g);
+
+  if(s->q_hw_q16 != 0x7FFFFFFF)
+  {
+    int32_t v = (int32_t)eye_div_round(((int64_t)s->q_hw_q16 - g.w) * 1000, 65536);
+
+    q->hmargin_pm = (int16_t)((v > 32767) ? 32767 : (v < -32768) ? -32768 : v);
+    q->valid     |= EYE_QV_HMARGIN;
+  }
+
+  if(s->q_hh_mv != 0x7FFFFFFF)
+  {
+    int32_t v = s->q_hh_mv - g.h;
+
+    q->vmargin_mv = (int16_t)((v > 32767) ? 32767 : (v < -32768) ? -32768 : v);
+    q->valid     |= EYE_QV_VMARGIN;
+  }
+
+  if(s->q_hist_n >= EYE_Q_RATE01_MIN_N)
+  {
+    uint64_t cum = 0;
+    uint32_t b;
+    int32_t  pct = 100;
+
+    for(b = 0; b < EYE_Q_HIST_BINS; b++)
+    {
+      cum += s->q_hist[b];
+
+      if(cum * 1000 >= s->q_hist_n)
+      {
+        pct = (int32_t)((b + 1) * EYE_Q_HIST_BIN_PM / 10) - 100;
+        break;
+      }
+    }
+
+    q->rate01_pct = (int8_t)pct;
+    q->valid     |= EYE_QV_RATE01;
+  }
+}
+
 void eye_quality_update(eye_state *s)
 {
   const eye_cfg *c = &s->cfg;
@@ -2422,6 +2588,7 @@ void eye_quality_update(eye_state *s)
   q->dom_low    = (c->probe == EYE_PROBE_CH2);
   q->wfm_tested = s->wfm_tested;
   q->wfm_failed = s->wfm_failed;
+  q->ref        = (c->flags & EYE_FLAG_MASK_REL) ? 1 : 0;
 
   for(m = 0; m < EYE_QM_N; m++)
     eye_qcrit_get(s, m, &q->good[m], &q->warn[m]);
@@ -2443,6 +2610,7 @@ void eye_quality_update(eye_state *s)
       q->valid     |= EYE_QV_MARGIN;
       q->margin_pct = (int16_t)eye_div_round((int32_t)s->q_scale_pm - 1000, 10);
       val[EYE_QM_MARGIN] = q->margin_pct;
+      quality_ref_margins(s, q);
     }
 
     q->valid   |= EYE_QV_WIDTH;
@@ -2703,6 +2871,7 @@ void eye_refl_read(const eye_state *s, eye_refl *r)
   int32_t        p[EYE_REFL_W];
 
   memset(r, 0, sizeof(*r));
+  r->dist_ok = (uint8_t)(bps <= EYE_REFL_DIST_MAX_BPS);        //fw 0.4.16: no step is detected above 2 Mb/s (plan section 21)
 
   if(!s->refl_sw || !s->sample_ps)
     return;
@@ -2735,6 +2904,7 @@ void eye_quality_get(const eye_state *s, eye_quality *q, eye_refl *r)
   *q = s->q;
   q->hand       = s->q_hand;
   q->filter     = s->ack_filter;                  //fw 0.4.14: live, also right after a switch
+  q->ref        = (s->cfg.flags & EYE_FLAG_MASK_REL) ? 1 : 0;   //fw 0.4.16: likewise
   q->ack_edges  = s->ack_edges;
   q->ack_hits   = s->ack_hits;
 
@@ -2763,6 +2933,11 @@ void eye_quality_pack(const eye_state *s, uint8_t *p)
 
   for(i = 0; i < EYE_QM_N; i++)
     p[8 + i] = q.mgrade[i];
+
+  p[12] = q.ref;                                  //fw 0.4.16 (protocol 1.40): the mask mode, the reference margins
+  p[13] = (uint8_t)q.rate01_pct;
+  put16(p + 14, (uint16_t)q.vmargin_mv);
+  put16(p + 118, (uint16_t)q.hmargin_pm);
 
   put16(p + 16, (uint16_t)q.margin_pct);
   put16(p + 18, q.width_pm);
@@ -2796,6 +2971,7 @@ void eye_quality_pack(const eye_state *s, uint8_t *p)
     put16(b + 14, r.step_pm[k]);
     put32(b + 16, r.width_ps[k]);
     put16(b + 20, r.dist_dm[k]);
+    b[22] = r.dist_ok;                            //fw 0.4.16
   }
 
   p[116] = q.gate;                                //fw 0.4.14 (protocol 1.39)

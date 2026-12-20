@@ -178,6 +178,28 @@ share one version from the first tag on. A release tag `vX.Y.Z` requires both to
   `stale_start` and scenario `data_2M_stale_start`, real-capture fixture `eye_stale_start_18caps.npz`. Quality overlay (display only): what is behind the panel is dimmed to a sixteenth
   instead of a quarter so the map and guides no longer show through its text; before / after pictures in `docs/plans/quality-shots/`. Classic golden hash 0x3B7C80A1 unchanged (a fixed
   map). Not benched (`docs/plans/canfd-eye-render.md` section 20).
+- CAN FD eye mask modes: ISO Fixed (default) and Auto-Track (reference) (branch canfd-render, fw 0.4.16, protocol 1.40): the default mask is now
+  an absolute keep-out zone, the worst-case receive-threshold window 0.5 .. 0.9 V of the differential probe (centre 700 mV, half height 200 mV;
+  horizontal +-0.15 UI, corner 0.05 UI, centred on the configured sample point; single-ended probes 2850 / 2150 mV, half height 100 mV). Auto setup, the
+  level watch, a rate or a level change never move it, so a bus whose rail sits inside the window FAILs instead of the mask following it. Always ISO Fixed at
+  boot, not saved (SD 709 unchanged), `defaults` restores it. Auto-Track is the 0.4.7 .. 0.4.15 behaviour kept as a REFERENCE: `Mask REL ...` label, neutral
+  `REF - Margin +N%` badge, `REF PASS` / `REF FAIL`, quality grade `REF` (no GOOD / WARN / BAD colour). Switch: CFG flags bit 5 (0x20, under the PERSIST mask bit),
+  MCP `scope_canfd_eye_config(mask_mode="iso_fixed" | "auto_track")`, setup page Mask row (cycle Hexagon ISO, Rectangle ISO, Hexagon REL, Rectangle REL,
+  Off); a switch clears the map and the counters and gives the mask the new mode's centre / half height; a hand-edited ISO mask shows `(hand)`.
+  Quality (EYE_GET_QUALITY bytes 12 / 13 / 14..15 / 118..119, valid bits 5..7; a firmware before 1.40 has none): reference-only values in the MCP
+  `quality.reference_values` (horizontal margin in UI, vertical margin in mV, the mask scale at which 0.1 % of the folded samples hit); the margin
+  percentage and the grade criteria are unchanged. Reflection: Rec > Dom is the representative edge (distance read from it), Dom > Rec auxiliary (it
+  carries the transceiver's release knee: +30 % / +11 % on 1.52 m / 6.30 m against -1 % / -5 %); at a shown bit rate above 2 Mb/s the distance reads
+  `n/a (2M only)`; `quality.reflection_info.assumptions` records v = 0.66 c, 5 ns/m, 10 ns/m round trip (0.66 c unverified, 5 ns/m is in the ISO draft
+  only). Vertical scale on the eye screen (display only, Graded view): small differential-voltage tick labels at the left edge (100 mV .. 20 V ladder,
+  at most 24 ticks, labels dropped under the text lines and the numbers line), tick lines like the grid, and a scale note `diff 0.5 V/div` under the plot;
+  the ISO label `Mask 0.50-0.90V ISO` sits in the right margin. Python engine / renderer bit-identical with C (eye_cli, eye_shot pixel match), simulator,
+  real-capture fixture `eye_iso_bench_caps.npz`. The existing Auto-mask tests now set Auto-Track explicitly (their subject is the REL behaviour; the new
+  default is a different, fixed mask). Offline on the 2026-12-20 bench captures: short 1 m 2M / 5M / 8M PASS in both modes; the 8M 6.30 m line FAILs ISO
+  (54 hits, 44 of 293 waveforms, margin -12 %, BAD) while Auto-Track reads REF FAIL (32 hits, 1 waveform, -9 %); 2M one termination ISO +16 % WARN.
+  Classic golden hash 0x3B7C80A1 unchanged. Not benched: termination change against ISO FAIL / margin, the 8M margin, the overlay and badge wording, the
+  setup page's mode cycle, the scale on the panel (`docs/plans/canfd-eye-render.md` section 21).
+- Firmware version 0.4.16 (`PC_FW_VERSION`; proto 1.40).
 - Firmware version 0.4.15 (`PC_FW_VERSION`; proto stays 1.39).
 - Firmware version 0.4.14 (`PC_FW_VERSION`; proto 1.39).
 - Firmware version 0.4.13 (`PC_FW_VERSION`; proto 1.38).

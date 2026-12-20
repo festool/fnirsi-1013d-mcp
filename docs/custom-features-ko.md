@@ -89,6 +89,7 @@ claude mcp add --scope user fnirsi1013d -- fnirsi1013d-mcp --port auto
 | CAN FD 아이: PNG 그림 | `scope_canfd_eye_image` | 0 | bit 30 | P4 |
 | CAN FD 아이: 신호 품질(배지·상세 창, `quality` 결과, 기준 설정) | `scope_canfd_eye_result` / `scope_canfd_eye_config` | 0 / 1 | 1.38, bit 30 | `canfd-render` |
 | CAN FD 아이: ACK 에지 필터·유효성 게이트(`excluded`, `quality.gate`, `ack_filter`) | `scope_canfd_eye_result` / `scope_canfd_eye_config` | 0 / 1 | 1.39, bit 30 | `canfd-render` |
+| CAN FD 아이: 마스크 모드 ISO Fixed(기본)/Auto-Track(참고), 참고 여유값, 세로 전압 눈금(`mask_mode`, `quality.reference_values`) | `scope_canfd_eye_result` / `scope_canfd_eye_config` | 0 / 1 | 1.40, bit 30 | `canfd-render` |
 | 스코프 재시작(재부팅) | `scope_reboot` | 3 | 1.36, bit 31 `REBOOT` | `reboot-cmd` |
 | 화면을 스코프 SD 카드에 그림으로 저장 | `scope_save_picture` | 1 | 1.37 (cap 비트 없음) | `canfd-render` |
 
@@ -586,6 +587,18 @@ scope_canfd_eye_result {}
   맞지 않았다(10-90, 20-80, CH1만, 에지별 모두 시도). 원인을 못 찾았으므로 등급에 쓰지 않는다.
 - **실기 확인 필요**: 배지 위치(범례 `N hits` 글자와 안 겹치는지), Quality 버튼과 상세 창의 글자 크기·읽기 쉬움, 버튼 줄과 SP 라벨을 가리지 않는지, 실제 버스에서
   GOOD/WARN/BAD가 직관과 맞는지(특히 기준값), 터치로 열고 닫기, 1 kHz 사각파 같은 비CAN 신호에서의 표시.
+
+#### 마스크 모드: ISO Fixed(기본)와 Auto-Track(참고) (펌웨어 0.4.16, 프로토콜 1.40)
+
+- **왜**: 0.4.7~0.4.15의 마스크는 측정한 문턱을 따라 움직여(Auto setup, 레벨 감시) 버스를 검사하지 않고 버스에 맞춰졌다. 0.8 V 중간 레일이 있는 버스도 마스크가 그 레일로 옮겨가 통과했다. 이제 기본 마스크는 아무것도 움직이지 못하는 절대 금지 구역이다.
+- **ISO Fixed(기본, 부팅 때 항상)**: 차동 프로브 0.5~0.9 V(중심 700 mV, 반높이 200 mV; CH1 2850 / CH2 2150 mV, 반높이 100 mV), 가로 샘플 포인트 기준 ±0.15 UI, 모서리 0.05 UI. Auto setup·레벨 감시·속도·레벨 변경이 움직이지 않는다. 화면 `Mask 0.50-0.90V ISO`. `defaults`가 ISO로 되돌린다. SD에 저장하지 않는다.
+- **Auto-Track(참고)**: 예전 동작. 측정한 문턱에 중심을 두고 반높이는 스윙의 15 %, Auto setup과 레벨 감시가 옮긴다. 화면 `Mask REL`, 판정 `REF PASS` / `REF FAIL`, 배지 `REF - Margin +N%`(등급 색 없음), MCP `quality.grade`는 `REF`.
+- **전환**: MCP `scope_canfd_eye_config {"mask_mode": "iso_fixed" | "auto_track"}`, 설정 화면은 빈 줄이 없어 **Mask 행 순환**(Hexagon ISO, Rectangle ISO, Hexagon REL, Rectangle REL, Off)에 합쳤다. 전환하면 지도와 카운터를 지우고 마스크가 새 모드의 중심/반높이를 받는다. 손으로 바꾼 ISO 마스크는 `(hand)`로 표시된다.
+- **참고 여유값(등급에 쓰지 않음)**: `quality.reference_values` = 가로 여유(UI), 세로 여유(mV), 샘플의 0.1 %가 걸리는 마스크 배율. 여유 %의 정의와 등급 기준은 그대로다. dominant 1.5~3.0 V 라벨은 정상 부하 출력 규격이며 표시만 한다.
+- **반사**: 거리는 Rec>Dom 에지가 대표값이고 Dom>Rec는 보조(+30 % / +11 % 과대 추정, 대표 -1 % / -5 %). 표시 속도가 2 Mb/s를 넘으면 `n/a (2M only)`. 가정(v≈0.66c, 5 ns/m, 왕복 10 ns/m)은 `quality.reflection_info.assumptions`에 있다.
+- **세로 눈금(표시만)**: 아이 화면 왼쪽에 차동 전압 눈금(0.5 V 또는 1 V 간격 등 범위에 맞춰 선택)과 `diff 0.5 V/div` 한 줄.
+- **오프라인 검증(2026-12-20 캡처, ISO / Auto-Track)**: 짧은 1 m 2M +67 / +62 %, 5M +100 %+ / +85 %, 8M +100 %+ / +85 %(모두 PASS), 2M 한쪽 종단 +16 / +16 % WARN, **8M 6.30 m 긴 선은 ISO FAIL**(히트 54, 293개 중 44개 파형, -12 % BAD; Auto-Track은 REF FAIL 히트 32, 1개 파형, -9 %). 히트는 0.8 V 중간 레일(첫 반사 plateau)이 끝나며 샘플 포인트에서 0.5~0.6 V를 지나는 구간이다.
+- **한계(문서에 명시)**: 가로 좌표(±0.15 UI, 모서리 0.05 UI)와 0.66c는 미검증, 마스크는 계측기 업체 관행(Hancock/Keysight, CiA iCC 2020 p.40)이지 표준 템플릿이 아니다. 0.5/0.9 V는 ISO 11898-2:2016 Table 8(제3자 사본으로 확인, 2024판 미확인). **실기 미확인**: 종단 제거 시 ISO FAIL/여유 변화, 8M 여유, 오버레이/배지 문구, Mask 행 순환 UI, 눈금 가독성. 자세한 내용은 `docs/plans/canfd-eye-render.md` 21절.
 
 #### 레코드 시작 가드 (펌웨어 0.4.15, 프로토콜 1.39 불변)
 

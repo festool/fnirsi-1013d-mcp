@@ -330,6 +330,7 @@ def test_auto_range_follows_the_dominant_rail(scope_of, dom, rec, ring):
     comes from the measured levels, so the dominant rail does not sit at the top edge under the note and the statistics. Buses of
     2.3 / 2.97 / 4.0 V: half a swing (300 mV at least) beyond each level, the threshold and mask on the middle, PASS."""
     srv, scope = scope_of(eye_signal={"dominant_v": dom, "recessive_v": rec, "ring_amp": ring, "noise_mv": 12})
+    to_rel(scope)
     c = start_and_poll(scope, range_index=1)
     assert c.auto_status & E.AUTO_LEVELS and not c.flags & E.FLAG_RANGE_HAND
     hi, lo = int(dom * 1000), int(rec * 1000)
@@ -373,7 +374,7 @@ def test_auto_setup_cancel_by_hand(sim, scope):
                                                 band_lo_mv=600, band_hi_mv=1000))
     assert out.auto_status == E.AUTO_PRESET | E.AUTO_CANCELLED and out.threshold_mv == 800
     with pytest.raises(DeviceError) as e:
-        scope.eye_set_cfg(dataclasses.replace(c, mask=E.M_PERSIST, flags=0x20))
+        scope.eye_set_cfg(dataclasses.replace(c, mask=E.M_PERSIST, flags=0x40))
     assert (e.value.status, e.value.detail) == (P.Status.E_BAD_ARG, 53)
 
 
@@ -427,6 +428,13 @@ def scope_of(sim_factory):
 # --- canfd-render auto setup P3: the data rate from the bus -------------------------------------------------------------
 
 LV = E.AUTO_PRESET | E.AUTO_LEVELS | E.AUTO_TRIGGER
+
+
+def to_rel(scope: Scope) -> E.EyeConfig:
+    """fw 0.4.16: the tests of what Auto setup does to the mask run in Auto-Track (the 0.4.7 .. 0.4.15 mask, kept as the reference
+    mode): ISO Fixed (the default) never follows the levels (test_iso_fixed_mask_*)."""
+    c = scope.eye_get_cfg()
+    return scope.eye_set_cfg(dataclasses.replace(c, mask=E.M_PERSIST, flags=c.flags | E.FLAG_MASK_REL))
 
 
 def start_and_poll(scope: Scope, polls: int = 12, range_index: int = 2) -> E.EyeConfig:
@@ -711,8 +719,8 @@ def test_start_from_off_is_a_new_test(scope_of):
 
 def test_auto_mask_and_phase_follow_the_bus(scope_of):
     srv, scope = scope_of(eye_signal={"data_bps": 8_000_000, "noise_mv": 12})
-    c0 = scope.eye_get_cfg()
-    assert (c0.mask_vc_mv, c0.mask_hh_mv, c0.phase, c0.flags) == (700, 300, 0, 0)
+    c0 = to_rel(scope)
+    assert (c0.mask_vc_mv, c0.mask_hh_mv, c0.phase, c0.flags) == (700, 300, 0, E.FLAG_MASK_REL)
     c = start_and_poll(scope)
     assert c.data_bps == 8_000_000 and c.phase == E.PHASE_DATA and not c.flags & (E.FLAG_MASK_HAND | E.FLAG_PHASE_HAND)
     assert c.mask_vc_mv == c.threshold_mv and c.mask_hh_mv > 100
@@ -721,8 +729,24 @@ def test_auto_mask_and_phase_follow_the_bus(scope_of):
     assert r.phase == E.PHASE_DATA and r.wfm_tested > 0 and r.verdict == E.V_PASS and r.mask_hits == 0
 
 
+def test_iso_fixed_mask_is_not_moved_by_auto_setup(scope_of):
+    """fw 0.4.16: ISO Fixed (the default, at boot) keeps 0.5 .. 0.9 V through Auto setup, the level watch and a data-rate change;
+    the phase still follows the bus."""
+    srv, scope = scope_of(eye_signal={"data_bps": 8_000_000, "noise_mv": 12})
+    c0 = scope.eye_get_cfg()
+    assert (c0.mask_vc_mv, c0.mask_hh_mv, c0.phase, c0.flags) == (700, 200, 0, 0)
+    c = start_and_poll(scope)
+    assert c.data_bps == 8_000_000 and c.phase == E.PHASE_DATA and c.auto_status & E.AUTO_LEVELS
+    assert (c.mask_vc_mv, c.mask_hh_mv) == (E.ISO_VC_MV, E.ISO_HH_MV) and not c.flags & (E.FLAG_MASK_HAND | E.FLAG_MASK_REL)
+    srv.device.eye_set_signal(dominant_v=2.97, recessive_v=0.13)       # the bus changes: the level watch measures again
+    _poll_levels(scope, 1550)
+    c = scope.eye_get_cfg()
+    assert abs(c.threshold_mv - 1550) < 100 and (c.mask_vc_mv, c.mask_hh_mv) == (700, 200)
+
+
 def test_auto_keeps_a_hand_set_mask_and_phase(scope_of):
     srv, scope = scope_of(eye_signal={"data_bps": 8_000_000, "noise_mv": 12})
+    to_rel(scope)
     scope.eye_set_cfg(E.EyeConfig(mask=E.M_MASK, mask_shape=E.MASK_HEX, mask_hw_pm=150, mask_corner_pm=50,
                                   mask_vc_mv=300, mask_hh_mv=100, mask_margin_pct=0))
     scope.eye_set_cfg(E.EyeConfig(mask=E.M_PHASE, phase=E.PHASE_NOMINAL))      # the same phase: not a choice
@@ -743,9 +767,13 @@ def test_auto_keeps_a_hand_set_mask_and_phase(scope_of):
     scope.eye_ctrl(E.A_EXIT)
     scope.eye_set_cfg(E.EyeConfig(mask=E.M_DEFAULTS))
     c = scope.eye_get_cfg()
-    assert c.flags == 0 and (c.mask_vc_mv, c.mask_hh_mv, c.phase) == (700, 300, 0) and c.data_bps == 8_000_000
+    assert c.flags == 0 and (c.mask_vc_mv, c.mask_hh_mv, c.phase) == (700, 200, 0) and c.data_bps == 8_000_000   # ISO again
     c = start_and_poll(scope)
-    assert c.mask_vc_mv == c.threshold_mv and c.phase == E.PHASE_DATA
+    assert (c.mask_vc_mv, c.mask_hh_mv) == (700, 200) and c.phase == E.PHASE_DATA
+    scope.eye_ctrl(E.A_EXIT)
+    to_rel(scope)                                                               # Auto-Track: Auto setup gives the mask back to the levels
+    c = start_and_poll(scope)
+    assert c.mask_vc_mv == c.threshold_mv
 
 
 @pytest.mark.anyio
@@ -754,11 +782,13 @@ async def test_tools_mask_and_phase_marks(sim_factory, tmp_path):
     async with client_for(srv, tmp_path) as c:
         await c.call("scope_set_channel", channel="CH1", volts_per_div=1.0)
         await c.call("scope_set_channel", channel="CH2", volts_per_div=1.0, enabled=True)
+        r = await c.call("scope_canfd_eye_config", mask_mode="auto_track")   # fw 0.4.16: the mask follows only in Auto-Track
+        assert r["config"]["mask"]["mode"] == "auto_track" and "MAP_CLEARED" in r["effects"]
         await c.call("scope_canfd_eye_control", action="start")
         for _ in range(5):
             r = await c.call("scope_canfd_eye_result")
         assert r["config"]["phase"] == "data" and r["config"]["phase_set_by"].startswith("auto")
-        assert r["config"]["mask_set_by"].startswith("auto")
+        assert r["config"]["mask_set_by"].startswith("auto") and r["config"]["mask_mode"] == "auto_track"
         assert any("centred the keep-out mask" in x for x in r["caveats"])
         assert any("shows the data phase" in x for x in r["caveats"])
         await c.call("scope_canfd_eye_control", action="exit")
@@ -767,7 +797,8 @@ async def test_tools_mask_and_phase_marks(sim_factory, tmp_path):
         assert any("mask centre / half height were set by hand" in x for x in r["caveats"])
         assert any("phase was set by hand" in x for x in r["caveats"])
         r = await c.call("scope_canfd_eye_config", defaults=True)
-        assert r["config"]["mask_set_by"].startswith("auto") and r["config"]["phase_set_by"].startswith("auto")
+        assert r["config"]["mask_set_by"].startswith("the ISO Fixed") and r["config"]["phase_set_by"].startswith("auto")
+        assert r["config"]["mask"]["mode"] == "iso_fixed" and r["config"]["mask"]["centre_mv"] == 700   # defaults restore ISO
 
 
 def _poll_levels(scope, want_thr, tol=150, polls=40):
@@ -784,6 +815,7 @@ def test_level_watch_follows_a_bus_whose_levels_change(scope_of):
     the levels again (threshold, hysteresis, band, mask, range, trigger level; map and counters start again; note
     're-measured levels'): 2.3 -> 2.97 -> 2.3 V mid-run; the same bus changes nothing; hand-set range / mask stay."""
     srv, scope = scope_of(eye_signal={"dominant_v": 2.3, "noise_mv": 12, "ring_amp": 0.1})
+    to_rel(scope)
     c = start_and_poll(scope)
     assert c.auto_status & E.AUTO_LEVELS and abs(c.threshold_mv - 1150) < 100 and c.v_max_mv <= 3500
     dev = srv.device

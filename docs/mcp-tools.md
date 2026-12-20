@@ -406,6 +406,19 @@ and the other readers still return those two samples as they come: expect the fi
 (the level two words after the end); drop them in your own analysis, or capture 16380 samples or fewer. The simulator's `eye_signal` takes `stale_start` (2) to
 reproduce it. A firmware before 0.4.15 folds the false edge. The Quality overlay now dims the plot behind its panel to a sixteenth (display only).
 
+**Mask modes and reference values (fw 0.4.16, protocol 1.40).** `scope_canfd_eye_config(mask_mode="iso_fixed" | "auto_track")`. `iso_fixed` (the default, always at boot,
+`defaults=true` restores it): an absolute keep-out window, the receive-threshold range 0.5 .. 0.9 V of the differential probe (centre 700 mV, half height 200 mV; CH1 2850 / CH2 2150 mV, half height 100 mV),
++-0.15 UI around the sample point with 0.05 UI corners; nothing moves it (Auto setup, level watch, rate and level changes), so a bus whose rail sits in the window FAILs. `auto_track` is a **reference**: the earlier mask centred on
+the measured threshold (half height 15 % of the swing), moved by Auto setup and the level watch; the screen says `Mask REL`, `result.verdict` is `REF PASS` / `REF FAIL`, `quality.grade` is `REF` (the criteria's grade is kept in
+`quality.reference_grade`) and carries a caveat. A switch clears the map and the counters and gives the mask the new mode's centre and half height; a mask you set differs from the mode's defaults and shows `(hand)`. `mask_mode` is in the
+result and config (`mask_mode`, `mask.mode`) and is not saved to the card. A firmware before 0.4.16 refuses it with a message. The ISO window is vendor practice, not a standard template: the 0.5 / 0.9 V are the receive thresholds of
+ISO 11898-2:2016 Table 8; the horizontal geometry is unverified; the dominant 1.5 .. 3.0 V label is a normal-load output specification, shown only, not graded.
+`quality.reference_values` (never graded): `horizontal_margin_ui` (how much the mask's half width can grow before a sample hits), `vertical_margin_mv` (the half height, in mV), `margin_at_0_1pct_hit_rate_pct` (the mask scale at which 0.1 % of
+the folded samples hit; needs 1,000 folded samples); negative = hits; `null` where the firmware does not report them. The margin percentage and the grade criteria are unchanged.
+`quality.reflection_info`: `rec_to_dom` is the representative edge (read the distance from it), `dom_to_rec` is auxiliary and over-estimates (measured +30 % / +11 % on 1.52 m / 6.30 m against -1 % / -5 %); above a shown rate of 2 Mb/s no step
+is detected and the distance is `n/a (2M only)`; `assumptions` = velocity factor 0.66, 5 ns/m, 10 ns/m round trip (0.66 c unverified); the distance is the first step's flat width, not the bus length.
+The eye screen shows a differential-voltage scale at its left edge (ticks and labels, `diff 0.5 V/div` under the plot); display only, nothing to read over MCP.
+
 **`acquisition_control`** (tier 1). Low-level control for agents that want to arm, do something else (e.g.
 fire the detector, or let the person cause the event), then wait. From protocol 1.30 the armed single, once done,
 stays readable with `fetch_waveform` until the next `arm`, even if the person presses RUN or STOP meanwhile.
