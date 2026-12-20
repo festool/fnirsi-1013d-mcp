@@ -484,7 +484,7 @@ static void ev_draw_text(const eye_result *r)
 
   //canfd-render auto setup: what it set, or why it could not (under the state line when there is one)
   {
-    int at = ui_eye_auto_text(&ev.cfg, t);
+    int at = ui_eye_auto_text(&ev.cfg, ev.rate_why, t);
 
     if(at != UI_EYE_AT_NONE)
       ev_text(EV_X0 + 6, EV_Y0 + (((ev.state == EYE_ST_PAUSED) || (ev.state == EYE_ST_DONE)) ? 52 : 36),

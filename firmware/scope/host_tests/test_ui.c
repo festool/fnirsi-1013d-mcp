@@ -2866,7 +2866,8 @@ static void test_eye_plan(void)
   for(k = 0; k < 8; k++)
   {
     T_EQ(ui_eye_ctrl_plan(EYE_A_START, EYE_ST_OFF, k & 1, (k >> 1) & 1, (k >> 2) & 1, &p), EYE_ST_RUNNING);
-    T_EQ(p.spectrum_off, k & 1); T_EQ(p.close_bode, (k >> 1) & 1); T_EQ(p.roll_off, (k >> 2) & 1); T_EQ(p.clear, 0);
+    T_EQ(p.spectrum_off, k & 1); T_EQ(p.close_bode, (k >> 1) & 1); T_EQ(p.roll_off, (k >> 2) & 1);
+    T_EQ(p.clear, 1);                  //canfd-render fw 0.4.6: a start from off begins a new test: map and counters cleared
   }
 
   for(st = EYE_ST_OFF; st <= EYE_ST_DONE; st++)
@@ -2885,7 +2886,7 @@ static void test_eye_plan(void)
         want = EYE_ST_OFF;
 
       T_EQ(n, want);
-      T_EQ(p.clear, a == EYE_A_RESET);
+      T_EQ(p.clear, (a == EYE_A_RESET) || ((a == EYE_A_START) && (st == EYE_ST_OFF)));   //a resume keeps the counts
 
       //Only a start from off changes the other views; resume, pause, reset, exit and status never do
       T_EQ(p.spectrum_off | p.close_bode | p.roll_off, (a == EYE_A_START) && (st == EYE_ST_OFF));
@@ -3103,7 +3104,8 @@ static void test_eye_page(void)
   T_EQ(ui_eye_value(UI_EYE_R_PHASE, &c, t), UI_SET_T_NA);                        //no data phase: grey
   c.mask_shape = EYE_MASK_OFF;
   T_EQ(ui_eye_value(UI_EYE_R_MARGIN, &c, t), UI_SET_T_NA);                       //no mask: its margin is grey
-  c.sp_nominal_pm = 825; ui_eye_value(UI_EYE_R_SP, &c, t); T_STR(t, "82.5 %");
+  c.sp_nominal_pm = 825; ui_eye_value(UI_EYE_R_SP, &c, t); T_STR(t, "82.5 % (hand)");        //not the preset's 80 %
+  c.sp_nominal_pm = 800; ui_eye_value(UI_EYE_R_SP, &c, t); T_STR(t, "80.0 %");
   c.mask_margin_pct = 20; ui_eye_value(UI_EYE_R_MARGIN, &c, t); T_STR(t, "+20 %");
   c.nominal_bps = 1234567; ui_eye_value(UI_EYE_R_NOMINAL, &c, t); T_STR(t, "1.234 Mb/s");
 
@@ -3260,24 +3262,62 @@ static void test_eye_steps(void)
   { char t[96];
 
     eye_cfg_defaults(&c, EYE_PROBE_DIFF);
-    T_EQ(ui_eye_auto_text(&c, t), UI_EYE_AT_NONE); T_STR(t, "");
+    T_EQ(ui_eye_auto_text(&c, 0, t), UI_EYE_AT_NONE); T_STR(t, "");
     c.auto_status = EYE_AUTO_PRESET | EYE_AUTO_MEASURING;
-    T_EQ(ui_eye_auto_text(&c, t), UI_EYE_AT_INFO);
+    T_EQ(ui_eye_auto_text(&c, 0, t), UI_EYE_AT_INFO);
     T_STR(t, "Auto setup: 200 MS/s, 16k record, Auto trigger; measuring bus levels...");
     c.auto_status |= EYE_AUTO_NO_SIGNAL;
-    T_EQ(ui_eye_auto_text(&c, t), UI_EYE_AT_WARN); T_STR(t, "Auto setup: no signal yet: two bus levels not found");
+    T_EQ(ui_eye_auto_text(&c, 0, t), UI_EYE_AT_WARN); T_STR(t, "Auto setup: no signal yet: two bus levels not found");
     c.auto_status = EYE_AUTO_PRESET | EYE_AUTO_NO_SIGNAL;
-    T_EQ(ui_eye_auto_text(&c, t), UI_EYE_AT_WARN); T_STR(t, "Auto setup: no signal found; levels left as set");
-    c.auto_status = EYE_AUTO_PRESET | EYE_AUTO_LEVELS | EYE_AUTO_TRIGGER;
+    T_EQ(ui_eye_auto_text(&c, 0, t), UI_EYE_AT_WARN); T_STR(t, "Auto setup: no signal found; levels left as set");
+
+    //Levels set: the data rate (P3) follows: measuring, found (auto / matches a hand-set one), set by hand, not read
+    c.auto_status = EYE_AUTO_PRESET | EYE_AUTO_LEVELS | EYE_AUTO_TRIGGER | EYE_AUTO_MEASURING;
     c.threshold_mv = 1046; c.hysteresis_mv = 209;
-    T_EQ(ui_eye_auto_text(&c, t), UI_EYE_AT_INFO); T_STR(t, "Auto setup: Th 1.05 V, hyst 0.21 V, trigger set");
+    T_EQ(ui_eye_auto_text(&c, 0, t), UI_EYE_AT_INFO);
+    T_STR(t, "Auto setup: Th 1.05 V, hyst 0.21 V, trigger set, measuring rate...");
+    c.auto_status = EYE_AUTO_PRESET | EYE_AUTO_LEVELS | EYE_AUTO_TRIGGER;
+    c.data_bps = 8000000;
+    T_EQ(ui_eye_auto_text(&c, 0, t), UI_EYE_AT_INFO);
+    T_STR(t, "Auto setup: Th 1.05 V, hyst 0.21 V, trigger set, data 8M (auto)");
+    c.rate_hand = 1;
+    T_EQ(ui_eye_auto_text(&c, 0, t), UI_EYE_AT_INFO);
+    T_STR(t, "Auto setup: Th 1.05 V, hyst 0.21 V, trigger set, data 8M (checked)");
+    c.rate_hand = 0;
     c.auto_status |= EYE_AUTO_MASK_WARN;
-    T_EQ(ui_eye_auto_text(&c, t), UI_EYE_AT_WARN);
-    T_STR(t, "Auto setup: Th 1.05 V, hyst 0.21 V, trigger set; mask does not fit the levels");
+    T_EQ(ui_eye_auto_text(&c, 0, t), UI_EYE_AT_WARN);
+    T_STR(t, "Auto setup: Th 1.05 V, hyst 0.21 V, trigger set, data 8M (auto); mask does not fit");
+    c.auto_status = EYE_AUTO_PRESET | EYE_AUTO_LEVELS | EYE_AUTO_TRIGGER | EYE_AUTO_CANCELLED;
+    T_EQ(ui_eye_auto_text(&c, 0, t), UI_EYE_AT_INFO);
+    T_STR(t, "Auto setup: Th 1.05 V, hyst 0.21 V, trigger set, data rate set by hand");
+    c.data_bps = 2000000;
+    c.auto_status = EYE_AUTO_PRESET | EYE_AUTO_LEVELS | EYE_AUTO_TRIGGER | EYE_AUTO_RATE_FAIL;
+    T_EQ(ui_eye_auto_text(&c, EYE_RATE_WHY_FEW, t), UI_EYE_AT_WARN);
+    T_STR(t, "Auto setup: Th 1.05 V, hyst 0.21 V; no data phase seen, kept 2M");
+    T_EQ(ui_eye_auto_text(&c, EYE_RATE_WHY_SNAP, t), UI_EYE_AT_WARN);
+    T_STR(t, "Auto setup: Th 1.05 V, hyst 0.21 V; data rate unusual, kept 2M");
+    T_EQ(ui_eye_auto_text(&c, EYE_RATE_WHY_HAND, t), UI_EYE_AT_WARN);
+    T_STR(t, "Auto setup: Th 1.05 V, hyst 0.21 V; bus rate differs, kept 2M");
+    T_EQ(ui_eye_auto_text(&c, 0, t), UI_EYE_AT_WARN);
+    T_STR(t, "Auto setup: Th 1.05 V, hyst 0.21 V; data rate unknown, kept 2M");
+
+    //The longest line stays within the screen's 88 characters
+    c.threshold_mv = -1046; c.hysteresis_mv = 2000; c.data_bps = 2500000;
+    c.auto_status = EYE_AUTO_PRESET | EYE_AUTO_LEVELS | EYE_AUTO_TRIGGER | EYE_AUTO_RATE_FAIL | EYE_AUTO_MASK_WARN;
+    T_EQ(ui_eye_auto_text(&c, EYE_RATE_WHY_SNAP, t), UI_EYE_AT_WARN);
+    T_TRUE(strlen(t) <= 88);
+    c.auto_status = EYE_AUTO_PRESET | EYE_AUTO_LEVELS | EYE_AUTO_TRIGGER | EYE_AUTO_MASK_WARN | EYE_AUTO_MEASURING;
+    ui_eye_auto_text(&c, 0, t);
+    T_TRUE(strlen(t) <= 88);
+    c.auto_status = EYE_AUTO_PRESET | EYE_AUTO_LEVELS | EYE_AUTO_TRIGGER | EYE_AUTO_MASK_WARN;
+    c.rate_hand = 1;
+    ui_eye_auto_text(&c, 0, t);
+    T_TRUE(strlen(t) <= 88);
+
     c.auto_status = EYE_AUTO_PRESET | EYE_AUTO_CANCELLED;
-    T_EQ(ui_eye_auto_text(&c, t), UI_EYE_AT_INFO); T_STR(t, "Auto setup: levels set by hand");
+    T_EQ(ui_eye_auto_text(&c, 0, t), UI_EYE_AT_INFO); T_STR(t, "Auto setup: levels set by hand");
     c.auto_status = EYE_AUTO_PRESET;
-    T_EQ(ui_eye_auto_text(&c, t), UI_EYE_AT_INFO); T_STR(t, "Auto setup: 200 MS/s, 16k record, Auto trigger"); }
+    T_EQ(ui_eye_auto_text(&c, 0, t), UI_EYE_AT_INFO); T_STR(t, "Auto setup: 200 MS/s, 16k record, Auto trigger"); }
 
   //Nominal: 125k / 250k / 500k / 1M, plain stops at the ends; a host value off the ladder steps to its neighbour
   eye_cfg_defaults(&c, EYE_PROBE_DIFF);
@@ -3431,8 +3471,56 @@ static void test_eye_steps(void)
     T_EQ(mask, EYE_M_DEFAULTS);
     T_EQ(eye_cfg_merge(&c, mask, 0, &req, &n, &eff), -1);
     eye_cfg_defaults(&d, EYE_PROBE_CH2);
+    d.nominal_bps = 83333;                              //canfd-render: the rates in force stay (here with the 2 Mb/s default)
     T_MEM(&n, &d, sizeof(d));
     T_EQ(eff, EYE_E_MAP_CLEARED | EYE_E_COUNTS_CLEARED);
+  }
+
+  //canfd-render rate presets: a rate step first shows what the new rates bring; one that changes none applies at once
+  {
+    eye_cfg    cur, req;
+    ui_eye_pre pre;
+    uint32_t   mask;
+    char       hb[80];
+    int        i;
+
+    eye_cfg_defaults(&cur, EYE_PROBE_DIFF);
+    //2 Mb/s -> 4 Mb/s on the data row
+    T_EQ(ui_eye_step(&cur, UI_EYE_R_DATA, 1, &req, &mask), 1);
+    T_EQ(req.data_bps, 4000000);
+    T_EQ(ui_eye_preset_dialog(&cur, &req, mask, &pre), 1);
+    T_STR(pre.title, "Preset for 500 kb/s / 4 Mb/s");
+    T_STR(pre.line[0], "Sample point 80 / 70 %, tolerance 1500 ppm");
+    T_STR(pre.line[1], "Mask half width 13 %, corner 4.5 %");
+    T_STR(pre.line[2], "Nothing is set by hand");
+    T_EQ(pre.text.nlines, 3); T_STR(pre.text.action, "Apply"); T_STR(pre.text.cancel, "Cancel");
+    T_TRUE(ui_text_width(&font_5, pre.text.title) + 48 <= UI_DLG_W);
+    for(i = 0; i < pre.text.nlines; i++)
+      T_TRUE(ui_text_width(&font_3, pre.text.lines[i]) + 48 <= UI_DLG_W);
+
+    //A setting by hand stays and is named
+    cur.sp_data_pm = 775; cur.sp_tol_ppm = 2500;
+    ui_eye_hand_names(hb, eye_preset_hand(&cur)); T_STR(hb, "SP data, tolerance");
+    req = cur; req.data_bps = 8000000; mask = EYE_M_RATES;
+    T_EQ(ui_eye_preset_dialog(&cur, &req, mask, &pre), 1);
+    T_STR(pre.line[0], "Sample point 80 / 77.5 %, tolerance 2500 ppm");
+    T_STR(pre.line[2], "Kept as set by hand: SP data, tolerance");
+    T_EQ(ui_eye_value(UI_EYE_R_SP, &cur, hb), UI_SET_T_ON);
+    T_STR(hb, "80.0 %");                                                     //nominal phase shown: its point is the preset's
+    cur.phase = EYE_PHASE_DATA; ui_eye_value(UI_EYE_R_SP, &cur, hb); T_STR(hb, "77.5 % (hand)");
+    ui_eye_value(UI_EYE_R_MASK, &cur, hb); T_STR(hb, "Hexagon");
+    cur.mask_hw_pm = 100; ui_eye_value(UI_EYE_R_MASK, &cur, hb); T_STR(hb, "Hexagon (hand)");
+    T_TRUE(strlen(hb) < 24);
+
+    //Nothing to show: a nominal-rate step that keeps the row (125 kb/s -> 250 kb/s), or the same request
+    eye_cfg_defaults(&cur, EYE_PROBE_DIFF);
+    cur.nominal_bps = 125000;
+    T_EQ(ui_eye_step(&cur, UI_EYE_R_NOMINAL, 1, &req, &mask), 1);
+    T_EQ(req.nominal_bps, 250000);
+    T_EQ(ui_eye_preset_dialog(&cur, &req, mask, &pre), 0);
+    //A refused request: no dialog (the apply will say why)
+    req = cur; req.data_bps = 100;
+    T_EQ(ui_eye_preset_dialog(&cur, &req, EYE_M_RATES, &pre), 0);
   }
 
   //A row the page does not have, and the refusal texts

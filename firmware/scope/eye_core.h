@@ -66,12 +66,16 @@
 //CFG byte 63 (was reserved 0): the auto setup's status, read only (a request's byte 63 is ignored). The start writes
 //PRESET | MEASURING (auto setup on) or 0 (off); the engine measures the bus levels on the captures that follow.
 #define EYE_AUTO_PRESET    0x01       //the acquisition preset was applied at the last start
-#define EYE_AUTO_MEASURING 0x02       //the bus levels are being measured (each capture until two levels are found)
+#define EYE_AUTO_MEASURING 0x02       //the bus levels are being measured (each capture until two levels are found); P3: stays set, with
+                                      //LEVELS, while the data rate is read from the bus (fw 0.4.6)
 #define EYE_AUTO_LEVELS    0x04       //threshold, hysteresis, band and range were set from the measured levels
 #define EYE_AUTO_NO_SIGNAL 0x08       //EYE_AUTO_NOSIG_CAPS captures without two levels (still measuring until GIVEUP)
 #define EYE_AUTO_MASK_WARN 0x10       //the mask does not fit the measured levels (within a tenth of the swing of one)
 #define EYE_AUTO_TRIGGER   0x20       //the trigger level was set between the two levels of the trigger channel
-#define EYE_AUTO_CANCELLED 0x40       //levels, range, probe or defaults set by hand while measuring: measuring ended
+#define EYE_AUTO_CANCELLED 0x40       //levels, range, probe or defaults set by hand while measuring: measuring ended (P3: with LEVELS
+                                      //still set: the data rate was set by hand while it was read)
+#define EYE_AUTO_RATE_FAIL 0x80       //P3: the data rate could not be read from the bus (few data edges, no standard rate, or it
+                                      //differs from one set by hand); data_bps is left as configured
 #define EYE_AUTO_NOSIG_CAPS 8
 #define EYE_AUTO_GIVEUP    64         //captures after which measuring ends without levels
 #define EYE_AUTO_BINS      512        //level histogram: 16 mV bins from EYE_AUTO_LO_MV (-2048 .. 6144 mV)
@@ -79,6 +83,24 @@
 #define EYE_AUTO_MIN_SEP_MV 300       //the two levels at least 300 mV apart (19 bins), the trigger's 8 codes
 #define EYE_AUTO_MIN_SEP_CODES 8
 #define EYE_AUTO_MIN_SAMPLES 64
+//canfd-render auto setup P3: the data rate from the data phase's edge intervals, after the levels are set. MEASURING stays
+//set (with LEVELS) while it is measured. Intervals between consecutive edges of a segment that are not on the nominal grid
+//(eye_compatible with the nominal bit, k <= EYE_KMAX_N) and at least 100 ns long are the data phase's (a few at its
+//boundaries are not: they stay in the total and cost the fit). Per standard rate above the nominal one {1, 2, 4, 5, 8
+//Mb/s}: n1 intervals within a fifth of one bit, nfit within a fifth of k bits (k <= EYE_KMAX_D), and their sum and k
+//sum (bit = sum / k). The highest rate with n1 >= max(8, total / 8) and nfit >= 3/4 of the total, once the total is at
+//least EYE_RATE_MIN_N, is the estimate; its measured bit must lie within EYE_RATE_SNAP_PPM of the standard one. A hand-
+//set data rate (eye_cfg.rate_hand: EYE_M_RATES changed data_bps since the defaults) is checked, never replaced.
+#define EYE_RATE_N         5
+#define EYE_RATE_MIN_N     64         //intervals before the first decision
+#define EYE_RATE_MAX_N     512        //intervals without a rate passing: give up
+#define EYE_RATE_GIVEUP    128        //captures after the levels without enough intervals: give up
+#define EYE_RATE_SNAP_PPM  50000      //the measured bit within 5 % of the standard rate's
+#define EYE_RATE_MIN_PS    100000     //shorter intervals are glitches
+#define EYE_RATE_WHY_NONE  0
+#define EYE_RATE_WHY_FEW   1          //too few data-phase edges (classic CAN traffic, an idle bus, a short record)
+#define EYE_RATE_WHY_SNAP  2          //no standard rate within 5 % of what the intervals say
+#define EYE_RATE_WHY_HAND  3          //the estimate differs from the data rate set by hand (kept)
 //Acquisition preset (pc_cmds.c pc_eye_ctrl): 200 MS/s (time/div index 28, 500 ns/div), filter off, the longest
 //record, a short pretrigger, Auto trigger mode (records keep coming without traffic or with a wrong level: the eye
 //aligns on its own clock, not on the trigger), the trigger channel's dominant edge, RUN
@@ -157,7 +179,19 @@ typedef struct
   uint16_t sp_tol_ppm;
   uint8_t  display;                 //canfd-render: CFG byte 62 (was reserved 0), EYE_DISP_*; drawing only
   uint8_t  auto_status;             //canfd-render: CFG byte 63 (was reserved 0), EYE_AUTO_*; read only
+  uint8_t  rate_hand;               //canfd-render P3, not on the wire: data_bps was changed by hand (EYE_M_RATES) since the
+                                    //defaults; Auto setup then only checks it against the bus
 } eye_cfg;
+
+//canfd-render auto setup P3: what the data-rate estimate has seen since the levels were set (eye_rate_add)
+typedef struct
+{
+  uint32_t total;                   //data-phase intervals
+  uint32_t n1[EYE_RATE_N];          //within a fifth of one bit of the standard rate
+  uint32_t nfit[EYE_RATE_N];        //within a fifth of k bits, k <= EYE_KMAX_D
+  uint32_t sk[EYE_RATE_N];          //sum of k over those
+  int64_t  sd[EYE_RATE_N];          //sum of the intervals (ps) over those
+} eye_rate_acc;
 
 typedef struct
 {
@@ -210,6 +244,12 @@ typedef struct
   uint32_t auto_caps;
   uint8_t  auto_trig_code;
   uint8_t  auto_trig_new;
+
+  //canfd-render auto setup P3: the data-rate estimate (cleared with the counters), captures since the levels, and why it
+  //failed (EYE_RATE_WHY_*; cleared when a configuration without the failure bit is set, for the screen's line)
+  eye_rate_acc rate;
+  uint32_t rate_caps;
+  uint8_t  rate_why;
 } eye_state;
 
 typedef struct
@@ -278,6 +318,30 @@ int      eye_cfg_check(const eye_cfg *c);
 void     eye_cfg_pack(const eye_cfg *c, uint8_t *p);
 void     eye_cfg_unpack(eye_cfg *c, const uint8_t *p);
 uint16_t eye_cfg_sp_pm(const eye_cfg *c);                   //the sample point of the phase shown
+
+//canfd-render rate presets (docs/plans/canfd-eye-render.md section 11): the settings that depend on the bit rates, one set per
+//rate pair. A rate change (RATES, Auto setup's data-rate estimate) moves every one of them that still equals the preset
+//of the OLD rates to the preset of the NEW rates; one that differs was set by hand and stays. There is no flag: "set by hand"
+//is "differs from the preset of the rates in force" (eye_preset_hand), so it holds across every writer and a reboot. The
+//Defaults action keeps the rates and sets all five to their presets. At 500 kb/s / 2 Mb/s the preset is the old fixed
+//default (sample points 80 / 75 %, tolerance 1000 ppm, mask half width 15 %, corner 5 %). Voltages are not here: they
+//come from the probe's defaults and Auto setup's measured levels, not from the rate.
+typedef struct
+{
+  uint16_t sp_nominal_pm, sp_data_pm, sp_tol_ppm, mask_hw_pm, mask_corner_pm;
+} eye_preset;
+
+#define EYE_PRE_SP_NOMINAL 0x01
+#define EYE_PRE_SP_DATA    0x02
+#define EYE_PRE_SP_TOL     0x04
+#define EYE_PRE_MASK_HW    0x08
+#define EYE_PRE_MASK_CORNER 0x10
+#define EYE_PRE_ALL        0x1F
+
+void     eye_preset_for(uint32_t nominal_bps, uint32_t data_bps, eye_preset *p);
+void     eye_preset_apply(eye_cfg *c);                                  //all five to the preset of c's rates
+void     eye_preset_follow(eye_cfg *c, uint32_t old_nominal, uint32_t old_data);   //the rates of c are new; see above
+uint8_t  eye_preset_hand(const eye_cfg *c);                             //EYE_PRE_* of the settings that differ from the preset
 //EYE_SET_CFG: merge the request's masked fields into the current configuration (DEFAULTS first: the probe of the
 //request when PROBE is masked, else the current one) and check the result. Returns -1 and fills *out / *effects (the
 //clearing the caller must do, EYE_E_*), or the E_BAD_ARG detail: 0 an unknown mask bit, 4 effects not 0, else the
@@ -312,6 +376,14 @@ int      eye_two_levels(const uint16_t *h, uint32_t nb, uint32_t min_sep, int32_
 //EYE_AUTO_MASK_WARN when it (half height with its margin) comes within a tenth of the swing of either level.
 //Returns the status bits (EYE_AUTO_LEVELS | maybe MASK_WARN), 0 when the result would not pass eye_cfg_check.
 uint8_t  eye_auto_levels(const eye_cfg *cur, int32_t lo_mv, int32_t hi_mv, eye_cfg *out);
+
+//canfd-render auto setup P3: the standard data rates (ascending), the intervals of one capture's edges e[0..m) into *a, and
+//the decision from what *a holds. eye_rate_pick returns 1 with *bps (the highest standard rate above the nominal one that
+//explains the intervals) and *err_ppm (its measured bit's deviation), -1 when that deviation is above EYE_RATE_SNAP_PPM
+//(*bps and *err_ppm filled), 0 when no rate does (or fewer than EYE_RATE_MIN_N intervals).
+extern const uint32_t eye_rate_std[EYE_RATE_N];
+void     eye_rate_add(eye_rate_acc *a, const eye_edge *e, uint32_t m, uint32_t sample_ps, uint32_t nominal_bps);
+int      eye_rate_pick(const eye_rate_acc *a, uint32_t nominal_bps, uint32_t *bps, int32_t *err_ppm);
 
 //Results computed from the counters and the column statistics
 void     eye_result_get(const eye_state *s, eye_result *r);

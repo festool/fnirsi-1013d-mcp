@@ -1154,7 +1154,7 @@ static void test_auto_setup(void)
   render(&bl, 0, 16000, 6.0, 20.0, 3);
   eye_add_capture(&st, ch1, ch2, 16000, 5000, lut, lut);
   eye_result_get(&st, &r);
-  T_EQ(st.cfg.auto_status, EYE_AUTO_PRESET | EYE_AUTO_LEVELS | EYE_AUTO_TRIGGER);
+  T_EQ(st.cfg.auto_status, EYE_AUTO_PRESET | EYE_AUTO_LEVELS | EYE_AUTO_TRIGGER | EYE_AUTO_MEASURING);   //the rate is next
   T_TRUE(st.cfg.threshold_mv > 980 && st.cfg.threshold_mv < 1030);
   T_TRUE(st.cfg.hysteresis_mv > 190 && st.cfg.hysteresis_mv < 210);
   T_EQ(st.cfg.v_min_mv, -1000); T_EQ(st.cfg.v_max_mv, 3100);
@@ -1243,6 +1243,399 @@ static void test_auto_setup(void)
   T_EQ(out.flags, EYE_FLAG_AUTO_OFF);
 }
 
+//----------------------------------------------------------------------------------------------------------------------------------
+// canfd-render auto setup P3: the data rate from the data phase's edge intervals
+
+//Edges whose intervals are ks[i] bits of ui_ps x scale_ppm / 10^6, times in ps (sample period 65536 ps: one Q16 unit is one ps)
+static uint32_t rate_edges(eye_edge *e, const uint8_t *ks, uint32_t n, uint32_t ui_ps, uint32_t scale_ppm)
+{
+  uint32_t i;
+  int64_t  t = 1000;
+
+  for(i = 0; i <= n; i++)
+  {
+    e[i].t   = (int32_t)t;
+    e[i].pol = (uint8_t)(i & 1);
+    e[i].cls = 0;
+    e[i].use = 0;
+
+    if(i < n)
+      t += ((int64_t)ks[i] * ui_ps * scale_ppm + 500000) / 1000000;
+  }
+
+  return n + 1;
+}
+
+//Run lengths like random data: half single bits, then 2, 3, 1, 4, 1, 2, 5 ...; reps x 16 intervals
+static int rate_run(uint32_t nominal, uint32_t bps, uint32_t scale_ppm, uint32_t reps, uint32_t *out_bps, int32_t *err,
+                    uint32_t *total)
+{
+  static const uint8_t pat[16] = { 1, 1, 2, 1, 3, 1, 2, 1, 1, 4, 1, 2, 1, 5, 1, 2 };
+  static uint8_t       ks[1024];
+  static eye_edge      e[1100];
+  eye_rate_acc         a;
+  uint32_t             i, m;
+
+  for(i = 0; i < 16 * reps; i++)
+    ks[i] = pat[i & 15];
+
+  m = rate_edges(e, ks, 16 * reps, (uint32_t)(1000000000000ULL / bps), scale_ppm);
+  memset(&a, 0, sizeof(a));
+  eye_rate_add(&a, e, m, 65536, nominal);
+  *out_bps = 0;
+  *err     = 0;
+  *total   = a.total;
+  return eye_rate_pick(&a, nominal, out_bps, err);
+}
+
+static void test_rate_functions(void)
+{
+  static const uint32_t rates[EYE_RATE_N] = { 1000000, 2000000, 4000000, 5000000, 8000000 };
+  uint32_t              bps, total, i;
+  int32_t               err;
+
+  T_EQ(eye_rate_std[0], 1000000); T_EQ(eye_rate_std[4], 8000000);
+
+  //Every standard rate over a 500 kb/s nominal one is found, exactly; 3 x 16 intervals are too few for a decision
+  for(i = 0; i < EYE_RATE_N; i++)
+  {
+    T_EQ(rate_run(500000, rates[i], 1000000, 8, &bps, &err, &total), 1);
+    T_EQ(bps, rates[i]); T_EQ(err, 0);
+    T_EQ(total, (i == 0) ? 88u : (i == 1) ? 120u : 128u);                    //1 Mb/s loses its 2- and 4-bit runs (2 / 4 us), 2 Mb/s its 4-bit run: nominal
+    T_EQ(rate_run(500000, rates[i], 1000000, 3, &bps, &err, &total), 0);
+  }
+
+  //Over a 2 Mb/s nominal rate only 4, 5, 8 are candidates (and 2 Mb/s data, = nominal, is not one)
+  T_EQ(rate_run(2000000, 8000000, 1000000, 8, &bps, &err, &total), 1); T_EQ(bps, 8000000);
+  T_EQ(rate_run(2000000, 4000000, 1000000, 8, &bps, &err, &total), 1); T_EQ(bps, 4000000);
+
+  //The bit measured within 5 % of the standard one snaps to it (err = the measured bit's deviation); beyond: -1
+  T_EQ(rate_run(500000, 8000000, 1030000, 8, &bps, &err, &total), 1); T_EQ(bps, 8000000); T_EQ(err, 30000);
+  T_EQ(rate_run(500000, 5000000, 970000, 8, &bps, &err, &total), 1); T_EQ(bps, 5000000); T_EQ(err, -30000);
+  T_EQ(rate_run(500000, 5000000, 1060000, 8, &bps, &err, &total), -1); T_EQ(bps, 5000000); T_EQ(err, 60000);
+  T_EQ(rate_run(500000, 2000000, 940000, 8, &bps, &err, &total), -1); T_EQ(err, -60000);
+
+  //No standard rate: 3 Mb/s (333.3 ns), 6.67 Mb/s (150 ns), 10 Mb/s (100 ns) explain too little
+  T_EQ(rate_run(500000, 3000000, 1000000, 8, &bps, &err, &total), 0);
+  T_EQ(rate_run(500000, 6666667, 1000000, 8, &bps, &err, &total), 0);
+  T_EQ(rate_run(500000, 10000000, 1000000, 8, &bps, &err, &total), 0);
+
+  //The nominal grid alone (classic CAN: 2 us multiples) and glitches (50 ns) are not data-phase intervals
+  {
+    static const uint8_t ks[8] = { 1, 2, 1, 3, 1, 1, 4, 1 }, ones[8] = { 1, 1, 1, 1, 1, 1, 1, 1 };
+    static eye_edge      e[400];
+    eye_rate_acc         a;
+    uint32_t             m, k;
+
+    memset(&a, 0, sizeof(a));
+    m = rate_edges(e, ks, 8, 2000000, 1000000);
+    eye_rate_add(&a, e, m, 65536, 500000);
+    T_EQ(a.total, 0);
+    m = rate_edges(e, ones, 8, 50000, 1000000);                              //50 ns: glitches (under 100 ns)
+    eye_rate_add(&a, e, m, 65536, 500000);
+    T_EQ(a.total, 0);
+    m = rate_edges(e, ones, 8, 17000000, 1000000);                           //17 us: beyond 8 nominal bits, the bus is idle
+    eye_rate_add(&a, e, m, 65536, 500000);
+    T_EQ(a.total, 0);
+    m = rate_edges(e, ones, 8, 1200000, 1000000);                            //1.2 us: not on the grid, counted
+    eye_rate_add(&a, e, m, 65536, 500000);
+    T_EQ(a.total, 8);
+
+    //A few boundary intervals (BRS / CRC delimiter / ACK) do not stop the estimate: 8 of 136
+    {
+      static uint8_t ks2[136];
+
+      for(k = 0; k < 128; k++)
+        ks2[k] = (uint8_t)((k % 3) ? 1 : 2);
+
+      memset(&a, 0, sizeof(a));
+      m = rate_edges(e, ks2, 128, 125000, 1000000);
+      eye_rate_add(&a, e, m, 65536, 500000);
+      a.total += 8;                                                          //8 odd ones, outside every grid
+      T_EQ(eye_rate_pick(&a, 500000, &bps, &err), 1); T_EQ(bps, 8000000);
+      a.total += 40;                                                         //too many: 3/4 of the total must fit
+      T_EQ(eye_rate_pick(&a, 500000, &bps, &err), 0);
+    }
+  }
+}
+
+//One capture of two frames at 500 kb/s with the data phase at data_spb samples per bit (5 ns samples), starting at t0
+static void rate_capture(double data_spb, double t0, uint32_t seed)
+{
+  memset(&bl, 0, sizeof(bl));
+  bl_frame(&bl, 400.0, data_spb, 10, 240, 6, seed);
+  bl_frame(&bl, 400.0, data_spb, 10, 240, 6, seed + 1);
+  render(&bl, t0, 16000, 6.0, 20.0, seed + 5);
+}
+
+//Captures until the rate stage ends (at most max); returns the number added
+static uint32_t rate_until_done(double data_spb, uint32_t max)
+{
+  uint32_t k;
+
+  for(k = 0; k < max; k++)
+  {
+    rate_capture(data_spb, (k % 5) * 3300.0, 100 + k);
+    eye_add_capture(&st, ch1, ch2, 16000, 5000, lut, lut);
+
+    if(!(st.cfg.auto_status & EYE_AUTO_MEASURING))
+      return k + 1;
+  }
+
+  return max;
+}
+
+//canfd-render rate presets (eye_core.h): the table, following, "by hand" = differs from the preset, Defaults keeps the rates
+static void test_presets(void)
+{
+  static const struct { uint32_t nom, data; uint16_t spn, spd, tol, hw, corner; } tab[] =
+  {
+    {  500000,       0, 800, 750, 1000, 150, 50 },     //classic CAN: the nominal rate's row, data point at its default
+    {  500000, 1000000, 800, 800, 1000, 150, 50 },
+    {  500000, 2000000, 800, 750, 1000, 150, 50 },     //the former fixed defaults
+    {  500000, 4000000, 800, 700, 1500, 130, 45 },
+    {  500000, 5000000, 800, 700, 2000, 120, 40 },
+    {  500000, 8000000, 800, 650, 3000, 100, 30 },
+    {  125000, 2500000, 800, 750, 1000, 150, 50 },     //between the classes: the nearer row up to 3 Mb/s
+    { 1000000, 8000000, 800, 650, 3000, 100, 30 },
+    {  500000, 3200000, 800, 700, 1500, 130, 45 },
+    {  500000, 6600000, 800, 650, 3000, 100, 30 },
+    {  250000,       0, 800, 750, 1000, 150, 50 }
+  };
+  eye_preset p;
+  eye_cfg    c, cur, req, out;
+  uint32_t   eff, i;
+
+  for(i = 0; i < sizeof(tab) / sizeof(tab[0]); i++)
+  {
+    eye_preset_for(tab[i].nom, tab[i].data, &p);
+    T_EQ(p.sp_nominal_pm, tab[i].spn); T_EQ(p.sp_data_pm, tab[i].spd); T_EQ(p.sp_tol_ppm, tab[i].tol);
+    T_EQ(p.mask_hw_pm, tab[i].hw); T_EQ(p.mask_corner_pm, tab[i].corner);
+  }
+
+  //The 500 kb/s / 2 Mb/s preset is the fixed defaults of every probe mode
+  for(i = 0; i < 3; i++)
+  {
+    eye_cfg_defaults(&c, (uint8_t)i);
+    T_EQ(eye_preset_hand(&c), 0);
+  }
+
+  //A rate change moves what still equals the old preset
+  eye_cfg_defaults(&cur, EYE_PROBE_DIFF);
+  req = cur; req.data_bps = 8000000;
+  T_EQ(eye_cfg_merge(&cur, EYE_M_RATES, 0, &req, &out, &eff), -1);
+  T_EQ(out.sp_data_pm, 650); T_EQ(out.sp_nominal_pm, 800); T_EQ(out.sp_tol_ppm, 3000);
+  T_EQ(out.mask_hw_pm, 100); T_EQ(out.mask_corner_pm, 30); T_EQ(eye_preset_hand(&out), 0);
+  T_EQ(eff, EYE_E_MAP_CLEARED | EYE_E_COUNTS_CLEARED);
+
+  //Set by hand (a value other than the preset's) stays through rate changes, and is listed
+  cur = out;
+  req = cur; req.sp_data_pm = 725; req.sp_tol_ppm = 4000;
+  T_EQ(eye_cfg_merge(&cur, EYE_M_SAMPLE_POINT | EYE_M_SP_TOL, 0, &req, &out, &eff), -1);
+  T_EQ(eye_preset_hand(&out), EYE_PRE_SP_DATA | EYE_PRE_SP_TOL);
+  cur = out;
+  req = cur; req.data_bps = 4000000;
+  T_EQ(eye_cfg_merge(&cur, EYE_M_RATES, 0, &req, &out, &eff), -1);
+  T_EQ(out.sp_data_pm, 725); T_EQ(out.sp_tol_ppm, 4000);                    //kept
+  T_EQ(out.mask_hw_pm, 130); T_EQ(out.mask_corner_pm, 45);                  //followed
+  T_EQ(eye_preset_hand(&out), EYE_PRE_SP_DATA | EYE_PRE_SP_TOL);
+
+  //Setting it to the preset's value hands it back (per item restore: the host writes the preset's value)
+  cur = out;
+  req = cur; req.sp_data_pm = 700;                                          //the 4 Mb/s preset
+  T_EQ(eye_cfg_merge(&cur, EYE_M_SAMPLE_POINT, 0, &req, &out, &eff), -1);
+  T_EQ(eye_preset_hand(&out), EYE_PRE_SP_TOL);
+  cur = out;
+  req = cur; req.data_bps = 5000000;
+  T_EQ(eye_cfg_merge(&cur, EYE_M_RATES, 0, &req, &out, &eff), -1);
+  T_EQ(out.sp_data_pm, 700); T_EQ(out.sp_tol_ppm, 4000); T_EQ(out.mask_hw_pm, 120);
+
+  //The same rates sent again (a nominal-rate step carries both) change nothing
+  cur = out;
+  req = cur;
+  T_EQ(eye_cfg_merge(&cur, EYE_M_RATES, 0, &req, &out, &eff), -1);
+  T_MEM(&out, &cur, sizeof(cur));
+
+  //Rates and a setting in one request: the rates first, then the setting as sent (by hand when it is not the new preset)
+  eye_cfg_defaults(&cur, EYE_PROBE_DIFF);
+  req = cur; req.data_bps = 8000000; req.sp_data_pm = 700;
+  T_EQ(eye_cfg_merge(&cur, EYE_M_RATES | EYE_M_SAMPLE_POINT, 0, &req, &out, &eff), -1);
+  T_EQ(out.sp_data_pm, 700); T_EQ(eye_preset_hand(&out), EYE_PRE_SP_DATA);
+  T_EQ(out.sp_tol_ppm, 3000);
+
+  //Defaults: the rates stay, everything else (the settings by hand too) goes to the default / the rates' preset; rate_hand ends
+  cur = out; cur.rate_hand = 1; cur.threshold_mv = 1234; cur.sp_tol_ppm = 9000;
+  req = cur;
+  T_EQ(eye_cfg_merge(&cur, EYE_M_DEFAULTS, 0, &req, &out, &eff), -1);
+  T_EQ(out.data_bps, 8000000); T_EQ(out.nominal_bps, 500000);
+  T_EQ(eye_preset_hand(&out), 0);
+  T_EQ(out.sp_data_pm, 650); T_EQ(out.sp_tol_ppm, 3000); T_EQ(out.mask_hw_pm, 100);
+  T_EQ(out.threshold_mv, 700); T_EQ(out.rate_hand, 0);
+  T_EQ(eff, EYE_E_MAP_CLEARED | EYE_E_COUNTS_CLEARED);
+  //Defaults with the rates in the same request: the request's rates win (and its preset)
+  req = cur; req.data_bps = 2000000;
+  T_EQ(eye_cfg_merge(&cur, EYE_M_DEFAULTS | EYE_M_RATES, 0, &req, &out, &eff), -1);
+  T_EQ(out.data_bps, 2000000); T_EQ(out.sp_data_pm, 750); T_EQ(out.sp_tol_ppm, 1000); T_EQ(eye_preset_hand(&out), 0);
+
+  //No data phase: the nominal rate's row for the mask and tolerance
+  eye_cfg_defaults(&cur, EYE_PROBE_DIFF);
+  req = cur; req.nominal_bps = 1000000; req.data_bps = 0;
+  T_EQ(eye_cfg_merge(&cur, EYE_M_RATES, 0, &req, &out, &eff), -1);
+  T_EQ(out.sp_data_pm, 750); T_EQ(out.mask_hw_pm, 150); T_EQ(eye_preset_hand(&out), 0);
+}
+
+static void test_auto_rate(void)
+{
+  eye_cfg  c, cur, req, out;
+  uint32_t eff, n, k;
+  uint8_t  lv = EYE_AUTO_PRESET | EYE_AUTO_LEVELS | EYE_AUTO_TRIGGER;
+
+  lut_init();
+
+  //Bus 8 Mb/s (25 samples per bit), the scope at the default 2 Mb/s: the levels, then the rate; the map and counters start
+  //again with it (nothing folded on the 2 Mb/s grid stays)
+  eye_cfg_defaults(&c, EYE_PROBE_DIFF);
+  c.auto_status = EYE_AUTO_PRESET | EYE_AUTO_MEASURING;
+  T_EQ(c.data_bps, 2000000);
+  start(&c);
+  n = rate_until_done(25.0, 40);
+  T_TRUE(n < 40);
+  T_EQ(st.cfg.data_bps, 8000000);
+  T_EQ(st.cfg.auto_status, lv);
+  T_EQ(st.cfg.rate_hand, 0);
+  T_EQ(st.rate_why, EYE_RATE_WHY_NONE);
+  T_EQ(st.captures, 0); T_EQ(st.map_max, 0);                                //cleared by the rate change
+  T_EQ(st.rate.total, 0);
+  printf("  auto rate: 8 Mb/s found after %u captures (2 Mb/s set)\n", n);
+  //The same path as a rate change: the settings that follow the rates took the 8 Mb/s preset (nothing was set by hand)
+  T_EQ(st.cfg.sp_data_pm, 650); T_EQ(st.cfg.sp_tol_ppm, 3000); T_EQ(st.cfg.mask_hw_pm, 100); T_EQ(st.cfg.mask_corner_pm, 30);
+  T_EQ(eye_preset_hand(&st.cfg), 0);
+  rate_capture(25.0, 0, 77);                                                //and it folds, the data phase on its grid
+  eye_add_capture(&st, ch1, ch2, 16000, 5000, lut, lut);
+  T_EQ(st.captures, 1);
+  T_EQ(st.cfg.auto_status, lv);                                             //decided: nothing more is measured
+  T_EQ(st.cfg.data_bps, 8000000);
+
+  //5 Mb/s (40 samples), 4 Mb/s (50), and 2 Mb/s (100) with the scope set to 8 Mb/s: each found
+  eye_cfg_defaults(&c, EYE_PROBE_DIFF);
+  c.auto_status = EYE_AUTO_PRESET | EYE_AUTO_MEASURING;
+  start(&c);
+  rate_until_done(40.0, 40);
+  T_EQ(st.cfg.data_bps, 5000000); T_EQ(st.cfg.auto_status, lv);
+  start(&c);
+  rate_until_done(50.0, 40);
+  T_EQ(st.cfg.data_bps, 4000000); T_EQ(st.cfg.auto_status, lv);
+  c.data_bps = 8000000;
+  start(&c);
+  rate_until_done(100.0, 40);
+  T_EQ(st.cfg.data_bps, 2000000); T_EQ(st.cfg.auto_status, lv);
+
+  //The configured rate is the bus's: nothing changes, the map and counters keep what they have folded
+  eye_cfg_defaults(&c, EYE_PROBE_DIFF);
+  c.auto_status = EYE_AUTO_PRESET | EYE_AUTO_MEASURING;
+  start(&c);
+  n = rate_until_done(100.0, 40);
+  T_EQ(st.cfg.data_bps, 2000000); T_EQ(st.cfg.auto_status, lv);
+  T_TRUE(st.captures >= n - 1);                                             //only the capture that found the levels cleared
+  T_TRUE(st.map_max > 0);
+
+  //Set by hand (rate_hand): kept. Equal to the bus: fine (no failure); different: RATE_FAIL, why HAND, rate kept, map kept
+  eye_cfg_defaults(&c, EYE_PROBE_DIFF);
+  c.auto_status = EYE_AUTO_PRESET | EYE_AUTO_MEASURING;
+  c.rate_hand = 1;
+  start(&c);
+  rate_until_done(100.0, 40);
+  T_EQ(st.cfg.data_bps, 2000000); T_EQ(st.cfg.auto_status, lv); T_EQ(st.cfg.rate_hand, 1);
+  start(&c);
+  n = rate_until_done(25.0, 40);
+  T_EQ(st.cfg.data_bps, 2000000);                                           //the bus is 8 Mb/s
+  T_EQ(st.cfg.auto_status, lv | EYE_AUTO_RATE_FAIL);
+  T_EQ(st.rate_why, EYE_RATE_WHY_HAND);
+  T_TRUE(st.captures >= n - 1); T_TRUE(st.map_max > 0);
+  //A configuration set without the failure bit takes the reason back (a new start)
+  c.auto_status = EYE_AUTO_PRESET | EYE_AUTO_MEASURING;
+  eye_set_cfg(&st, &c);
+  T_EQ(st.rate_why, EYE_RATE_WHY_NONE);
+
+  //No standard rate (3 Mb/s, 33.3 samples): given up once 512 intervals are in, the rate left, the reason SNAP
+  eye_cfg_defaults(&c, EYE_PROBE_DIFF);
+  c.auto_status = EYE_AUTO_PRESET | EYE_AUTO_MEASURING;
+  start(&c);
+  n = rate_until_done(100.0 / 3.0, 40);
+  T_TRUE(n < 40);
+  T_EQ(st.cfg.data_bps, 2000000);
+  T_EQ(st.cfg.auto_status, lv | EYE_AUTO_RATE_FAIL);
+  T_EQ(st.rate_why, EYE_RATE_WHY_SNAP);
+
+  //Classic CAN (no data phase) or an idle bus after the levels: 128 captures without enough intervals: FEW. The same capture
+  //128 times keeps the test short
+  eye_cfg_defaults(&c, EYE_PROBE_DIFF);
+  c.auto_status = EYE_AUTO_PRESET | EYE_AUTO_MEASURING;
+  start(&c);
+  memset(&bl, 0, sizeof(bl));
+  bl_frame(&bl, 400.0, 400.0, 10, 0, 10, 5);
+  bl_frame(&bl, 400.0, 400.0, 10, 0, 10, 6);
+  render(&bl, 0, 16000, 6.0, 20.0, 9);
+  for(k = 0; k < 127; k++)
+    eye_add_capture(&st, ch1, ch2, 16000, 5000, lut, lut);
+  T_EQ(st.cfg.auto_status, lv | EYE_AUTO_MEASURING);                        //levels found on the first, 126 captures of the rate
+  eye_add_capture(&st, ch1, ch2, 16000, 5000, lut, lut);
+  T_EQ(st.cfg.auto_status, lv | EYE_AUTO_RATE_FAIL);
+  T_EQ(st.rate_why, EYE_RATE_WHY_FEW);
+  T_EQ(st.cfg.data_bps, 2000000);
+
+  //Auto setup off (status 0), or the levels by hand: the rate is not measured
+  eye_cfg_defaults(&c, EYE_PROBE_DIFF);
+  start(&c);
+  rate_until_done(25.0, 5);
+  T_EQ(st.cfg.data_bps, 2000000); T_EQ(st.cfg.auto_status, 0);
+
+  //Merge: a data rate that differs from the one in force is set by hand (rate_hand), the same one again (a nominal-rate
+  //change carries both) is not; DEFAULTS clears it, also with RATES in the same request when that is the default
+  eye_cfg_defaults(&cur, EYE_PROBE_DIFF);
+  req = cur;
+  req.nominal_bps = 250000;
+  T_EQ(eye_cfg_merge(&cur, EYE_M_RATES, 0, &req, &out, &eff), -1); T_EQ(out.rate_hand, 0);
+  req.data_bps = 5000000;
+  T_EQ(eye_cfg_merge(&cur, EYE_M_RATES, 0, &req, &out, &eff), -1); T_EQ(out.rate_hand, 1);
+  T_EQ(eye_cfg_merge(&cur, EYE_M_PHASE, 0, &req, &out, &eff), -1); T_EQ(out.rate_hand, 0);
+  cur = out; cur.rate_hand = 1;
+  T_EQ(eye_cfg_merge(&cur, EYE_M_PHASE, 0, &req, &out, &eff), -1); T_EQ(out.rate_hand, 1);   //kept
+  T_EQ(eye_cfg_merge(&cur, EYE_M_DEFAULTS, 0, &req, &out, &eff), -1); T_EQ(out.rate_hand, 0);
+  req.data_bps = 2000000;
+  T_EQ(eye_cfg_merge(&cur, EYE_M_DEFAULTS | EYE_M_RATES, 0, &req, &out, &eff), -1); T_EQ(out.rate_hand, 0);   //= the default
+  T_EQ(eye_cfg_merge(&cur, EYE_M_RATES, 0, &req, &out, &eff), -1); T_EQ(out.rate_hand, 1);                    //8M -> 2M: changed
+  cur.data_bps = 2000000;
+  T_EQ(eye_cfg_merge(&cur, EYE_M_RATES, 0, &req, &out, &eff), -1); T_EQ(out.rate_hand, 1);   //kept (already set)
+
+  //A rate set by hand while the rate is measured ends it (CANCELLED, LEVELS stay); while the levels are measured it does
+  //not; the failure bit goes with a new hand-set rate and with the defaults; unpack drops rate_hand, pack has no byte for it
+  eye_cfg_defaults(&cur, EYE_PROBE_DIFF);
+  req = cur; req.data_bps = 4000000;
+  cur.auto_status = lv | EYE_AUTO_MEASURING;
+  T_EQ(eye_cfg_merge(&cur, EYE_M_RATES, 0, &req, &out, &eff), -1);
+  T_EQ(out.auto_status, (lv | EYE_AUTO_CANCELLED)); T_EQ(eff, EYE_E_MAP_CLEARED | EYE_E_COUNTS_CLEARED);
+  cur.auto_status = EYE_AUTO_PRESET | EYE_AUTO_MEASURING;
+  T_EQ(eye_cfg_merge(&cur, EYE_M_RATES, 0, &req, &out, &eff), -1);
+  T_EQ(out.auto_status, EYE_AUTO_PRESET | EYE_AUTO_MEASURING);
+  cur.auto_status = lv | EYE_AUTO_RATE_FAIL;
+  T_EQ(eye_cfg_merge(&cur, EYE_M_RATES, 0, &req, &out, &eff), -1); T_EQ(out.auto_status, lv);
+  T_EQ(eye_cfg_merge(&cur, EYE_M_MASK, 0, &req, &out, &eff), -1); T_EQ(out.auto_status, lv | EYE_AUTO_RATE_FAIL);
+  T_EQ(eye_cfg_merge(&cur, EYE_M_DEFAULTS, 0, &req, &out, &eff), -1); T_EQ(out.auto_status, EYE_AUTO_PRESET | EYE_AUTO_TRIGGER);
+  cur.auto_status = lv | EYE_AUTO_MEASURING;
+  T_EQ(eye_cfg_merge(&cur, EYE_M_LEVELS, 0, &req, &out, &eff), -1);
+  T_EQ(out.auto_status, EYE_AUTO_PRESET | EYE_AUTO_TRIGGER | EYE_AUTO_CANCELLED);
+  {
+    uint8_t p[EYE_CFG_LEN];
+
+    cur.rate_hand = 1; cur.auto_status = lv | EYE_AUTO_RATE_FAIL;
+    eye_cfg_pack(&cur, p);
+    T_EQ(p[63], lv | EYE_AUTO_RATE_FAIL); T_EQ(p[63], 0xA5);
+    eye_cfg_unpack(&out, p);
+    T_EQ(out.rate_hand, 0); T_EQ(out.auto_status, 0);
+  }
+}
+
 int main(void)
 {
   printf("test_eye: map %u B, work %u B, edges %u B, cols %u B, state %u B\n", (unsigned)EYE_MEM_MAP,
@@ -1269,6 +1662,9 @@ int main(void)
   test_vectors();
   test_no_edges_latch();
   test_auto_setup();
+  test_rate_functions();
+  test_presets();
+  test_auto_rate();
 
   return t_report("test_eye");
 }

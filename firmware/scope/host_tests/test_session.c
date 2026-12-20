@@ -6164,6 +6164,131 @@ static void test_eye_cmds(void)
 //canfd-render auto setup: a start from off applies the acquisition preset (filter off, 16382 samples, pretrigger 1500,
 //Auto trigger on the probe's channel and dominant edge, 500 ns/div at 200 MS/s, RUN) and CFG byte 63 shows PRESET |
 //MEASURING; a resume does not; flags bit 1 (Auto setup off) leaves the settings and byte 63 = 0
+//canfd-render auto setup P3 on the wire: byte 63 bit 7 (RATE_FAIL) read, never taken from a request; a data rate that
+//differs from the one in force is set by hand (rate_hand: not on the wire) and takes the failure back; the same rate
+//sent again does neither; the defaults clear both
+static void test_eye_auto_rate(void)
+{
+  uint8_t  b[EYE_CFG_LEN];
+  resp_t   r;
+  eye_cfg  c;
+  uint8_t  lv = EYE_AUTO_PRESET | EYE_AUTO_LEVELS | EYE_AUTO_TRIGGER;
+
+  setup(PC_FW_FPGA_VERSION);
+  r = req(PC_CMD_EYE_GET_CFG, 0, 0);
+  memcpy(b, r.p, EYE_CFG_LEN);
+  pc_hal_eye_cfg_get(&c);
+  T_EQ(c.rate_hand, 0);
+  c.auto_status = lv | EYE_AUTO_RATE_FAIL;
+  pc_hal_eye_cfg_set(&c, 0);
+  r = req(PC_CMD_EYE_GET_CFG, 0, 0);
+  T_EQ(r.p[63], 0xA5);
+
+  //A request's byte 63 is ignored (also bit 7); a mask without RATES leaves the failure and rate_hand alone
+  pc_put_u32(b, EYE_M_PERSIST); pc_put_u32(b + 4, 0); b[63] = 0;
+  r = req(PC_CMD_EYE_SET_CFG, b, EYE_CFG_LEN);
+  T_EQ(r.h.status, 0); T_EQ(r.p[63], 0xA5);
+  pc_hal_eye_cfg_get(&c);
+  T_EQ(c.rate_hand, 0);
+
+  //The same rates again (the nominal rate steps, the data rate stays): not by hand, the failure stays
+  pc_put_u32(b, EYE_M_RATES); pc_put_u32(b + 8, 250000);
+  r = req(PC_CMD_EYE_SET_CFG, b, EYE_CFG_LEN);
+  T_EQ(r.h.status, 0); T_EQ(r.p[63], 0xA5);
+  pc_hal_eye_cfg_get(&c);
+  T_EQ(c.rate_hand, 0); T_EQ(c.nominal_bps, 250000);
+
+  //A different data rate: by hand, the failure goes (and is not what a request says)
+  pc_put_u32(b + 12, 8000000); b[63] = 0xFF;
+  r = req(PC_CMD_EYE_SET_CFG, b, EYE_CFG_LEN);
+  T_EQ(r.h.status, 0); T_EQ(pc_get_u32(r.p + 12), 8000000); T_EQ(r.p[63], lv);
+  pc_hal_eye_cfg_get(&c);
+  T_EQ(c.rate_hand, 1);
+
+  //While the rate is measured it ends the measuring (CANCELLED, the levels stay)
+  c.auto_status = lv | EYE_AUTO_MEASURING;
+  pc_hal_eye_cfg_set(&c, 0);
+  pc_put_u32(b + 12, 4000000);
+  r = req(PC_CMD_EYE_SET_CFG, b, EYE_CFG_LEN);
+  T_EQ(r.h.status, 0); T_EQ(r.p[63], lv | EYE_AUTO_CANCELLED);
+
+  //Defaults clear rate_hand and the failure; the rates in force stay (canfd-render: the preset of the 4 Mb/s in use)
+  pc_hal_eye_cfg_get(&c);
+  c.auto_status = lv | EYE_AUTO_RATE_FAIL;
+  pc_hal_eye_cfg_set(&c, 0);
+  pc_put_u32(b, EYE_M_DEFAULTS);
+  r = req(PC_CMD_EYE_SET_CFG, b, EYE_CFG_LEN);
+  T_EQ(r.h.status, 0); T_EQ(pc_get_u32(r.p + 12), 4000000); T_EQ(r.p[63], EYE_AUTO_PRESET | EYE_AUTO_TRIGGER);
+  pc_hal_eye_cfg_get(&c);
+  T_EQ(c.rate_hand, 0);
+
+  //A start from off writes PRESET | MEASURING over any earlier failure (rate_hand stays: the data rate is still by hand)
+  pc_put_u32(b, EYE_M_RATES); pc_put_u32(b + 8, 500000); pc_put_u32(b + 12, 5000000);
+  r = req(PC_CMD_EYE_SET_CFG, b, EYE_CFG_LEN);
+  pc_hal_eye_cfg_get(&c);
+  c.auto_status = lv | EYE_AUTO_RATE_FAIL;
+  pc_hal_eye_cfg_set(&c, 0);
+  {
+    uint8_t q[4] = { EYE_A_EXIT, 0, 0, 0 };
+
+    req(PC_CMD_EYE_CTRL, q, 4);
+    q[0] = EYE_A_START;
+    r = req(PC_CMD_EYE_CTRL, q, 4);
+    T_EQ(r.p[0], EYE_ST_RUNNING);
+    q[0] = EYE_A_EXIT;
+    req(PC_CMD_EYE_CTRL, q, 4);
+  }
+  pc_hal_eye_cfg_get(&c);
+  T_EQ(c.auto_status, EYE_AUTO_PRESET | EYE_AUTO_MEASURING); T_EQ(c.rate_hand, 1); T_EQ(c.data_bps, 5000000);
+
+  //canfd-render rate presets over the wire: a rate change moves the sample points, tolerance and mask with it; a setting by
+  //hand stays; Defaults keep the rates and hand every setting back to its preset
+  pc_put_u32(b, EYE_M_RATES); pc_put_u32(b + 8, 500000); pc_put_u32(b + 12, 2000000);
+  r = req(PC_CMD_EYE_SET_CFG, b, EYE_CFG_LEN);
+  pc_put_u32(b, EYE_M_DEFAULTS | EYE_M_PROBE); b[17] = EYE_PROBE_DIFF;
+  r = req(PC_CMD_EYE_SET_CFG, b, EYE_CFG_LEN);
+  T_EQ(r.h.status, 0); T_EQ(pc_get_u16(r.p + 34), 750); T_EQ(pc_get_u16(r.p + 60), 1000);
+  pc_put_u32(b, EYE_M_RATES); pc_put_u32(b + 12, 8000000);
+  r = req(PC_CMD_EYE_SET_CFG, b, EYE_CFG_LEN);
+  T_EQ(r.h.status, 0);
+  T_EQ(pc_get_u16(r.p + 32), 800); T_EQ(pc_get_u16(r.p + 34), 650); T_EQ(pc_get_u16(r.p + 60), 3000);
+  T_EQ(pc_get_u16(r.p + 38), 100); T_EQ(pc_get_u16(r.p + 40), 30);
+  pc_put_u32(b, EYE_M_SAMPLE_POINT); pc_put_u16(b + 34, 725);
+  r = req(PC_CMD_EYE_SET_CFG, b, EYE_CFG_LEN);
+  T_EQ(r.h.status, 0);
+  pc_put_u32(b, EYE_M_RATES); pc_put_u32(b + 12, 4000000);
+  r = req(PC_CMD_EYE_SET_CFG, b, EYE_CFG_LEN);
+  T_EQ(pc_get_u16(r.p + 34), 725); T_EQ(pc_get_u16(r.p + 60), 1500); T_EQ(pc_get_u16(r.p + 38), 130);   //the hand-set point stays
+  pc_put_u32(b, EYE_M_DEFAULTS);
+  r = req(PC_CMD_EYE_SET_CFG, b, EYE_CFG_LEN);
+  T_EQ(r.h.status, 0); T_EQ(pc_get_u32(r.p + 12), 4000000); T_EQ(pc_get_u16(r.p + 34), 700);
+
+  //fw 0.4.6: a start from off begins a new test (map and counters cleared); a resume from paused keeps them
+  {
+    uint8_t q[4] = { EYE_A_EXIT, 0, 0, 0 };
+
+    req(PC_CMD_EYE_CTRL, q, 4);
+    mock_eye()->wfm_tested = 7; mock_eye()->map[100] = 3;
+    q[0] = EYE_A_START;
+    r = req(PC_CMD_EYE_CTRL, q, 4);
+    T_EQ(r.p[0], EYE_ST_RUNNING); T_EQ(mock_eye()->wfm_tested, 0); T_EQ(mock_eye()->map[100], 0);
+    q[0] = EYE_A_PAUSE; req(PC_CMD_EYE_CTRL, q, 4);
+    mock_eye()->wfm_tested = 5;
+    q[0] = EYE_A_START; req(PC_CMD_EYE_CTRL, q, 4);
+    T_EQ(mock_eye()->wfm_tested, 5);
+    q[0] = EYE_A_EXIT; req(PC_CMD_EYE_CTRL, q, 4);
+  }
+
+  //Back to the defaults for the tests that follow
+  pc_put_u32(b, EYE_M_RATES); pc_put_u32(b + 12, 2000000);
+  r = req(PC_CMD_EYE_SET_CFG, b, EYE_CFG_LEN);
+  pc_put_u32(b, EYE_M_DEFAULTS | EYE_M_PROBE); b[17] = EYE_PROBE_DIFF;
+  r = req(PC_CMD_EYE_SET_CFG, b, EYE_CFG_LEN);
+  T_EQ(r.h.status, 0);
+  pc_hal_eye_cfg_get(&c);
+  T_EQ(c.rate_hand, 0);
+}
+
 static void test_eye_auto_preset(void)
 {
   extern uint8_t mock_display_mode;
@@ -6297,12 +6422,12 @@ static void test_eye_touch_path(void)
   r = req(PC_CMD_EYE_SET_CFG, b, EYE_CFG_LEN);
   T_EQ(r.h.status, PC_E_BAD_ARG); T_EQ(pc_get_u16(r.p), 38);
 
-  //Touch Defaults: the host sees the defaults of the probe in use
+  //Touch Defaults: the host sees the defaults of the probe in use; the rates in force stay, their preset sets the sample point
   pc_hal_eye_cfg_get(&cur);
   ui_eye_defaults_req(&cur, &req_c, &mask);
   T_EQ(pc_eye_cfg_apply(mask, 0, &req_c, &effects), -1);
   r = req(PC_CMD_EYE_GET_CFG, 0, 0);
-  T_EQ(pc_get_u32(r.p + 8), 500000); T_EQ(pc_get_u16(r.p + 32), 800);
+  T_EQ(pc_get_u32(r.p + 8), 125000); T_EQ(pc_get_u16(r.p + 32), 800);
 
   //Touch start from the spectrum in roll: the view shows, the spectrum and roll are left as the host's start leaves them
   mock_display_mode = 2;
@@ -6370,6 +6495,7 @@ int main(int argc, char **argv)
 
   test_eye_cmds();
   test_eye_auto_preset();
+  test_eye_auto_rate();
   test_eye_touch_path();
   test_trigger();
   test_trigger2();

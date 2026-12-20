@@ -113,6 +113,80 @@ uint16_t eye_cfg_sp_pm(const eye_cfg *c)
   return (c->phase == EYE_PHASE_DATA) ? c->sp_data_pm : c->sp_nominal_pm;
 }
 
+//canfd-render rate presets (eye_core.h). One row per data-rate class (the nominal rate when there is no data phase); the
+//class of a rate: up to 1.5 Mb/s, 3, 4.5, 6.5, above. All values are engineering starting points [U], not from ISO 11898 /
+//CiA 601: the measured window and recommended sample point (RESULT sp_lo / sp_hi / sp_rec) are the reference once there is
+//a signal. At 200 MS/s one UI is 200 / 100 / 50 / 40 / 25 samples (1 / 2 / 4 / 5 / 8 Mb/s).
+//  sp_data   the data-phase sample point, earlier as the UI shortens: the transceiver and bus delay is a fixed time, so it is
+//            a larger part of a short UI
+//  tol       the band share (ppm of a column's samples) a sample-point column may hold: the 30 MHz front end's rise time
+//            (about 12 ns [U]) is 1 % of a 1 Mb/s UI but 10 % of an 8 Mb/s one, so more samples sit on the edges
+//  hw, corner  the mask's half width and corner cut in per mille of the UI, narrower as the edge takes a larger part of it
+//The nominal sample point is 80 % for every nominal rate (125 kb/s .. 1 Mb/s: the UI is long next to the delay).
+typedef struct { uint16_t sp_data, tol, hw, corner; } preset_row;
+
+static const preset_row preset_rows[5] =
+{
+  //  sp_data  tol   hw  corner
+  {  800, 1000, 150, 50 },     //<= 1.5 Mb/s
+  {  750, 1000, 150, 50 },     //2 Mb/s (the former fixed defaults)
+  {  700, 1500, 130, 45 },     //4 Mb/s
+  {  700, 2000, 120, 40 },     //5 Mb/s
+  {  650, 3000, 100, 30 }      //8 Mb/s and above
+};
+
+void eye_preset_for(uint32_t nominal_bps, uint32_t data_bps, eye_preset *p)
+{
+  uint32_t r = data_bps ? data_bps : nominal_bps;
+  const preset_row *w = &preset_rows[(r <= 1500000u) ? 0 : (r <= 3000000u) ? 1 : (r <= 4500000u) ? 2 : (r <= 6500000u) ? 3 : 4];
+
+  p->sp_nominal_pm = 800;
+  p->sp_data_pm    = data_bps ? w->sp_data : preset_rows[1].sp_data;   //no data phase: the value is not used, keep the default
+  p->sp_tol_ppm    = w->tol;
+  p->mask_hw_pm    = w->hw;
+  p->mask_corner_pm = w->corner;
+}
+
+void eye_preset_apply(eye_cfg *c)
+{
+  eye_preset p;
+
+  eye_preset_for(c->nominal_bps, c->data_bps, &p);
+  c->sp_nominal_pm  = p.sp_nominal_pm;
+  c->sp_data_pm     = p.sp_data_pm;
+  c->sp_tol_ppm     = p.sp_tol_ppm;
+  c->mask_hw_pm     = p.mask_hw_pm;
+  c->mask_corner_pm = p.mask_corner_pm;
+}
+
+void eye_preset_follow(eye_cfg *c, uint32_t old_nominal, uint32_t old_data)
+{
+  eye_preset o, n;
+
+  eye_preset_for(old_nominal, old_data, &o);
+  eye_preset_for(c->nominal_bps, c->data_bps, &n);
+
+  if(c->sp_nominal_pm  == o.sp_nominal_pm)  c->sp_nominal_pm  = n.sp_nominal_pm;
+  if(c->sp_data_pm     == o.sp_data_pm)     c->sp_data_pm     = n.sp_data_pm;
+  if(c->sp_tol_ppm     == o.sp_tol_ppm)     c->sp_tol_ppm     = n.sp_tol_ppm;
+  if(c->mask_hw_pm     == o.mask_hw_pm)     c->mask_hw_pm     = n.mask_hw_pm;
+  if(c->mask_corner_pm == o.mask_corner_pm) c->mask_corner_pm = n.mask_corner_pm;
+}
+
+uint8_t eye_preset_hand(const eye_cfg *c)
+{
+  eye_preset p;
+  uint8_t    m = 0;
+
+  eye_preset_for(c->nominal_bps, c->data_bps, &p);
+  if(c->sp_nominal_pm  != p.sp_nominal_pm)  m |= EYE_PRE_SP_NOMINAL;
+  if(c->sp_data_pm     != p.sp_data_pm)     m |= EYE_PRE_SP_DATA;
+  if(c->sp_tol_ppm     != p.sp_tol_ppm)     m |= EYE_PRE_SP_TOL;
+  if(c->mask_hw_pm     != p.mask_hw_pm)     m |= EYE_PRE_MASK_HW;
+  if(c->mask_corner_pm != p.mask_corner_pm) m |= EYE_PRE_MASK_CORNER;
+  return m;
+}
+
 void eye_code_lut(int16_t *lut, uint32_t uv_q8, int32_t zero_q8, uint8_t probe)
 {
   static const uint16_t px2[7] = { 1, 2, 20, 40, 100, 200, 2000 };
@@ -131,7 +205,7 @@ int eye_cfg_merge(const eye_cfg *cur, uint32_t mask, uint32_t req_effects, const
                   uint32_t *effects)
 {
   eye_cfg n = *cur;
-  int     bad;
+  int     bad, rate_hand = 0;
 
   if(mask & ~(uint32_t)EYE_M_ALL)
     return 0;
@@ -145,12 +219,24 @@ int eye_cfg_merge(const eye_cfg *cur, uint32_t mask, uint32_t req_effects, const
   if(mask & EYE_M_DEFAULTS)
   {
     eye_cfg_defaults(&n, (mask & EYE_M_PROBE) ? req->probe : cur->probe);
+    n.nominal_bps = cur->nominal_bps;                        //canfd-render: the rates in force stay, everything that depends
+    n.data_bps    = cur->data_bps;                           //on them goes to their preset (a RATES in this request follows)
+    eye_preset_apply(&n);
     n.auto_status = cur->auto_status;                        //the status is the engine's, not a setting
   }
   if(mask & EYE_M_RATES)
   {
+    //canfd-render P3: a data rate that differs from the one in force is set by hand: Auto setup only checks it from now on
+    //(until the defaults); the same value sent again (a nominal-rate change carries both) is not
+    uint32_t old_nom = n.nominal_bps, old_data = n.data_bps;
+
+    rate_hand     = req->data_bps != n.data_bps;
     n.nominal_bps = req->nominal_bps;
     n.data_bps    = req->data_bps;
+    eye_preset_follow(&n, old_nom, old_data);               //the settings still at the old rates' preset move to the new one
+
+    if(rate_hand)
+      n.rate_hand = 1;
   }
   if(mask & EYE_M_PHASE)
     n.phase = req->phase;
@@ -208,8 +294,21 @@ int eye_cfg_merge(const eye_cfg *cur, uint32_t mask, uint32_t req_effects, const
   if(mask & EYE_M_SP_TOL)
     n.sp_tol_ppm = req->sp_tol_ppm;
 
+  //canfd-render P3: a data rate set by hand while the rate is measured (MEASURING with LEVELS) ends that, and a failure to
+  //read it is moot. The defaults (below) end everything
+  if(rate_hand)
+  {
+    if((n.auto_status & (EYE_AUTO_MEASURING | EYE_AUTO_LEVELS)) == (EYE_AUTO_MEASURING | EYE_AUTO_LEVELS))
+      n.auto_status = (uint8_t)((n.auto_status | EYE_AUTO_CANCELLED) & ~EYE_AUTO_MEASURING);
+
+    n.auto_status &= (uint8_t)~EYE_AUTO_RATE_FAIL;
+  }
+
   //canfd-render auto setup: levels, range, probe or defaults set by hand win: measuring ends, and measured levels are
   //no longer what the configuration shows
+  if(mask & EYE_M_DEFAULTS)
+    n.auto_status &= (uint8_t)~EYE_AUTO_RATE_FAIL;
+
   if(mask & (EYE_M_LEVELS | EYE_M_RANGE | EYE_M_PROBE | EYE_M_DEFAULTS))
   {
     if(n.auto_status & EYE_AUTO_MEASURING)
@@ -383,6 +482,7 @@ void eye_cfg_unpack(eye_cfg *c, const uint8_t *p)
   c->sp_tol_ppm      = (uint16_t)get16(p + 60);
   c->display         = p[62];
   c->auto_status     = 0;                                    //byte 63 is read only
+  c->rate_hand       = 0;                                    //not on the wire
 }
 
 //----------------------------------------------------------------------------------------------------------------------------------
@@ -403,6 +503,9 @@ void eye_init(eye_state *s, uint16_t *map, int16_t *work, eye_edge *edges, eye_c
 void eye_set_cfg(eye_state *s, const eye_cfg *c)
 {
   s->cfg = *c;
+
+  if(!(c->auto_status & EYE_AUTO_RATE_FAIL))
+    s->rate_why = EYE_RATE_WHY_NONE;
 }
 
 void eye_clear_map(eye_state *s)
@@ -438,6 +541,8 @@ void eye_clear_counts(eye_state *s)
   s->ppm_sum    = 0;
   s->ppm_n      = 0;
   s->auto_caps  = 0;
+  s->rate_caps  = 0;
+  memset(&s->rate, 0, sizeof(s->rate));
   s->seq++;
 
   if(s->state == EYE_ST_DONE)
@@ -1101,7 +1206,8 @@ static void auto_measure(eye_state *s, const uint8_t *tc, uint32_t n)
 
   if(st)
   {
-    nc.auto_status = (uint8_t)((s->cfg.auto_status & ~(EYE_AUTO_MEASURING | EYE_AUTO_NO_SIGNAL)) | st);
+    //P3: MEASURING stays (with LEVELS) while the data rate is read from the edges that follow (auto_rate_step)
+    nc.auto_status = (uint8_t)((s->cfg.auto_status & ~EYE_AUTO_NO_SIGNAL) | EYE_AUTO_MEASURING | st);
 
     if(eye_two_levels(hc, 256, EYE_AUTO_MIN_SEP_CODES, &lo, &hi))
     {
@@ -1121,6 +1227,145 @@ static void auto_measure(eye_state *s, const uint8_t *tc, uint32_t n)
 
   if(s->auto_caps >= EYE_AUTO_GIVEUP)
     s->cfg.auto_status &= (uint8_t)~EYE_AUTO_MEASURING;
+}
+
+//----------------------------------------------------------------------------------------------------------------------------------
+// canfd-render auto setup P3: the data rate from the data phase's edge intervals (eye_core.h)
+
+const uint32_t eye_rate_std[EYE_RATE_N] = { 1000000, 2000000, 4000000, 5000000, 8000000 };
+
+void eye_rate_add(eye_rate_acc *a, const eye_edge *e, uint32_t m, uint32_t sample_ps, uint32_t nominal_bps)
+{
+  int32_t  tn, idle, ui[EYE_RATE_N];
+  uint32_t i, c;
+
+  if(!nominal_bps || (m < 2))
+    return;
+
+  tn   = (int32_t)(1000000000000ULL / nominal_bps);
+  idle = EYE_IDLE_BITS * tn;
+
+  for(c = 0; c < EYE_RATE_N; c++)
+    ui[c] = (eye_rate_std[c] > nominal_bps) ? (int32_t)(1000000000000ULL / eye_rate_std[c]) : 0;
+
+  for(i = 0; i + 1 < m; i++)
+  {
+    int64_t ps = eye_div_round(((int64_t)e[i + 1].t - e[i].t) * sample_ps, 65536);
+    int32_t d;
+
+    //Between segments (bus idle), glitches, and the nominal phase's own grid are not the data phase's
+    if((ps > idle) || (ps < EYE_RATE_MIN_PS))
+      continue;
+
+    d = (int32_t)ps;
+
+    if(eye_compatible(d, tn, EYE_KMAX_N))
+      continue;
+
+    a->total++;
+
+    for(c = 0; c < EYE_RATE_N; c++)
+      if(ui[c] && eye_compatible(d, ui[c], EYE_KMAX_D))
+      {
+        uint32_t k = ((uint32_t)d + (uint32_t)ui[c] / 2) / (uint32_t)ui[c];
+
+        a->nfit[c]++;
+        a->sk[c] += k;
+        a->sd[c] += d;
+
+        if(k == 1)
+          a->n1[c]++;
+      }
+  }
+}
+
+int eye_rate_pick(const eye_rate_acc *a, uint32_t nominal_bps, uint32_t *bps, int32_t *err_ppm)
+{
+  uint32_t need;
+  int32_t  c;
+
+  if(a->total < EYE_RATE_MIN_N)
+    return 0;
+
+  need = a->total / 8;
+  if(need < 8)
+    need = 8;
+
+  for(c = EYE_RATE_N - 1; c >= 0; c--)
+  {
+    int64_t ui, est, err;
+
+    if((eye_rate_std[c] <= nominal_bps) || (a->n1[c] < need) || ((uint64_t)a->nfit[c] * 4 < (uint64_t)a->total * 3) ||
+       !a->sk[c])
+      continue;
+
+    ui   = (int64_t)(1000000000000ULL / eye_rate_std[c]);
+    est  = eye_div_round(a->sd[c], a->sk[c]);
+    err  = eye_div_round((est - ui) * 1000000, ui);
+    *bps = eye_rate_std[c];
+    *err_ppm = (int32_t)err;
+    return ((err > EYE_RATE_SNAP_PPM) || (err < -EYE_RATE_SNAP_PPM)) ? -1 : 1;
+  }
+
+  return 0;
+}
+
+//After a capture while the rate is measured (MEASURING with LEVELS): its edge intervals into the estimate and the decision.
+//A rate that differs from the configured one replaces it and the map and counters start again (nothing folded on the
+//wrong grid stays); one set by hand is kept and the difference is the failure. Few edges for EYE_RATE_GIVEUP captures,
+//no standard rate within 5 % and a disagreement with a hand-set rate set EYE_AUTO_RATE_FAIL; either way measuring ends.
+static void auto_rate_step(eye_state *s, uint32_t m, uint32_t sample_ps)
+{
+  eye_cfg *c = &s->cfg;
+  uint8_t  st = c->auto_status, why = EYE_RATE_WHY_NONE;
+  uint32_t bps = 0;
+  int32_t  err = 0;
+  int      r;
+
+  if((st & (EYE_AUTO_MEASURING | EYE_AUTO_LEVELS)) != (EYE_AUTO_MEASURING | EYE_AUTO_LEVELS))
+    return;
+
+  eye_rate_add(&s->rate, s->edges, m, sample_ps, c->nominal_bps);
+  s->rate_caps++;
+  r = eye_rate_pick(&s->rate, c->nominal_bps, &bps, &err);
+
+  if(r < 0)
+    why = EYE_RATE_WHY_SNAP;
+  else if(r > 0)
+  {
+    eye_cfg nc = *c;
+
+    if(bps == c->data_bps)
+    {
+      c->auto_status = (uint8_t)(st & ~EYE_AUTO_MEASURING);       //the configured rate is the bus's
+      return;
+    }
+
+    nc.data_bps    = bps;
+    eye_preset_follow(&nc, c->nominal_bps, c->data_bps);          //the rate's preset, the same path as a rate change
+    nc.auto_status = (uint8_t)(st & ~EYE_AUTO_MEASURING);
+
+    if(c->rate_hand)
+      why = EYE_RATE_WHY_HAND;
+    else if(eye_cfg_check(&nc) >= 0)
+      why = EYE_RATE_WHY_SNAP;
+    else
+    {
+      s->cfg = nc;
+      eye_clear_map(s);
+      eye_clear_counts(s);
+      return;
+    }
+  }
+  else if(s->rate.total >= EYE_RATE_MAX_N)
+    why = EYE_RATE_WHY_SNAP;
+  else if(s->rate_caps >= EYE_RATE_GIVEUP)
+    why = (s->rate.total >= EYE_RATE_MIN_N) ? EYE_RATE_WHY_SNAP : EYE_RATE_WHY_FEW;
+  else
+    return;
+
+  c->auto_status = (uint8_t)((st & ~EYE_AUTO_MEASURING) | EYE_AUTO_RATE_FAIL);
+  s->rate_why    = why;
 }
 
 uint32_t eye_add_capture(eye_state *s, const uint8_t *ch1, const uint8_t *ch2, uint32_t n, uint32_t sample_ps,
@@ -1182,8 +1427,9 @@ uint32_t eye_add_capture(eye_state *s, const uint8_t *ch1, const uint8_t *ch2, u
   if(clip)
     x.warn |= EYE_W_CLIPPED;
 
-  //canfd-render auto setup: measure first, so a capture that finds the levels is folded with them
-  if(c->auto_status & EYE_AUTO_MEASURING)
+  //canfd-render auto setup: measure first, so a capture that finds the levels is folded with them (P3: MEASURING with LEVELS
+  //is the data rate's turn, after the edges)
+  if((c->auto_status & (EYE_AUTO_MEASURING | EYE_AUTO_LEVELS)) == EYE_AUTO_MEASURING)
     auto_measure(s, (c->probe == EYE_PROBE_CH2) ? ch2 : ch1, n);
 
   s->captures++;
@@ -1257,6 +1503,7 @@ uint32_t eye_add_capture(eye_state *s, const uint8_t *ch1, const uint8_t *ch2, u
   }
 
   s->warn = x.warn;
+  auto_rate_step(s, m, sample_ps);
   return x.folded;
 }
 

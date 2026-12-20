@@ -26,6 +26,7 @@ extern DISPLAYDATA displaydata;          //display_lib.c: current buffers, colou
 
 static eye_cfg     es_cfg;
 static const char *es_note;
+static ui_eye_pre  es_pre;
 
 static void es_row(int row, int part, int pressed)
 {
@@ -129,10 +130,24 @@ void eye_setup_run(void)
 
     if(ui_eye_step(&es_cfg, t, (part == UI_SET_P_MINUS) ? -1 : 1, &req, &mask))
     {
-      bad = pc_eye_cfg_apply(mask, 0, &req, &effects);
+      int go = 1;
 
-      if(bad >= 0)
-        es_note = ui_eye_refusal(bad);
+      //canfd-render: a rate step shows what the new rates bring (sample points, tolerance, mask) and applies them as one
+      //set on Apply; Cancel leaves everything as it was. A step that changes none of them applies at once
+      if((mask & EYE_M_RATES) && ui_eye_preset_dialog(&es_cfg, &req, mask, &es_pre))
+      {
+        tp_i2c_wait_for_touch_release();
+        go = ui_confirm(&es_pre.text, 0);
+        es_page();
+      }
+
+      if(go)
+      {
+        bad = pc_eye_cfg_apply(mask, 0, &req, &effects);
+
+        if(bad >= 0)
+          es_note = ui_eye_refusal(bad);
+      }
     }
 
     pc_hal_eye_cfg_get(&es_cfg);

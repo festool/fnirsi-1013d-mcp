@@ -9,6 +9,9 @@
 // canfd-render auto setup: CFG byte 63 of the input is the starting status (EYE_AUTO_*; a request's byte 63 is ignored
 //         on the scope, here it starts the measuring); last of all the final 64-byte CFG body (byte 63 = the status),
 //         u8 auto_trig_code, u8 auto_trig_new, u32 auto_caps
+// canfd-render auto setup P3: the argument "hand" marks data_bps as set by hand (eye_cfg.rate_hand: not on the wire); the
+//         tail goes on with the data-rate estimate: u32 rate_caps, u32 total, then per standard rate u32 n1, u32 nfit,
+//         u32 sk, u64 sd (EYE_RATE_N of them)
 
 #include <stdio.h>
 #include <stdint.h>
@@ -71,6 +74,10 @@ int main(int argc, char **argv)
     return 2;
   }
 
+  for(i = 1; i < (uint32_t)argc; i++)
+    if(!strcmp(argv[i], "hand"))
+      c.rate_hand = 1;
+
   eye_set_cfg(&s, &c);
   s.state = EYE_ST_RUNNING;
 
@@ -121,5 +128,17 @@ int main(int argc, char **argv)
   fwrite(&s.auto_trig_code, 1, 1, stdout);
   fwrite(&s.auto_trig_new, 1, 1, stdout);
   wr32(s.auto_caps);
+  wr32(s.rate_caps);
+  wr32(s.rate.total);
+
+  for(i = 0; i < EYE_RATE_N; i++)
+  {
+    wr32(s.rate.n1[i]);
+    wr32(s.rate.nfit[i]);
+    wr32(s.rate.sk[i]);
+    wr32((uint32_t)s.rate.sd[i]);
+    wr32((uint32_t)((uint64_t)s.rate.sd[i] >> 32));
+  }
+
   return 0;
 }

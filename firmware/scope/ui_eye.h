@@ -127,11 +127,29 @@ int ui_eye_value(int row, const eye_cfg *c, char *buf);
 //change takes that probe's default levels, display range and mask centre / height (LEVELS, RANGE, MASK masked).
 int ui_eye_step(const eye_cfg *cur, int row, int dir, eye_cfg *req, uint32_t *mask);
 
-//The Defaults button: every field to the defaults of the current probe mode (EYE_M_DEFAULTS, as the host's defaults=true)
+//The Defaults button: every field to the defaults of the current probe mode, the rates in force kept and the settings that
+//depend on them at their preset (EYE_M_DEFAULTS, as the host's defaults=true)
 void ui_eye_defaults_req(const eye_cfg *cur, eye_cfg *req, uint32_t *mask);
 
 //Its confirmation (the Settings screen's dialog, ui_confirm): the setup is lost and the eye cleared
 extern const ui_dlg_text ui_eye_dlg_defaults;
+
+//canfd-render rate presets (eye_core.h eye_preset_*): a rate row's step is first shown as a dialog of what the new rates bring.
+//ui_eye_preset_dialog fills *d from a step's request (ui_eye_step's *req / *mask) and returns 1 when the step changes any
+//setting that depends on the rates (the result of eye_cfg_merge compared with cur), else 0 (apply it without asking).
+//The dialog's lines: the rates and sample points / tolerance, the mask, and what stays because it was set by hand.
+typedef struct
+{
+  char        title[32];
+  char        line[3][80];
+  ui_dlg_text text;               //title / lines point into this struct; cancel "Cancel", action "Apply"
+} ui_eye_pre;
+
+int ui_eye_preset_dialog(const eye_cfg *cur, const eye_cfg *req, uint32_t mask, ui_eye_pre *d);
+
+//The settings of the rows that differ from the preset of the rates in force, as a text for the legend: "SP data, tolerance"
+//(into buf >= 80 bytes; "" when none). EYE_PRE_* of them is eye_preset_hand's.
+char *ui_eye_hand_names(char *p, uint8 hand);
 
 //Why a step was refused (eye_cfg_merge's offset of the first bad field), one line for the note
 const char *ui_eye_refusal(int bad);
@@ -139,13 +157,14 @@ const char *ui_eye_refusal(int bad);
 //Rates as the rows show them: "500 kb/s", "2 Mb/s", "83.333 kb/s", "Off (CAN)" for a data rate of 0
 char *ui_eye_fmt_bps(char *p, uint32 bps);
 
-//canfd-render auto setup: the eye screen's one line about it (CFG byte 63, EYE_AUTO_*) into buf (>= 96 bytes).
+//canfd-render auto setup: the eye screen's one line about it (CFG byte 63, EYE_AUTO_*; why = the engine's rate_why,
+//EYE_RATE_WHY_*, for the data rate's failure) into buf (>= 96 bytes, the text stays within 88 characters).
 //Returns UI_EYE_AT_NONE (nothing to show), UI_EYE_AT_INFO (grey: what was set, measuring) or UI_EYE_AT_WARN (amber:
-//no signal, the mask does not fit the levels)
+//no signal, the mask does not fit the levels, the data rate could not be read)
 #define UI_EYE_AT_NONE        0
 #define UI_EYE_AT_INFO        1
 #define UI_EYE_AT_WARN        2
-int ui_eye_auto_text(const eye_cfg *c, char *buf);
+int ui_eye_auto_text(const eye_cfg *c, uint8 why, char *buf);
 
 //The CTRL page's analysis slot while the eye shows: "Eye" / "setup" with the shown phase's rate ("500k", "2M")
 char *ui_eye_ctrl_value(char *p, const eye_cfg *c);

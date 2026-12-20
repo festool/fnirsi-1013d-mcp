@@ -20,6 +20,7 @@ uint8 ui_eye_ctrl_plan(uint8 action, uint8 state, int spectrum_on, int bode_on, 
         p->close_bode   = bode_on ? 1 : 0;
         p->spectrum_off = spectrum_on ? 1 : 0;
         p->roll_off     = roll_on ? 1 : 0;
+        p->clear        = 1;       //canfd-render fw 0.4.6: a new start is a new test (a resume from paused keeps the counts)
         return EYE_ST_RUNNING;
       }
 
@@ -120,7 +121,7 @@ const char *const ui_eye_title          = "CAN FD eye setup";
 const char *const ui_eye_defaults_label = "Eye defaults";
 const char *const ui_eye_info[UI_EYE_INFO_LINES] =
 {
-  "Bus and level rows clear the eye; SP and mask the counts.",
+  "(hand) = not the rates' preset; Eye defaults restores it.",
 };
 
 static int inside(uint32 x, uint32 y, uint32 x0, uint32 y0, uint32 w, uint32 h)
@@ -305,11 +306,16 @@ int ui_eye_value(int row, const eye_cfg *c, char *buf)
       p = put_dec(p, eye_cfg_sp_pm(c), 10);
       if(!(eye_cfg_sp_pm(c) % 10))
         p = put(p, ".0");
-      put(p, " %");
+      p = put(p, " %");
+      //canfd-render: not the rates' preset = set by hand (the shown phase's point)
+      if(eye_preset_hand(c) & ((c->phase == EYE_PHASE_DATA) ? EYE_PRE_SP_DATA : EYE_PRE_SP_NOMINAL))
+        put(p, " (hand)");
       return UI_SET_T_ON;
 
     case UI_EYE_R_MASK:
-      put(p, (c->mask_shape == EYE_MASK_RECT) ? "Rectangle" : (c->mask_shape == EYE_MASK_HEX) ? "Hexagon" : "Off");
+      p = put(p, (c->mask_shape == EYE_MASK_RECT) ? "Rectangle" : (c->mask_shape == EYE_MASK_HEX) ? "Hexagon" : "Off");
+      if((c->mask_shape != EYE_MASK_OFF) && (eye_preset_hand(c) & (EYE_PRE_MASK_HW | EYE_PRE_MASK_CORNER)))
+        put(p, " (hand)");
       return (c->mask_shape == EYE_MASK_OFF) ? UI_SET_T_OFF : UI_SET_T_ON;
 
     case UI_EYE_R_DISPLAY:
@@ -530,12 +536,82 @@ void ui_eye_defaults_req(const eye_cfg *cur, eye_cfg *req, uint32_t *mask)
   *mask = EYE_M_DEFAULTS;
 }
 
+char *ui_eye_hand_names(char *p, uint8 hand)
+{
+  int first = 1;
+
+  p[0] = 0;
+
+#define HAND_NAME(bit, s) if(hand & (bit)) { if(!first) p = put(p, ", "); p = put(p, s); first = 0; }
+  HAND_NAME(EYE_PRE_SP_NOMINAL, "SP nominal")
+  HAND_NAME(EYE_PRE_SP_DATA, "SP data")
+  HAND_NAME(EYE_PRE_SP_TOL, "tolerance")
+  HAND_NAME(EYE_PRE_MASK_HW, "mask width")
+  HAND_NAME(EYE_PRE_MASK_CORNER, "mask corner")
+#undef HAND_NAME
+
+  return p;
+}
+
+int ui_eye_preset_dialog(const eye_cfg *cur, const eye_cfg *req, uint32_t mask, ui_eye_pre *d)
+{
+  eye_cfg  n;
+  uint32_t eff;
+  char    *p;
+
+  if(eye_cfg_merge(cur, mask, 0, req, &n, &eff) != -1)
+    return 0;
+
+  if((n.sp_nominal_pm == cur->sp_nominal_pm) && (n.sp_data_pm == cur->sp_data_pm) && (n.sp_tol_ppm == cur->sp_tol_ppm) &&
+     (n.mask_hw_pm == cur->mask_hw_pm) && (n.mask_corner_pm == cur->mask_corner_pm))
+    return 0;
+
+  p = put(d->title, "Preset for ");
+  p = ui_eye_fmt_bps(p, n.nominal_bps);
+  if(n.data_bps)
+  {
+    p = put(p, " / ");
+    ui_eye_fmt_bps(p, n.data_bps);
+  }
+
+  p = put(d->line[0], "Sample point ");
+  p = put_dec(p, n.sp_nominal_pm, 10);
+  p = put(p, " / ");
+  p = put_dec(p, n.sp_data_pm, 10);
+  p = put(p, " %, tolerance ");
+  p = putu(p, n.sp_tol_ppm);
+  put(p, " ppm");
+
+  p = put(d->line[1], "Mask half width ");
+  p = put_dec(p, n.mask_hw_pm, 10);
+  p = put(p, " %, corner ");
+  p = put_dec(p, n.mask_corner_pm, 10);
+  put(p, " %");
+
+  p = put(d->line[2], "Kept as set by hand: ");
+  if(eye_preset_hand(&n))
+    ui_eye_hand_names(p, eye_preset_hand(&n));
+  else
+    put(d->line[2], "Nothing is set by hand");
+
+  d->text.title       = d->title;
+  d->text.lines[0]    = d->line[0];
+  d->text.lines[1]    = d->line[1];
+  d->text.lines[2]    = d->line[2];
+  d->text.nlines      = 3;
+  d->text.cancel      = "Cancel";
+  d->text.action      = "Apply";
+  d->text.destructive = 0;
+  return 1;
+}
+
 const ui_dlg_text ui_eye_dlg_defaults =
 {
   "Eye defaults?",
   { "Every eye setting goes back to its default for the probe mode",
-    "in use. The eye and its counters are cleared." },
-  2, "Cancel", "Restore", 1
+    "in use; the rates stay and what depends on them is set to",
+    "their preset. The eye and its counters are cleared." },
+  3, "Cancel", "Restore", 1
 };
 
 //mV as volts with two decimals: 1050 -> "1.05 V", -30 -> "-0.03 V"
@@ -553,26 +629,51 @@ static char *put_volts_sp(char *p, int32 mv)
   return put(p, " V");
 }
 
-int ui_eye_auto_text(const eye_cfg *c, char *buf)
+int ui_eye_auto_text(const eye_cfg *c, uint8 why, char *buf)
 {
   uint8 st = c->auto_status;
   char *p  = put(buf, "Auto setup: ");
 
   if(st & EYE_AUTO_LEVELS)
   {
+    eye_cfg r = *c;
+
     p = put(p, "Th ");
     p = put_volts_sp(p, c->threshold_mv);
     p = put(p, ", hyst ");
     p = put_volts_sp(p, c->hysteresis_mv);
-    p = put(p, (st & EYE_AUTO_TRIGGER) ? ", trigger set" : "");
 
-    if(st & EYE_AUTO_MASK_WARN)
+    //The data rate (P3) comes after the levels. The line has room for about 88 characters (728 px of 8 px glyphs): a failed
+    //rate drops "trigger set" and the mask's text is the short one
+    r.phase = EYE_PHASE_DATA;
+
+    if(st & EYE_AUTO_RATE_FAIL)
     {
-      put(p, "; mask does not fit the levels");
-      return UI_EYE_AT_WARN;
+      p = put(p, (why == EYE_RATE_WHY_FEW) ? "; no data phase seen, kept " :
+                 (why == EYE_RATE_WHY_SNAP) ? "; data rate unusual, kept " :
+                 (why == EYE_RATE_WHY_HAND) ? "; bus rate differs, kept " : "; data rate unknown, kept ");
+      p = ui_eye_ctrl_value(p, &r);
+    }
+    else
+    {
+      p = put(p, (st & EYE_AUTO_TRIGGER) ? ", trigger set" : "");
+
+      if(st & EYE_AUTO_MEASURING)
+        p = put(p, ", measuring rate...");
+      else if(st & EYE_AUTO_CANCELLED)
+        p = put(p, ", data rate set by hand");
+      else
+      {
+        p = put(p, ", data ");
+        p = ui_eye_ctrl_value(p, &r);
+        p = put(p, c->rate_hand ? " (checked)" : " (auto)");
+      }
     }
 
-    return UI_EYE_AT_INFO;
+    if(st & EYE_AUTO_MASK_WARN)
+      put(p, "; mask does not fit");
+
+    return (st & (EYE_AUTO_MASK_WARN | EYE_AUTO_RATE_FAIL)) ? UI_EYE_AT_WARN : UI_EYE_AT_INFO;
   }
 
   if(st & EYE_AUTO_NO_SIGNAL)
