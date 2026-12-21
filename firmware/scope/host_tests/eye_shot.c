@@ -8,6 +8,7 @@
 // eye_view.c is included (not linked) to reach its static engine; everything else it calls from the firmware is stubbed.
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <stdint.h>
 #include <string.h>
 
@@ -48,7 +49,7 @@ int main(int argc, char **argv)
 {
   uint8_t   hdr[16], cfgb[EYE_CFG_LEN], lb[1024];
   int16_t   lut1[256], lut2[256];
-  uint32_t  n, ps, ncap, i, overlay = 0;
+  uint32_t  n, ps, ncap, i, overlay = 0, steady = 0;
   eye_state *e;
   eye_cfg   c;
 
@@ -57,6 +58,10 @@ int main(int argc, char **argv)
       overlay = 1;
     else if(!strcmp(argv[i], "overlay2"))
       overlay = 2;
+    else if(!strcmp(argv[i], "steady"))              //canfd-render: draw twice, 3 s apart: the hit flash is over in the second picture
+      steady = 1;
+    else if(!strncmp(argv[i], "tick=", 5))           //the clock of the first picture (ms)
+      timer0ticks = (uint32_t)atoi(argv[i] + 5);
 
   if((fread(hdr, 1, 16, stdin) != 16) || memcmp(hdr, "EYE1", 4) || (fread(cfgb, 1, sizeof(cfgb), stdin) != sizeof(cfgb)) ||
      (fread(lb, 1, sizeof(lb), stdin) != sizeof(lb)))
@@ -89,6 +94,11 @@ int main(int argc, char **argv)
 
   e->q_overlay = (uint8_t)overlay;
   eye_view_display();
+  if(steady)
+  {
+    timer0ticks += 3000;
+    eye_view_display();
+  }
   fwrite(maindisplaybuffer, 2, 800 * 480, stdout);
   return 0;
 }

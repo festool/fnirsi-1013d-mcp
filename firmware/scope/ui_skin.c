@@ -483,6 +483,14 @@ void ui_skin_led(uint32 x, uint32 y, uint32 w, uint32 colour)
   display_draw_horz_line(y, x + 1, x + w - 2);
 }
 
+//A slim 3 px lamp with no socket or glow: the RUN/STOP key is only 18 px high (it sits under the MCP chip), so the full socketed lamp does not fit
+void ui_skin_led_slim(uint32 x, uint32 y, uint32 w, uint32 colour)
+{
+  ui_skin_rrect(x, y, w, 3, 1, ui_skin_mix(colour, 0x00FFFFFF, 70), ui_skin_mix(colour, 0, 60));
+  display_set_fg_color(ui_skin_mix(colour, 0x00FFFFFF, 150));
+  display_draw_horz_line(y, x + 1, x + w - 2);
+}
+
 void ui_skin_led_v(uint32 x, uint32 y, uint32 h, uint32 colour)
 {
   uint32 glow = ui_skin_mix(SK2_FACE_B, colour, 46);

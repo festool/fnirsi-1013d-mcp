@@ -54,6 +54,8 @@ static struct
   uint32 last_ms, seed;
 } evs;
 
+#define EV_BLINK_MS 500                              //canfd-render: half a period of the mask hit blink
+
 //Trace area: the map's 364 x 200 cells as 2 x 2 pixels
 #define EV_X0      2
 #define EV_Y0      49
@@ -308,6 +310,7 @@ static char *ev_pct(char *p, uint32 pm)
 #define EV_GRID_BIT     0x00484848
 #define EV_GUIDE        0x00285A5A      //the decision-criteria guides (dotted, teal)
 #define EV_GUIDE_TEXT   0x00609C9C
+#define EV_SCALE_BAR    0x00407878      //the 0 .. 1 UI scale under the plot (the usable window sits on it in EV_GUIDE_TEXT)
 #define EV_THRESHOLD    0x00505050      //grey, dotted
 #define EV_REF          0x0080B0FF      //fw 0.4.16: the Auto-Track reference mask and its badge: a neutral blue, no grade colour
 
@@ -447,20 +450,30 @@ static void ev_draw_guides(const eye_result *r)
       display_draw_vert_dots(x, EV_Y0, EV_Y0 + EV_PH - 1, 2);
     ev_text(x + 4, UI_EYE_NUMBERS_Y - 22, EV_GUIDE_TEXT, t);
 
+    //canfd-render: a scale that runs exactly from the 0 UI line to the 1 UI line (end ticks on the lines, a tick at the configured sample
+    //point); the measured usable sample-point window sits on it as a thicker, brighter bar with its own end ticks
+    //the thin scale line sits one row BELOW the thick usable bar, so the stretch between a bar end and the 0 / 1 UI line stays visible
+    display_set_fg_color(EV_GUIDE_TEXT);
+    display_draw_horz_line(yb + 2, ev_x_pm(0), ev_x_pm(1000));
+    display_draw_vert_line(ev_x_pm(0), yb - 5, yb + 5);
+    display_draw_vert_line(ev_x_pm(1000), yb - 5, yb + 5);
+    display_draw_vert_line(ev_x_pm((int32)eye_cfg_sp_pm(&ev.cfg)), yb - 5, yb + 2);
+
     if(r->sp_lo_pm != EYE_PM_NONE)
     {
       uint32 x0 = ev_x_pm(r->sp_lo_pm), x1 = ev_x_pm(r->sp_hi_pm);
 
-      display_set_fg_color(EV_GUIDE_TEXT);
+      display_draw_horz_line(yb - 2, x0, x1);
+      display_draw_horz_line(yb - 1, x0, x1);
       display_draw_horz_line(yb, x0, x1);
-      display_draw_vert_line(x0, yb - 3, yb);
-      display_draw_vert_line(x1, yb - 3, yb);
+      display_draw_vert_line(x0, yb - 4, yb);
+      display_draw_vert_line(x1, yb - 4, yb);
     }
   }
 
   //Time ticks at the bit boundaries, on the SP label's line
-  ev_text(ev_x_pm(0) + 4, UI_EYE_NUMBERS_Y - 22, EV_GUIDE_TEXT, "0 UI");
-  ev_text(ev_x_pm(1000) + 4, UI_EYE_NUMBERS_Y - 22, EV_GUIDE_TEXT, "1 UI");
+  ev_text(ev_x_pm(0) + 2, UI_EYE_NUMBERS_Y - 22, EV_GUIDE_TEXT, "0 UI");   //right at the line (it was 4 px off)
+  ev_text(ev_x_pm(1000) + 2, UI_EYE_NUMBERS_Y - 22, EV_GUIDE_TEXT, "1 UI");
 }
 
 //The density legend: the palette's steps as a bar under the warning line (top right, above the eye's top rail at the
@@ -523,6 +536,142 @@ static void ev_draw_mask(const eye_result *r)
   }
 }
 
+//canfd-render: a mask hit is one 2 x 2 pixel cell and hard to spot inside the amber fill. Like the highlight warning of a camera, the
+//hits blink, at their own size: for half a second every EYE_HIT_565 cell (magenta) inside the mask's box turns white, for the next half
+//second it is magenta again. ev_find_hits runs before the mask's outline is drawn (the outline would cover a cell on it, and the palette
+//never holds EYE_HIT_565), ev_paint_hits after it, so a hit on the outline blinks over it.
+#define EV_HIT_MAX 96
+
+static int32 evh_x[EV_HIT_MAX], evh_y[EV_HIT_MAX], evh_n;
+
+static void ev_find_hits(const eye_result *r)
+{
+  int32_t  xq[6], yq[6];
+  uint32_t n = eye_mask_outline(&ev, xq, yq), i;
+  int32    x0 = EV_X0 + EV_PW, x1 = EV_X0, y0 = EV_Y0 + EV_PH, y1 = EV_Y0, x, y;
+
+  evh_n = 0;
+  if(!n || !r->mask_hits)
+    return;
+
+  //The mask's box on the screen
+  for(i = 0; i < n; i++)
+  {
+    x = EV_X0 + ((xq[i] * 2) >> 4);
+    y = EV_Y0 + ((yq[i] * 2) >> 4);
+    x0 = (x < x0) ? x : x0;
+    x1 = (x > x1) ? x : x1;
+    y0 = (y < y0) ? y : y0;
+    y1 = (y > y1) ? y : y1;
+  }
+  x0 = ev_clip(x0, EV_X0, EV_X0 + EV_PW - 1);
+  x1 = ev_clip(x1, EV_X0, EV_X0 + EV_PW - 1);
+  y0 = ev_clip(y0, EV_Y0, EV_Y0 + EV_PH - 2);
+  y1 = ev_clip(y1, EV_Y0, EV_Y0 + EV_PH - 2);
+
+  //The hit cells, found at their top left pixel
+  for(y = y0; (y <= y1) && (evh_n < EV_HIT_MAX); y += 2)
+    for(x = x0; (x <= x1) && (evh_n < EV_HIT_MAX); x += 2)
+      if(displaybuffertmp[y * 800 + x] == EYE_HIT_565)
+        evh_x[evh_n] = x, evh_y[evh_n++] = y;
+}
+
+static void ev_paint_hits(void)
+{
+  int32 i, lit = (int32)((timer0ticks / EV_BLINK_MS) & 1);
+
+  display_set_fg_color(lit ? WHITE_COLOR : 0x00FF00FF);          //white / the cell's own magenta
+  for(i = 0; i < evh_n; i++)
+    display_fill_rect((uint32)evh_x[i], (uint32)evh_y[i], 2, 2);
+}
+
+//canfd-render: why the mask sits where it does, drawn with the guides (Setup > Guides). Nothing here touches a grade.
+//  white ring + "Th 1.29 V"  the reference point: the edge crosses the threshold (0 UI), where the eye's X is
+//  blue ruler "+375 ns"      from there to the sample point (SP % of the bit time)
+//  amber bracket "+-75 ns"   the mask's half width around the sample point (a choice of this firmware, not of ISO 11898-2)
+//  amber leaders 0.9 V / 0.5 V the mask's top and bottom (the receive limits, ISO 11898-2:2016 Table 8 in ISO Fixed mode)
+#define EV_DER_RULER  0x006CCCFF
+#define EV_DER_MASK   0x00FFBB44
+
+//Text on a black label so it stays readable over the traffic
+static void ev_label(int32 x, int32 y, uint32 color, const char *t)
+{
+  uint32 w = ui_text_width(&font_2, t);
+
+  display_set_fg_color(0x00000000);
+  display_fill_rect((uint32)(x - 2), (uint32)(y - 1), w + 4, 15);
+  ev_text((uint32)x, (uint32)y, color, t);
+}
+
+static char *ev_volts_short(char *p, int32 mv)
+{
+  uint32 a = (uint32)((mv < 0) ? -mv : mv);
+
+  if(mv < 0)
+    *p++ = '-';
+  return ((a % 100) == 0) ? ev_fixed(p, a / 100, 1) : ev_fixed(p, (a + 5) / 10, 2);
+}
+
+static void ev_draw_derive(void)
+{
+  char   t[40], *p;
+  int32  v, v2, bps = (int32)((ev.cfg.phase == EYE_PHASE_DATA) ? ev.cfg.data_bps : ev.cfg.nominal_bps);
+  int32  sp = (int32)eye_cfg_sp_pm(&ev.cfg), hw = (ev.cfg.mask_hw_pm * (100 + ev.cfg.mask_margin_pct) + 50) / 100;
+  int32  x0, xs, xl, xr, yth, yt, yb, ui_ns;
+
+  if(!bps || !ui_eye_guide(UI_EYE_G_MASK, &ev.cfg, &v, &v2, t))
+    return;
+
+  ui_ns = (int32)(1000000000u / (uint32)bps);
+  x0  = (int32)ev_x_pm(0);
+  xs  = (int32)ev_x_pm(sp);
+  xl  = (int32)ev_x_pm(sp - hw);
+  xr  = (int32)ev_x_pm(sp + hw);
+  yth = (int32)ev_y(ev.cfg.threshold_mv);
+  yt  = (int32)ev_y(v2);                                 //the mask's top (the higher voltage)
+  yb  = (int32)ev_y(v);
+
+  //The reference point: a ring where the edge crosses the threshold, with its label
+  display_set_fg_color(WHITE_COLOR);
+  display_draw_rect((uint32)(x0 - 4), (uint32)(yth - 4), 9, 9);
+  p = fmt_str(t, "Th ");
+  p = ev_volts_short(p, ev.cfg.threshold_mv);
+  fmt_str(p, " V = 0 ns");
+  ev_label(x0 + 8, yth - 20, WHITE_COLOR, t);
+
+  //The ruler from the reference point to the sample point, on the threshold line
+  display_set_fg_color(EV_DER_RULER);
+  display_draw_horz_line((uint32)yth, (uint32)x0, (uint32)xs);
+  display_draw_vert_line((uint32)xs, (uint32)(yth - 5), (uint32)(yth + 5));
+  p = fmt_str(t, "+");
+  p = fmt_uint(p, (uint32)((ui_ns * sp + 500) / 1000));
+  p = fmt_str(p, " ns (");
+  p = ev_fixed(p, (uint32)sp, 1);
+  fmt_str(p, " %)");
+  ev_label(xs - 5 - (int32)ui_text_width(&font_2, t), yth - 20, EV_DER_RULER, t);       //right-aligned at the sample point, clear of the Th label
+
+  //The mask's half width under it
+  display_set_fg_color(EV_DER_MASK);
+  display_draw_horz_line((uint32)(yb + 5), (uint32)xl, (uint32)xr);
+  display_draw_vert_line((uint32)xl, (uint32)(yb + 2), (uint32)(yb + 8));
+  display_draw_vert_line((uint32)xr, (uint32)(yb + 2), (uint32)(yb + 8));
+  p = fmt_str(t, "+-");
+  p = fmt_uint(p, (uint32)((ui_ns * hw + 500) / 1000));
+  fmt_str(p, " ns");
+  ev_label((xl + xr) / 2 - (int32)ui_text_width(&font_2, t) / 2, yb + 10, EV_DER_MASK, t);
+
+  //The mask's top and bottom: a short leader to the left of the box, the voltage at its end
+  display_set_fg_color(EV_DER_MASK);
+  display_draw_horz_dots((uint32)yt, (uint32)(xl - 36), (uint32)(xl + 6), 3);
+  display_draw_horz_dots((uint32)yb, (uint32)(xl - 36), (uint32)(xl + 6), 3);
+  p = ev_volts_short(t, v2);
+  fmt_str(p, " V");
+  ev_label(xl - 38 - (int32)ui_text_width(&font_2, t), yt - 7, EV_DER_MASK, t);
+  p = ev_volts_short(t, v);
+  fmt_str(p, " V");
+  ev_label(xl - 38 - (int32)ui_text_width(&font_2, t), yb - 7, EV_DER_MASK, t);
+}
+
 static const char *ev_warning(uint8 w)
 {
   if(w & EYE_W_CH_OFF)    return "Channel off: differential needs CH1 and CH2";
@@ -547,7 +696,7 @@ static void ev_draw_text(const eye_result *r)
   p = fmt_str(p, " Mb/s  SP ");
   p = ev_pct(p, r->sp_cfg_pm);
   fmt_str(p, (ev.cfg.mask_shape == EYE_MASK_OFF) ? "  no mask" :
-             (ev.cfg.flags & EYE_FLAG_MASK_REL) ? "  REL mask (ref)" : (ev.cfg.flags & EYE_FLAG_MASK_HAND) ? "  ISO mask (hand)" : "  ISO mask");
+             (ev.cfg.flags & EYE_FLAG_MASK_REL) ? "  REL mask (ref)" : (ev.cfg.flags & EYE_FLAG_MASK_HAND) ? "  0.5-0.9V mask (hand)" : "  0.5-0.9V mask");
   ev_text(EV_X0 + 6, EV_Y0 + 4, WHITE_COLOR, t);
 
   //Top line 2: the live counters and the verdict
@@ -1062,7 +1211,11 @@ int eye_view_display(void)
     eye_render(&ev, &displaybuffertmp[EV_Y0 * 800 + EV_X0], 800, ev_pal[ev.cfg.display & EYE_DISP_PAL]);
     ev_draw_legend(ev_pal[ev.cfg.display & EYE_DISP_PAL]);
   }
+  ev_find_hits(&r);
   ev_draw_mask(&r);
+  ev_paint_hits();
+  if(!(ev.cfg.display & (EYE_DISP_NOGUIDES | EYE_DISP_CLASSIC)))
+    ev_draw_derive();
 
   //The recommended sample point: a white tick across the threshold
   if(r.sp_lo_pm != EYE_PM_NONE)

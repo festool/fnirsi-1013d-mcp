@@ -508,3 +508,79 @@ def test_screen_badge_is_red_with_mask_hits(eye_shot):
     assert eng.quality().grade == E.Q_BAD
     t = _tone_pixels(img, 470, 728, 83, 102)
     assert t["red"] > 40 and t["green"] == 0, t
+
+
+def _hit_screen(cli: Path, *args: str) -> np.ndarray:
+    """A glitchy bus (a few mask hits) through eye_view.c on the host; extra eye_shot arguments (steady, tick=N)."""
+    return _hit_screen_disp(cli, None, *args)
+
+
+def _hit_screen_disp(cli: Path, display, *args: str) -> np.ndarray:
+    caps, l1, l2 = make_caps(E.CanFdSignal(glitch_prob=0.3, noise_mv=8), 12, seed=21, ps=5000, start="sof")
+    cfg = _auto(E.EyeConfig.defaults())
+    if display is not None:
+        cfg.display = display
+    cfg.nominal_bps, cfg.data_bps, cfg.phase = 500_000, 2_000_000, E.PHASE_DATA
+    out = subprocess.run([str(cli), *args], input=_blob(cfg, caps, 5000, l1, l2), capture_output=True, check=True).stdout
+    return np.frombuffer(out, "<u2", 800 * 480).reshape(480, 800).astype(np.int64)
+
+
+def test_screen_mask_hits_blink(eye_shot):
+    """canfd-render: a mask hit (one magenta 2 x 2 cell in the amber fill) blinks, like a camera's highlight warning, at its own size:
+    white in the lit half second, magenta in the dark half; a clean eye has no magenta."""
+    WHITE, HIT = 0xFFFF, 0xF81F
+    dark = _hit_screen(eye_shot, "tick=0", "steady")             # 3 s on: phase 0, the dark half
+    lit = _hit_screen(eye_shot, "tick=500", "steady")            # 3.5 s: the lit half
+    ys, xs = np.nonzero(dark[:, :728] == HIT)
+    assert len(xs) >= 4, "the glitchy bus must have hits"
+    assert all(lit[y, x] == WHITE for x, y in zip(xs, ys))       # every pixel of a hit cell turns white
+    assert not (lit[:, :728] == HIT).any()
+    assert (dark[:, :728] == 0xF800).any()                       # the outline is red while there are hits, in both halves
+    # the cells keep their size, and the outline keeps its colour: the lit picture differs from the dark one in the hit pixels only
+    assert (lit[49:449, :728] != dark[49:449, :728]).sum() == len(xs)
+    caps, l1, l2 = make_caps(E.CanFdSignal(noise_mv=8), 12, seed=21, ps=5000, start="sof")
+    clean = _shot_raw(eye_shot, _auto(E.EyeConfig.defaults()), caps, 5000, l1, l2, False)
+    assert not (clean[:, :728] == HIT).any()
+
+
+def test_screen_mask_derivation_guides(eye_shot):
+    """canfd-render: with the guides on, the screen shows how the mask is placed: a ring at the threshold crossing of the 0 UI line, a ruler
+    on the threshold line to the sample point, the half width bracket under the mask and the top / bottom leaders; with them off, none of it
+    (the pictures differ only there) and the top line names the mask by its numbers, not by ISO."""
+    BLUE, AMBER = 0x6CCCFF, 0xFFBB44
+
+    def rgb565(c):
+        r, g, b = (c >> 16) & 255, (c >> 8) & 255, c & 255
+        return ((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3)
+
+    on = _hit_screen_disp(eye_shot, 0, "tick=500", "steady")
+    off = _hit_screen_disp(eye_shot, 0x20, "tick=500", "steady")            # EYE_DISP_NOGUIDES
+    assert (on[:, :728] == rgb565(BLUE)).sum() > 100, "the sample-point ruler"
+    assert (on[:, :728] == rgb565(AMBER)).sum() > 60, "the half-width bracket and the 0.9 / 0.5 V leaders"
+    assert (off[:, :728] == rgb565(BLUE)).sum() == 0 and (off[:, :728] == rgb565(AMBER)).sum() == 0
+
+
+def test_screen_sp_scale_spans_zero_to_one_ui(eye_shot):
+    """canfd-render: the thin scale line under the plot runs exactly from the 0 UI line to the 1 UI line (end ticks on the lines, a tick at the
+    sample point); the usable sample-point window is a thicker bar one row above it that ends inside, where 'SP usable' says."""
+    BAR = 0x609C9C
+
+    def rgb565(c):
+        return (((c >> 16) & 255) >> 3 << 11) | ((((c >> 8) & 255) >> 2) << 5) | ((c & 255) >> 3)
+
+    img = _hit_screen_disp(eye_shot, 0, "tick=500", "steady")
+    x0, x1 = 2 + 500 * 728 // 2000, 2 + 1500 * 728 // 2000                      # the 0 UI and 1 UI lines
+    col = rgb565(BAR)
+    n = lambda y: int((img[y, x0:x1 + 1] == col).sum())
+    full = [y for y in range(380, 430) if n(y) > (x1 - x0) * 0.9]               # a row coloured over the whole 0..1 UI span: the thin scale line
+    assert len(full) == 1, full
+    ys = full[0]
+    xs = np.nonzero(img[ys, :728] == col)[0]
+    assert xs.min() <= x0 + 1 and xs.max() >= x1 - 1, (xs.min(), xs.max(), x0, x1)
+    bars = [y for y in range(ys - 5, ys) if 50 < n(y) < (x1 - x0) * 0.9]        # the usable-window bar rows, shorter than the scale
+    assert len(bars) == 3, bars
+    on = np.concatenate(([0], (img[bars[1], :728] == col).astype(int), [0]))
+    d = np.diff(on)
+    st, en = np.nonzero(d == 1)[0], np.nonzero(d == -1)[0] - 1                  # runs of the bar colour (the 0 / 1 UI lines' end ticks are 1 px runs)
+    k = int(np.argmax(en - st))
+    assert en[k] - st[k] > 50 and st[k] > x0 + 1 and en[k] < x1 - 1             # the bar itself lies inside the scale, not on the lines

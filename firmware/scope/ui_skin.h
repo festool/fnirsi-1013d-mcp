@@ -85,6 +85,7 @@ void ui_skin_led(uint32 x, uint32 y, uint32 w, uint32 colour);
 extern uint8 ui_skin_chip_noled;                                                    //1: the next chip draws no LED bar (a second label line sits where it goes)
 void ui_skin_value_well(uint32 x, uint32 y, uint32 w, uint32 h, int active);
 uint32 ui_skin_key(uint32 x, uint32 y, uint32 w, uint32 h, uint32 r, uint32 d, int mode, uint32 tint);
+void ui_skin_led_slim(uint32 x, uint32 y, uint32 w, uint32 colour);                 //3 px bar, no socket or glow (the 18 px RUN/STOP key)
 void ui_skin_led_v(uint32 x, uint32 y, uint32 h, uint32 colour);                    //3 px wide bar of height h                      //3 px high bar of width w
 uint32 ui_skin_led_text(uint32 block);
 uint32 ui_skin_state_text(uint32 led);                                              //text colour for a state word on a slate key (red lifted to 4.5:1)                                              //the colour a chip's name takes for a block colour

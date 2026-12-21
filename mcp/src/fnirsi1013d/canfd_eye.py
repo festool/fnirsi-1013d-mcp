@@ -3734,7 +3734,7 @@ def _draw_eye(ax, m: np.ndarray, cfg: EyeConfig, res: EyeResult | None, title: s
         lines.append(f"Eye H {h}  W {res.eye_width_pm / 1000:.2f} UI  {sp}  TIE {res.tie_rms_ps / 1000:.2f} ns rms  "
                      f"{res.spu_x10 / 10:g} samples/UI  "
                      + ("no mask" if cfg.mask_shape == MASK_OFF else "REL mask (ref)" if rel else
-                        "ISO mask (hand)" if cfg.flags & FLAG_MASK_HAND else "ISO mask"))
+                        "0.5-0.9V mask (hand)" if cfg.flags & FLAG_MASK_HAND else "0.5-0.9V mask"))
         col = "#80b0ff" if rel and res.verdict in (V_PASS, V_FAIL) else {V_PASS: "#30ff30", V_FAIL: "#ff4040"}.get(res.verdict, "#c0c0c0")
         ax.text(0.01, 0.99, lines[0], transform=ax.transAxes, va="top", ha="left", color=col, fontsize=9,
                 family="monospace", zorder=5)

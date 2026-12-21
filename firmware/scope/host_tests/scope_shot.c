@@ -106,7 +106,7 @@ static void tg_snap(const char *name)
 }
 
 static int         ctrlpage, foldrun, fold_done, moveslow;
-static int         opt_trigmode, opt_trigedge, opt_trigtype, opt_trigch, opt_trigtouch, opt_ov2;
+static int         opt_trigmode, opt_trigedge, opt_trigtype, opt_trigch, opt_trigtouch, opt_ov2, opt_mcp, opt_stopped;
 static const char *opt_press;
 
 //v6: a V+ / V- tap waits here for the release: snapshot the pressed state to stdout and stop (the setting change after it needs the hardware)
@@ -233,6 +233,8 @@ int main(int argc, char **argv)
     else if(!strncmp(argv[i], "trigtouch", 9)) opt_trigtouch = 1;                      //the chip drawn in its touched state
     else if(!strncmp(argv[i], "gduty=", 6)) opt_gduty = atoi(argv[i] + 6);              //v6: generator chip values
     else if(!strncmp(argv[i], "gfreq=", 6)) opt_gfreq = atoi(argv[i] + 6);
+    else if(!strcmp(argv[i], "stopped")) opt_stopped = 1;                              //the RUN/STOP chip in its STOP state
+    else if(!strcmp(argv[i], "mcp")) opt_mcp = 1;                                      //the MCP chip drawn as pc_hal_scope.c draws it (host connected)
     else if(!strcmp(argv[i], "ov2")) opt_ov2 = 1;                                      //eyeov: the Quality overlay's page 2
     else if(!strncmp(argv[i], "press=", 6)) opt_press = argv[i] + 6;                   //v6: ch1up | ch1down | ch2up | ch2down, snapshot while pressed
   }
@@ -245,6 +247,7 @@ int main(int argc, char **argv)
   display_set_bg_color(BLACK_COLOR);
   defaults();
   scopesettings.triggermode = opt_trigmode; scopesettings.triggeredge = opt_trigedge; scopesettings.triggerchannel = opt_trigch;
+  if(opt_stopped) scopesettings.runstate = 0;
   trig_ui.type = (uint8)opt_trigtype;
   if(ctrlpage) scopesettings.rightmenustate = 1;
   scopesettings.movespeed = moveslow;
@@ -354,6 +357,18 @@ int main(int argc, char **argv)
     if(!tg_prefix) tg_prefix = "/tmp/hb/fold";
     xtouch = 760; ytouch = UI_CTRL_DISPLAY_Y + 10;
     ctrl_page_touch();
+  }
+
+  if(opt_mcp)
+  {
+    //pc_hal_scope.c pc_draw_chip_into(1): the slot is cleared, then the steady green chip with "MCP"
+    display_set_fg_color(ui_skin_ground());
+    display_fill_rect(TIME_TEXT_XPOS, TIME_TEXT_YPOS, TIME_TEXT_WIDTH, 17);
+    display_set_fg_color(GREEN_COLOR);
+    display_fill_rounded_rect(RUN_STOP_TEXT_XPOS, 3, RUN_STOP_TEXT_WIDTH, 17, 2);
+    display_set_fg_color(BLACK_COLOR);
+    display_set_font(&font_3);
+    display_text(RUN_STOP_TEXT_XPOS + 4, 3, "MCP");
   }
 
   fwrite(maindisplaybuffer, 2, 800 * 480, stdout);

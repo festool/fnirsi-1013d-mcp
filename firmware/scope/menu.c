@@ -2031,6 +2031,7 @@ void scope_brightness_sun(void)
 
 //----------------------------------------------------------------------------------------------------------------------------------
 
+#define RUNKEY_H 20   //skin 2: a well, not a key (the top chip only shows the state; the key is in the right column): its rim ends on y 41 like the CH chips, and the lamp fits under the word
 void scope_run_stop_text(void)
 {
   int view = scope_run_view();
@@ -2047,14 +2048,15 @@ void scope_run_stop_text(void)
     display_fill_rect(RUN_STOP_TEXT_XPOS - 1, RUN_STOP_TEXT_YPOS - 1, RUN_STOP_TEXT_WIDTH + 2, RUN_STOP_TEXT_HEIGHT + 2);
     if(ui_skin_on == 2)
     {
-      //A taller key (y 9..34, centred in the bar): the state word over a socketed LED, the pair centred in the key
+      //The state well keeps the stock chip's slot (top y 22, ends on y 41 like the CH chips), so the MCP chip (y 3..19) has the slot above it:
+      //the state word over a slim lamp, the pair centred in the well (an indicator is sunk in, the RUN/STOP key itself is in the right column)
       display_set_fg_color(SK2_GROUND);
       display_fill_rect(RUN_STOP_TEXT_XPOS - 3, 1, RUN_STOP_TEXT_WIDTH + 6, 43);
-      ui_skin_btn(RUN_STOP_TEXT_XPOS, 9, RUN_STOP_TEXT_WIDTH, 26, 7, 2, 0, 0, 0);
-      ui_skin_led(RUN_STOP_TEXT_XPOS + 8, 9 + 17, RUN_STOP_TEXT_WIDTH - 18, c0);
+      ui_skin_inset(RUN_STOP_TEXT_XPOS, RUN_STOP_TEXT_YPOS, RUN_STOP_TEXT_WIDTH, RUNKEY_H, 5, SK2_WELL_T, SK2_WELL_B);
+      ui_skin_led_slim(RUN_STOP_TEXT_XPOS + 8, RUN_STOP_TEXT_YPOS + 15, RUN_STOP_TEXT_WIDTH - 16, c0);
       display_set_font(&font_3);
       display_set_fg_color(ui_skin_state_text(c0));
-      display_text(RUN_STOP_TEXT_XPOS + (RUN_STOP_TEXT_WIDTH - ui_text_width(&font_3, ui_run_chip[view])) / 2, 9 + 2, (int8 *)ui_run_chip[view]);
+      display_text(RUN_STOP_TEXT_XPOS + (RUN_STOP_TEXT_WIDTH - ui_text_width(&font_3, ui_run_chip[view])) / 2, RUN_STOP_TEXT_YPOS, (int8 *)ui_run_chip[view]);
       scope_run_chip_shown = (uint8)view;
       PC_TOPBAR_DRAWN();
       return;
